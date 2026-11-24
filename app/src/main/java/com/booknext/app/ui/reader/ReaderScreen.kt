@@ -54,31 +54,11 @@ fun ReaderScreen(
     val readerControlOptions by viewModel.controlOptions.collectAsState()
     val readerOtherOptions by viewModel.otherOptions.collectAsState()
     val readerBgColor by viewModel.bgColor.collectAsState()
-    val ttsCloudVoice by viewModel.ttsCloudVoice.collectAsState()
-    val ttsCloudRate by viewModel.ttsCloudRate.collectAsState()
-    val ttsCloudPitch by viewModel.ttsCloudPitch.collectAsState()
     val ttsLoading by viewModel.ttsLoading.collectAsState()
-    val useLocalTts by viewModel.useLocalTts.collectAsState()
-    val ttsEngine by viewModel.ttsEngine.collectAsState()
-    val azureApiKey by viewModel.azureApiKey.collectAsState()
-    val baiduApiKey by viewModel.baiduApiKey.collectAsState()
-    val baiduSecretKey by viewModel.baiduSecretKey.collectAsState()
-    val aliApiKey by viewModel.aliApiKey.collectAsState()
-    val aliSecretKey by viewModel.aliSecretKey.collectAsState()
-    val ttsState = remember(ttsCloudVoice, ttsCloudRate, ttsCloudPitch, useLocalTts, ttsEngine,
-        azureApiKey, baiduApiKey, baiduSecretKey, aliApiKey, aliSecretKey) {
-        TtsState(
-            engine = ttsEngine,
-            cloudVoice = ttsCloudVoice,
-            cloudRate = ttsCloudRate,
-            cloudPitch = ttsCloudPitch,
-            azureApiKey = azureApiKey,
-            baiduApiKey = baiduApiKey,
-            baiduSecretKey = baiduSecretKey,
-            aliApiKey = aliApiKey,
-            aliSecretKey = aliSecretKey,
-        )
-    }
+    val ttsRate by viewModel.ttsRate.collectAsState()
+    val ttsPitch by viewModel.ttsPitch.collectAsState()
+    val ttsVolume by viewModel.ttsVolume.collectAsState()
+    val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
 
     val context = LocalContext.current
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -177,18 +157,7 @@ fun ReaderScreen(
                     viewModel.setDarkMode(enabled)
                     viewModel.setBgColor(if (enabled) "#1E2428" else "")
                 }
-                val onTtsStateChange: (TtsState) -> Unit = { newState ->
-                    viewModel.setTtsEngine(newState.engine)
-                    viewModel.setTtsCloudVoice(newState.cloudVoice)
-                    viewModel.setTtsCloudRate(newState.cloudRate)
-                    viewModel.setTtsCloudPitch(newState.cloudPitch)
-                    viewModel.setUseLocalTts(newState.engine == "local")
-                    viewModel.setAzureApiKey(newState.azureApiKey)
-                    viewModel.setBaiduApiKey(newState.baiduApiKey)
-                    viewModel.setBaiduSecretKey(newState.baiduSecretKey)
-                    viewModel.setAliApiKey(newState.aliApiKey)
-                    viewModel.setAliSecretKey(newState.aliSecretKey)
-                }
+                val onTtsStateChange: (TtsState) -> Unit = { viewModel.setTtsState(it) }
                 val onTranslateText: () -> Unit = {
                     if (selectedText.isEmpty()) {
                         android.widget.Toast.makeText(context, "请先长按选择要翻译的文字", android.widget.Toast.LENGTH_SHORT).show()
@@ -520,10 +489,10 @@ fun ReaderScreen(
             isLoading = translateLoading,
             sourceLang = translateResult?.sourceLang,
             error = translateResult?.takeIf { !it.success }?.error,
-            engineName = when (translateEngine) { "baidu" -> "百度"; "youdao" -> "有道"; else -> "Google" },
+            engineName = "Google",
             onDismiss = { showTranslateDialog = false },
             onSwitchEngine = {
-                val next = when (translateEngine) { "google" -> "baidu"; "baidu" -> "youdao"; else -> "google" }
+                val next = "google" // 目前只接了谷歌翻译
                 viewModel.setTranslateEngine(next)
             },
         )

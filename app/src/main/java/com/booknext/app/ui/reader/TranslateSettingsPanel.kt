@@ -18,10 +18,9 @@ fun TranslateSettingsPanel(
 ) {
     var selectedEngine by remember { mutableStateOf(currentEngine) }
     var selectedLang by remember { mutableStateOf(currentTargetLang) }
+    // 目前只接了谷歌翻译（免费，不用密钥；需要手机能访问 Google）
     val engines = listOf(
-        "google" to "谷歌翻译（免费）",
-        "baidu" to "百度翻译",
-        "youdao" to "有道翻译",
+        "google" to "谷歌翻译（免费，需要能访问 Google）",
     )
     val languages = listOf(
         "zh-CN" to "中文（简体）",

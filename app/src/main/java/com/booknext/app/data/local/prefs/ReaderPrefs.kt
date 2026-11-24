@@ -65,15 +65,9 @@ class ReaderPrefs @Inject constructor(
         private val READING_REMINDER = booleanPreferencesKey("reading_reminder")
         private val READING_REMINDER_MINS = intPreferencesKey("reading_reminder_mins")
         private val TTS_SPLIT_MODE = stringPreferencesKey("tts_split_mode")
-        private val TTS_CLOUD_VOICE = stringPreferencesKey("tts_cloud_voice")
-        private val TTS_CLOUD_RATE = stringPreferencesKey("tts_cloud_rate")
-        private val TTS_CLOUD_PITCH = stringPreferencesKey("tts_cloud_pitch")
-        private val TTS_ENGINE = stringPreferencesKey("tts_engine")
-        private val AZURE_API_KEY = stringPreferencesKey("azure_api_key")
-        private val BAIDU_API_KEY = stringPreferencesKey("baidu_api_key")
-        private val BAIDU_SECRET_KEY = stringPreferencesKey("baidu_secret_key")
-        private val ALI_API_KEY = stringPreferencesKey("ali_api_key")
-        private val ALI_SECRET_KEY = stringPreferencesKey("ali_secret_key")
+        private val TTS_RATE = floatPreferencesKey("tts_rate")
+        private val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        private val TTS_VOLUME = floatPreferencesKey("tts_volume")
         private val ALLOW_TILT_FLIP = booleanPreferencesKey("allow_tilt_flip")
         private val ALLOW_PINCH_FONT = booleanPreferencesKey("allow_pinch_font")
         private val ALLOW_SWIPE_FLIP = booleanPreferencesKey("allow_swipe_flip")
@@ -151,16 +145,10 @@ class ReaderPrefs @Inject constructor(
     val translateEngine: Flow<String> = context.dataStore.data.map { it[TRANSLATE_ENGINE] ?: "google" }
     val translateTargetLang: Flow<String> = context.dataStore.data.map { it[TRANSLATE_TARGET_LANG] ?: "zh-CN" }
 
-    // ── TTS ────────────────────────────────────────────
-    val ttsCloudVoice: Flow<String> = context.dataStore.data.map { it[TTS_CLOUD_VOICE] ?: "zh-CN-XiaoxiaoNeural" }
-    val ttsCloudRate: Flow<String> = context.dataStore.data.map { it[TTS_CLOUD_RATE] ?: "+0%" }
-    val ttsCloudPitch: Flow<String> = context.dataStore.data.map { it[TTS_CLOUD_PITCH] ?: "+0Hz" }
-    val ttsEngine: Flow<String> = context.dataStore.data.map { it[TTS_ENGINE] ?: "edge" }
-    val azureApiKey: Flow<String> = context.dataStore.data.map { it[AZURE_API_KEY] ?: "" }
-    val baiduApiKey: Flow<String> = context.dataStore.data.map { it[BAIDU_API_KEY] ?: "" }
-    val baiduSecretKey: Flow<String> = context.dataStore.data.map { it[BAIDU_SECRET_KEY] ?: "" }
-    val aliApiKey: Flow<String> = context.dataStore.data.map { it[ALI_API_KEY] ?: "" }
-    val aliSecretKey: Flow<String> = context.dataStore.data.map { it[ALI_SECRET_KEY] ?: "" }
+    // ── TTS（系统朗读） ─────────────────────────────────
+    val ttsRate: Flow<Float> = context.dataStore.data.map { it[TTS_RATE] ?: 1.0f }
+    val ttsPitch: Flow<Float> = context.dataStore.data.map { it[TTS_PITCH] ?: 1.0f }
+    val ttsVolume: Flow<Float> = context.dataStore.data.map { it[TTS_VOLUME] ?: 1.0f }
 
     // ── Write methods ──────────────────────────────────
 
@@ -224,15 +212,9 @@ class ReaderPrefs @Inject constructor(
     suspend fun saveEpubDisableCss(v: Boolean) { context.dataStore.edit { it[EPUB_DISABLE_CSS] = v } }
     suspend fun saveEpubShowAnnotations(v: Boolean) { context.dataStore.edit { it[EPUB_SHOW_ANNOTATIONS] = v } }
 
-    suspend fun saveTtsCloudVoice(v: String) { context.dataStore.edit { it[TTS_CLOUD_VOICE] = v } }
-    suspend fun saveTtsCloudRate(v: String) { context.dataStore.edit { it[TTS_CLOUD_RATE] = v } }
-    suspend fun saveTtsCloudPitch(v: String) { context.dataStore.edit { it[TTS_CLOUD_PITCH] = v } }
-    suspend fun saveTtsEngine(v: String) { context.dataStore.edit { it[TTS_ENGINE] = v } }
-    suspend fun saveAzureApiKey(v: String) { context.dataStore.edit { it[AZURE_API_KEY] = v } }
-    suspend fun saveBaiduApiKey(v: String) { context.dataStore.edit { it[BAIDU_API_KEY] = v } }
-    suspend fun saveBaiduSecretKey(v: String) { context.dataStore.edit { it[BAIDU_SECRET_KEY] = v } }
-    suspend fun saveAliApiKey(v: String) { context.dataStore.edit { it[ALI_API_KEY] = v } }
-    suspend fun saveAliSecretKey(v: String) { context.dataStore.edit { it[ALI_SECRET_KEY] = v } }
+    suspend fun saveTtsParams(rate: Float, pitch: Float, volume: Float) {
+        context.dataStore.edit { it[TTS_RATE] = rate; it[TTS_PITCH] = pitch; it[TTS_VOLUME] = volume }
+    }
 
     suspend fun saveTranslateEngine(v: String) { context.dataStore.edit { it[TRANSLATE_ENGINE] = v } }
     suspend fun saveTranslateTargetLang(v: String) { context.dataStore.edit { it[TRANSLATE_TARGET_LANG] = v } }

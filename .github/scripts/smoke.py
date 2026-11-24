@@ -10,6 +10,7 @@ P1 起（已断开旧云盘）检查：
 3. P2：把示例书（EPUB / PDF / TXT / MOBI，make_samples.py 生成）放进测试版的私有目录，用 debug_import_name 触发
    「导入 → 直接进入阅读器」，每本都检查不闪退、没有报错文字、进了阅读器；再导入一次 EPUB 检查不重复；
    最后切到列表视图核对书架上的书名。真实的「用其他应用打开」（content://）要在真机上配合 BookNext Cloud 测。
+4. P3：在 EPUB 阅读器里依次打开 目录 / 书签 / 字体设置 / 阅读设置 / 背景 / 翻译设置 / 朗读面板 / 朗读设置 / 夜间，都不能闪退。
 每一步截图到 smoke-out/，任何一步闪退都判失败。
 """
 import html
@@ -373,6 +374,81 @@ for step, name, title in SAMPLES:
 
 # 同一本再导入一次：不应该多出一本
 import_and_read("14-再次导入EPUB", "sample.epub", "测试电子书")
+
+# ---------------------------------------------------------------- 4. P3：阅读器里的各个工具（都要能打开、不闪退）
+def reader_open():
+    """确认还在 EPUB 阅读器里；被退回书架就重新打开"""
+    if find(text="我的书架"):
+        adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", "--es", "debug_import_name", "sample.epub")
+        wait_for(text="测试电子书", contains=True, timeout=20)
+        time.sleep(2)
+
+
+def show_toolbar():
+    for _ in range(3):
+        if find(desc="更多"):
+            return True
+        adb("shell", "input", "tap", "540", "1250")  # 点屏幕中间呼出工具栏
+        time.sleep(1.5)
+    return find(desc="更多") is not None
+
+
+def tool(step, label, expect=None):
+    reader_open()
+    if not show_toolbar():
+        warnings.append(f"{step}：呼不出阅读器工具栏")
+        shot(step)
+        return
+    tap(find(desc="更多"))
+    it = wait_for(text=label, timeout=5)
+    if not it:
+        warnings.append(f"{step}：更多菜单里没有「{label}」")
+        back()
+        return
+    tap(it)
+    ok = True if expect is None else wait_for(text=expect, contains=True, timeout=6) is not None
+    check(step, ok)
+    back()
+    time.sleep(1)
+
+
+tool("20-目录", "目录", "第一章")
+tool("21-书签", "书签")
+tool("22-字体设置", "字体设置", "文字大小")
+tool("23-阅读设置", "阅读设置")
+tool("24-背景", "背景")
+tool("25-翻译设置", "翻译设置", "目标语言")
+
+reader_open()
+if show_toolbar():
+    r = find(text="朗读")
+    if r:
+        tap(r)
+        check("26-朗读面板", wait_for(text="语速", timeout=6) is not None)
+        st = find(desc="设置")
+        if st:
+            tap(st)
+            check("27-朗读设置", wait_for(text="打开系统朗读设置", timeout=6) is not None)
+            c = find(text="关闭")
+            if c:
+                tap(c)
+        sp_ = find(desc="停止")
+        if sp_:
+            tap(sp_)
+    else:
+        warnings.append("26-朗读面板：工具栏上没有「朗读」")
+
+reader_open()
+if show_toolbar():
+    n = find(text="夜间")
+    if n:
+        tap(n)
+        time.sleep(1.5)
+        check("28-阅读器夜间", find(text="日间") is not None or find(desc="更多") is not None)
+        d = find(text="日间")
+        if d:
+            tap(d)
+
 back_to_shelf()
 
 # 列表视图核对书名（网格视图只显示封面）

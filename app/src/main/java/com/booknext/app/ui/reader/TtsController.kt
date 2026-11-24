@@ -1,23 +1,27 @@
 package com.booknext.app.ui.reader
 
 import android.content.Context
-import android.media.MediaPlayer
+import android.os.Bundle
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.provider.Settings
 import com.booknext.app.data.local.prefs.ReaderPrefs
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.lang.ref.WeakReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * 朗读：只用手机系统自带的朗读引擎（Android TextToSpeech），不联网。
+ * 语速、音调、音量保存在本机，改了之后下一句开始生效。
+ */
 @Singleton
 class TtsController @Inject constructor(
     private val readerPrefs: ReaderPrefs,
@@ -29,84 +33,46 @@ class TtsController @Inject constructor(
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading
 
-    private val _useLocalTts = MutableStateFlow(false)
-    val useLocalTts: StateFlow<Boolean> = _useLocalTts
+    private val _rate = MutableStateFlow(1.0f)
+    val rate: StateFlow<Float> = _rate
+    private val _pitch = MutableStateFlow(1.0f)
+    val pitch: StateFlow<Float> = _pitch
+    private val _volume = MutableStateFlow(1.0f)
+    val volume: StateFlow<Float> = _volume
 
-    private val _cloudVoice = MutableStateFlow("zh-CN-XiaoxiaoNeural")
-    val cloudVoice: StateFlow<String> = _cloudVoice
-    private val _cloudRate = MutableStateFlow("+0%")
-    val cloudRate: StateFlow<String> = _cloudRate
-    private val _cloudPitch = MutableStateFlow("+0Hz")
-    val cloudPitch: StateFlow<String> = _cloudPitch
-    private val _ttsEngine = MutableStateFlow("edge")
-    val ttsEngine: StateFlow<String> = _ttsEngine
-    private val _azureKey = MutableStateFlow("")
-    val azureApiKey: StateFlow<String> = _azureKey
-    private val _baiduKey = MutableStateFlow("")
-    val baiduApiKey: StateFlow<String> = _baiduKey
-    private val _baiduSecret = MutableStateFlow("")
-    val baiduSecretKey: StateFlow<String> = _baiduSecret
-    private val _aliKey = MutableStateFlow("")
-    val aliApiKey: StateFlow<String> = _aliKey
-    private val _aliSecret = MutableStateFlow("")
-    val aliSecretKey: StateFlow<String> = _aliSecret
-
-    private var cloudPlayer: MediaPlayer? = null
     private var localTts: TextToSpeech? = null
-    private var pendingTtsText: String? = null
     private var ttsGeneration = 0L
     private var localTtsEngines: List<String>? = null
     private var activityRef: WeakReference<android.app.Activity>? = null
-    private val internalScope = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + Dispatchers.Main
-    )
+    private val internalScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     fun initPrefs() {
         internalScope.launch(Dispatchers.IO) {
-            _cloudVoice.value = readerPrefs.ttsCloudVoice.first()
-            _cloudRate.value = readerPrefs.ttsCloudRate.first()
-            _cloudPitch.value = readerPrefs.ttsCloudPitch.first()
-            _ttsEngine.value = readerPrefs.ttsEngine.first()
-            _azureKey.value = readerPrefs.azureApiKey.first()
-            _baiduKey.value = readerPrefs.baiduApiKey.first()
-            _baiduSecret.value = readerPrefs.baiduSecretKey.first()
-            _aliKey.value = readerPrefs.aliApiKey.first()
-            _aliSecret.value = readerPrefs.aliSecretKey.first()
+            _rate.value = readerPrefs.ttsRate.first()
+            _pitch.value = readerPrefs.ttsPitch.first()
+            _volume.value = readerPrefs.ttsVolume.first()
         }
     }
 
-    fun setTtsEngine(v: String) { _ttsEngine.value = v; internalScope.launch { readerPrefs.saveTtsEngine(v) } }
-    fun setCloudVoice(voice: String) {
-        _cloudVoice.value = voice
-        internalScope.launch { readerPrefs.saveTtsCloudVoice(voice) }
+    fun setParams(rate: Float, pitch: Float, volume: Float) {
+        _rate.value = rate.coerceIn(0.5f, 2.0f)
+        _pitch.value = pitch.coerceIn(0.5f, 2.0f)
+        _volume.value = volume.coerceIn(0f, 1f)
+        localTts?.setSpeechRate(_rate.value)
+        localTts?.setPitch(_pitch.value)
+        internalScope.launch(Dispatchers.IO) { readerPrefs.saveTtsParams(_rate.value, _pitch.value, _volume.value) }
     }
-    fun setCloudRate(rate: String) {
-        _cloudRate.value = rate
-        internalScope.launch { readerPrefs.saveTtsCloudRate(rate) }
-    }
-    fun setCloudPitch(pitch: String) {
-        _cloudPitch.value = pitch
-        internalScope.launch { readerPrefs.saveTtsCloudPitch(pitch) }
-    }
-    fun setUseLocalTts(v: Boolean) {
-        _useLocalTts.value = v
-        if (v) _ttsEngine.value = "local"
-    }
-    fun setAzureApiKey(v: String) { _azureKey.value = v; internalScope.launch { readerPrefs.saveAzureApiKey(v) } }
-    fun setBaiduApiKey(v: String) { _baiduKey.value = v; internalScope.launch { readerPrefs.saveBaiduApiKey(v) } }
-    fun setBaiduSecretKey(v: String) { _baiduSecret.value = v; internalScope.launch { readerPrefs.saveBaiduSecretKey(v) } }
-    fun setAliApiKey(v: String) { _aliKey.value = v; internalScope.launch { readerPrefs.saveAliApiKey(v) } }
-    fun setAliSecretKey(v: String) { _aliSecret.value = v; internalScope.launch { readerPrefs.saveAliSecretKey(v) } }
 
     fun setActivity(activity: android.app.Activity) {
         activityRef = WeakReference(activity)
     }
 
+    /** 打开系统的「文字转语音」设置（不同手机入口不一样，挨个试） */
     fun openTtsSettings() {
         val tried = listOf(
             "com.android.settings.TTS_SETTINGS",
-            Settings.ACTION_ACCESSIBILITY_SETTINGS,
             "android.settings.TTS_SETTINGS",
+            Settings.ACTION_ACCESSIBILITY_SETTINGS,
         )
         for (action in tried) {
             try {
@@ -127,37 +93,27 @@ class TtsController @Inject constructor(
         }
     }
 
-    /** 纯本地阅读器：只用系统朗读（Android TextToSpeech）；云端引擎随旧后端一起下线，界面上的选项在 P3 清理 */
     fun start(text: String) {
+        if (text.isBlank()) return
         startLocal(text)
     }
 
     fun stop() {
         ttsGeneration++
-        cloudPlayer?.apply { if (isPlaying) stop(); release() }
-        cloudPlayer = null
         localTts?.stop()
-        pendingTtsText = null
         _loading.value = false
         _playing.value = false
-        try {
-            context.cacheDir.listFiles { f -> f.name.startsWith("tts_") && f.name.endsWith(".mp3") }
-                ?.forEach { it.delete() }
-        } catch (e: Exception) {
-            android.util.Log.w("TtsController", "清理缓存文件失败: ${e.message}")
-        }
     }
 
     fun release() {
         localTts?.shutdown()
         localTts = null
-        cloudPlayer?.release()
-        cloudPlayer = null
     }
 
     private fun startLocal(text: String) {
         val gen = ++ttsGeneration
         _playing.value = true
+        _loading.value = true
         localTts?.stop()
         localTts?.shutdown()
         localTts = null
@@ -184,50 +140,56 @@ class TtsController @Inject constructor(
 
         val actCtx = activityRef?.get()
         val ctxList = if (actCtx != null) listOf(context, actCtx) else listOf(context)
-        tryEnginesMultiCtx(text, safeTtsText(text), engines, ctxList, 0, 0, gen)
+        tryEngines(safeTtsText(text), engines, ctxList, 0, 0, gen)
     }
 
-    private fun tryEnginesMultiCtx(text: String, safe: String, engines: List<String>, ctxs: List<Context>, eIdx: Int, cIdx: Int, gen: Long) {
-        if (gen != ttsGeneration) { _playing.value = false; return }
-        if (cIdx >= ctxs.size) { _playing.value = false; return }
+    private fun tryEngines(safe: String, engines: List<String>, ctxs: List<Context>, eIdx: Int, cIdx: Int, gen: Long) {
+        if (gen != ttsGeneration) { _playing.value = false; _loading.value = false; return }
+        if (cIdx >= ctxs.size) {
+            android.util.Log.w("TtsController", "没有可用的系统朗读引擎")
+            _playing.value = false
+            _loading.value = false
+            return
+        }
         if (eIdx >= engines.size) {
-            tryEnginesMultiCtx(text, safe, engines, ctxs, 0, cIdx + 1, gen)
+            tryEngines(safe, engines, ctxs, 0, cIdx + 1, gen)
             return
         }
         val pkg = engines[eIdx]
-        val ctx = ctxs[cIdx]
-        pendingTtsText = safe
-        localTts = TextToSpeech(ctx, { status ->
-            android.util.Log.d("BookNext", "TTS engine [$pkg] ctx[$cIdx] init=$status")
+        localTts = TextToSpeech(ctxs[cIdx], { status ->
             if (status != TextToSpeech.SUCCESS) {
                 localTts?.shutdown()
                 localTts = null
-                tryEnginesMultiCtx(text, safe, engines, ctxs, eIdx + 1, cIdx, gen)
+                tryEngines(safe, engines, ctxs, eIdx + 1, cIdx, gen)
                 return@TextToSpeech
             }
-            android.util.Log.d("BookNext", "TTS engine [$pkg] ready! speaking ${safe.length} chars")
-            pendingTtsText = null
-            localTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
+            if (gen != ttsGeneration) { _playing.value = false; _loading.value = false; return@TextToSpeech }
+            val tts = localTts ?: return@TextToSpeech
+            tts.setSpeechRate(_rate.value)
+            tts.setPitch(_pitch.value)
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) { _loading.value = false }
                 override fun onDone(utteranceId: String?) { _playing.value = false }
-                override fun onError(utteranceId: String?) { _playing.value = false }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { _playing.value = false; _loading.value = false }
             })
             try {
-                val result = localTts?.speak(safe, TextToSpeech.QUEUE_FLUSH, null, "tts_${System.currentTimeMillis()}")
-                android.util.Log.d("BookNext", "TTS speak result=$result")
-                if (result == null || result == TextToSpeech.ERROR) {
+                val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, _volume.value) }
+                val result = tts.speak(safe, TextToSpeech.QUEUE_FLUSH, params, "tts_${System.currentTimeMillis()}")
+                if (result == TextToSpeech.ERROR) {
                     _playing.value = false
+                    _loading.value = false
                 }
             } catch (e: Exception) {
-                android.util.Log.e("BookNext", "TTS speak error: ${e.message}")
+                android.util.Log.e("TtsController", "TTS speak error: ${e.message}")
                 _playing.value = false
+                _loading.value = false
             }
         }, pkg.ifEmpty { null })
     }
 
     private fun safeTtsText(text: String): String {
-        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtMost(3800)
-            .coerceAtMost(text.length)
+        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtMost(3800).coerceAtMost(text.length)
         return text.substring(0, maxLen)
     }
 }

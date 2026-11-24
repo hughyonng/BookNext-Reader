@@ -146,7 +146,6 @@ object TxtToEpubConverter {
         }
         sb.appendLine("""  </manifest>""")
         sb.appendLine("""  <spine toc="ncx">""")
-        sb.appendLine("""    <itemref idref="nav"/>""")
         chapters.forEachIndexed { idx, _ ->
             sb.appendLine("""    <itemref idref="ch${idx}"/>""")
         }

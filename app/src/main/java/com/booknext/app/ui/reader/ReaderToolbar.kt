@@ -1,5 +1,6 @@
 package com.booknext.app.ui.reader
 
+import androidx.activity.compose.BackHandler
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -145,6 +146,14 @@ fun ReaderToolbarOverlay(
     var showTtsSettings by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
+
+    // 面板开着时按返回键先关面板，不要直接退出阅读器
+    val anyPanelOpen = showVisualOptions || showControlOptions || showOtherOptions || showNameReplace ||
+        showSearchBar || showTtsPanel || showFontPanel || showBrightnessPanel
+    BackHandler(enabled = anyPanelOpen) {
+        showVisualOptions = false; showControlOptions = false; showOtherOptions = false; showNameReplace = false
+        showSearchBar = false; showTtsPanel = false; showFontPanel = false; showBrightnessPanel = false
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
 
@@ -393,6 +402,8 @@ fun ReaderToolbarOverlay(
                             onTogglePlay = { if (state.isTtsPlaying) onTtsStop() else onTtsStart() },
                             onSettings = { showTtsSettings = true },
                             isLoading = state.isTtsLoading,
+                            ttsState = ttsState,
+                            onTtsStateChange = onTtsStateChange,
                         )
                     }
                 }

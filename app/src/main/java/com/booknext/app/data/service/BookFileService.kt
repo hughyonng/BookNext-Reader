@@ -31,7 +31,7 @@ class BookFileService @Inject constructor(
     }
 
     fun convertTxtToEpub(txtFile: File, bookId: String, title: String): File? {
-        val epubCache = File(context.cacheDir, "epub_from_txt_${bookId}.epub")
+        val epubCache = File(context.cacheDir, "epub_from_txt_v2_${bookId}.epub") // v2：打开时不再先停在目录页
         return try {
             if (epubCache.exists() && epubCache.length() > 0) {
                 epubCache

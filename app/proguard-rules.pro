@@ -43,3 +43,9 @@
 -dontwarn org.apache.tools.**
 -dontwarn org.osgi.framework.**
 -dontwarn org.apache.logging.log4j.**
+
+# PDFBox-Android（PDF 文字层、书签、重排）：内部靠反射加载字体和过滤器，整体保留
+-keep class com.tom_roush.** { *; }
+-dontwarn com.tom_roush.**
+-dontwarn com.gemalto.jp2.**
+-dontwarn org.bouncycastle.**

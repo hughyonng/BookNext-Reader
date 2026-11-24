@@ -1,6 +1,7 @@
 # BookNext（阅读器）自动打包与测试：推送到 main 后在 GitHub 的服务器上
 #   1. build：单元测试 + 打包测试版；需要时再打正式版（开了混淆，光混淆就要 10 分钟左右）
 #   2. emulator：在虚拟手机（Android 14 模拟器）上安装、启动、点开各个页面并截图，任何一步闪退都判失败
+# 开发期间推送到 dev 分支：只跑单元测试和打测试版，不跑虚拟手机。
 # 平时推送只打测试版（约 8～10 分钟）。要正式版（装到手机上用）时二选一：
 #   - Actions 页面 → Build APK → Run workflow（默认勾选「打正式版」）
 #   - 提交说明里带 [release]
@@ -10,7 +11,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths-ignore:
       - '**.md'
       - '**.bat'
@@ -26,7 +27,7 @@ env:
   RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) || contains(github.event.head_commit.message, '[release]') }}
 
 concurrency:
-  group: build-apk
+  group: build-apk-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -126,6 +127,8 @@ jobs:
           retention-days: 3
 
   emulator:
+    # 开发分支 dev 只编译和跑单元测试；合并到 main 后才跑虚拟手机测试
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 35

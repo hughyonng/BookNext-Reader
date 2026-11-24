@@ -13,7 +13,8 @@ import java.util.zip.ZipOutputStream
 /** 写一个最小但规范的 EPUB 3（带 EPUB 2 的 toc.ncx，兼容老阅读器） */
 object EpubWriter {
 
-    data class Chapter(val title: String, val body: String)
+    /** [inToc] = false：只放进阅读顺序、不进目录（PDF 重排把一章按页切成几个文件时用） */
+    data class Chapter(val title: String, val body: String, val inToc: Boolean = true)
 
     class Image(val href: String, val mediaType: String, val bytes: ByteArray, val isCover: Boolean = false)
 
@@ -32,6 +33,9 @@ blockquote { margin: 0.6em 1.5em; }
         chapters: List<Chapter>,
         images: List<Image>,
         lang: String = "zh-CN",
+        extraCss: String = "",
+        /** 竖排书：spine 写 page-progression-direction="rtl" */
+        rtl: Boolean = false,
     ): File {
         out.parentFile?.mkdirs()
         val tmp = File(out.path + ".tmp")
@@ -80,7 +84,7 @@ blockquote { margin: 0.6em 1.5em; }
                     opf.append("    <item id=\"img${i + 1}\" href=\"${img.href}\" media-type=\"${img.mediaType}\"/>\n")
                 }
             }
-            opf.append("  </manifest>\n  <spine toc=\"ncx\">\n")
+            opf.append("  </manifest>\n  <spine toc=\"ncx\"" + (if (rtl) " page-progression-direction=\"rtl\"" else "") + ">\n")
             chapters.indices.forEach { i -> opf.append("    <itemref idref=\"ch${i + 1}\"/>\n") }
             opf.append("  </spine>\n</package>\n")
             put(z, "OEBPS/content.opf", opf.toString())
@@ -89,7 +93,7 @@ blockquote { margin: 0.6em 1.5em; }
             nav.append(head("目录", lang, css = false))
             nav.append("<nav epub:type=\"toc\" id=\"toc\"><h1>目录</h1><ol>\n")
             chapters.forEachIndexed { i, c ->
-                nav.append("<li><a href=\"ch${i + 1}.xhtml\">${HtmlToXhtml.esc(c.title)}</a></li>\n")
+                if (c.inToc) nav.append("<li><a href=\"ch${i + 1}.xhtml\">${HtmlToXhtml.esc(c.title)}</a></li>\n")
             }
             nav.append("</ol></nav>\n</body>\n</html>\n")
             put(z, "OEBPS/nav.xhtml", nav.toString())
@@ -101,12 +105,13 @@ blockquote { margin: 0.6em 1.5em; }
 <docTitle><text>$t</text></docTitle>
 <navMap>
 """)
+            var order = 0
             chapters.forEachIndexed { i, c ->
-                ncx.append("<navPoint id=\"np${i + 1}\" playOrder=\"${i + 1}\"><navLabel><text>${HtmlToXhtml.esc(c.title)}</text></navLabel><content src=\"ch${i + 1}.xhtml\"/></navPoint>\n")
+                if (c.inToc) ncx.append("<navPoint id=\"np${i + 1}\" playOrder=\"${++order}\"><navLabel><text>${HtmlToXhtml.esc(c.title)}</text></navLabel><content src=\"ch${i + 1}.xhtml\"/></navPoint>\n")
             }
             ncx.append("</navMap>\n</ncx>\n")
             put(z, "OEBPS/toc.ncx", ncx.toString())
-            put(z, "OEBPS/style.css", CSS)
+            put(z, "OEBPS/style.css", CSS + extraCss)
 
             chapters.forEachIndexed { i, c ->
                 put(z, "OEBPS/ch${i + 1}.xhtml", head(c.title, lang, css = true) + c.body + "\n</body>\n</html>\n")

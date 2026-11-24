@@ -153,6 +153,11 @@ dependencies {
     implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:html:4.6.2")
 
+    // PDFBox（Apache 2.0）：PDF 文字层、书签、搜索、重排
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // 按书封面取色
+    implementation("androidx.palette:palette-ktx:1.0.0")
+
     // DataStore
     implementation(libs.datastore.preferences)
 

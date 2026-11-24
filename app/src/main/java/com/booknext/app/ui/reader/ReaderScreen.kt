@@ -232,6 +232,7 @@ fun ReaderScreen(
                                     file = epubFile,
                                     title = title,
                                     initialPage = if (reflowOn) bookLook.altPos.coerceAtLeast(0) else progress.toIntOrNull() ?: 0,
+                                    positionKey = bookId + if (reflowOn) ":reflow" else ":orig",
                                     fontSize = look.fontSize,
                                     darkMode = night,
                                     onBack = onBack,

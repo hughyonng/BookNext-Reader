@@ -732,8 +732,10 @@ if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
         hide_toolbar()
         if not has_any(["图书馆"]):
             warnings.append("45-繁简转换：转简体后在界面上没找到「图书馆」（看截图确认）")
-        if before and after and before.split("·")[0] != after.split("·")[0]:
-            warnings.append(f"45-繁简转换：转换前后不在同一节（{before} → {after}）")
+        pct = lambda s: re.search(r"全书 (\d+)%", s or "")
+        if before and after and (before.split("·")[0] != after.split("·")[0] or
+                                 (pct(before) and pct(after) and abs(int(pct(before).group(1)) - int(pct(after).group(1))) > 5)):
+            warnings.append(f"45-繁简转换：转换前后进度对不上（{before} → {after}）")
         else:
             notes.append(f"45b-繁简转换进度：{before} → {after}")
         if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
@@ -759,9 +761,10 @@ if m:
     shot("47-书架列表")
     missing = [w for w in ["测试电子书", "测试MOBI", "pdfsample", "txtsample", "竖排测试书", "繁體測試書", "pdfscan"]
                if not any(w in t for t in titles)]
-    dup = sum(1 for t in titles if t == "测试电子书")
-    check("47-书架列表", not missing and dup <= 1,
-          (f"列表里缺少 {missing}" if missing else "") + (f"「测试电子书」重复 {dup} 次" if dup > 1 else ""))
+    # 7 本示例书，再次导入不能多出来（「继续阅读」卡片上也有书名，所以按「全部 (N)」核对）
+    total = [t for t in titles if t.startswith("全部 (")]
+    check("47-书架列表", not missing and total == ["全部 (7)"],
+          (f"列表里缺少 {missing}" if missing else "") + (f" 书的数量不对：{total}" if total != ["全部 (7)"] else ""))
     # 换回网格看自动生成的封面
     tap(find(desc="布局"))
     tap(wait_for(text="3列", timeout=5), 2)
@@ -856,6 +859,15 @@ open_book("71-横屏-PDF", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"],
 show_toolbar()
 shot("71b-横屏-PDF工具栏")
 open_book("72-横屏-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
+time.sleep(6)
+hide_toolbar()
+ok = has_any(["天下大势", "开篇第一句话"])
+if not ok:
+    # 横屏一页矮，插图放不下时会挪到下一页（正常分页），翻一页再看
+    swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
+    time.sleep(2)
+    ok = has_any(["天下大势", "开篇第一句话"])
+check("72b-横屏-EPUB正文", ok, "横屏 EPUB 翻了一页还是看不到正文")
 set_rotation(0)
 go_home()
 check("73-转回竖屏", on_home())

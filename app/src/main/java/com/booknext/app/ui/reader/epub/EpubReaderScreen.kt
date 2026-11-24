@@ -61,6 +61,10 @@ private var epubSearchIndex: List<Pair<Int, String>>? = null
 private var epubPendingHighlight: String = ""
 
 /** 点击 / 手势设置：View 层的触摸回调里读这里（每次重组更新） */
+/** 每本书在章内读到的位置：「章序号:章内进度」 */
+private fun epubPositions(ctx: android.content.Context) =
+    ctx.getSharedPreferences("epub_positions", android.content.Context.MODE_PRIVATE)
+
 private class EpubTouch {
     var paged = true
     var tb = false
@@ -189,6 +193,8 @@ fun EpubReaderScreen(
     showStatusBar: Boolean = false,
     showNavBar: Boolean = false,
     showProgressBar: Boolean = false,
+    /** 记住章内位置用的键（同一本书的原文和繁简转换后共用；PDF 电子书形态单独一个） */
+    positionKey: String = "",
 ) {
     val bridge = LocalReaderBridge.current
     val look = bridge?.look ?: Look()
@@ -210,6 +216,12 @@ fun EpubReaderScreen(
     var showEpubSearchResults by remember { mutableStateOf(false) }
     var showEpubBackToResults by remember { mutableStateOf(false) }
     var curChapter by remember { mutableIntStateOf(initialPage) }
+    // 上次读到这一章的哪里（0～1）；只在章节对得上时用
+    val initialProgression = remember(positionKey, initialPage) {
+        if (positionKey.isEmpty()) null
+        else epubPositions(ctx).getString(positionKey, null)?.split(':')
+            ?.takeIf { it.size == 2 && it[0].toIntOrNull() == initialPage }?.get(1)?.toDoubleOrNull()
+    }
     var chapterProg by remember { mutableFloatStateOf(0f) }
     var totalProg by remember { mutableFloatStateOf(0f) }
     var footnote by remember { mutableStateOf<String?>(null) }
@@ -297,12 +309,14 @@ fun EpubReaderScreen(
             EpubReaderWrapper(
                 file = file,
                 initialPage = initialPage,
+                initialProgression = initialProgression,
                 initialPrefs = prefs,
                 touch = touch,
                 vertical = vertical,
                 onPosition = { ch, prog, total ->
                     curChapter = ch; chapterProg = prog; totalProg = total
                     onProgressChange(ch)
+                    if (positionKey.isNotEmpty()) epubPositions(ctx).edit().putString(positionKey, "$ch:$prog").apply()
                     bridge?.onPercent?.invoke(total)
                 },
                 onTocEntries = { tocEntries = it },
@@ -461,6 +475,7 @@ fun EpubReaderScreen(
 private fun EpubReaderWrapper(
     file: File,
     initialPage: Int,
+    initialProgression: Double?,
     initialPrefs: EpubPreferences,
     touch: EpubTouch,
     vertical: Boolean,
@@ -580,7 +595,7 @@ private fun EpubReaderWrapper(
             }.apply { id = android.view.View.generateViewId(); containerId = id }
             scope.launch {
                 try {
-                    openEpubPublication(scope, activity, file, container, initialPrefs, initialPage, vertical, onPosition,
+                    openEpubPublication(scope, activity, file, container, initialPrefs, initialPage, initialProgression, vertical, onPosition,
                         onTocEntries, onTotalPages, onChapterText, onTextLongPress, onSelectionChanged, onFootnote) { error = it }
                 } catch (e: Exception) {
                     error = "加载失败：${e.message}"
@@ -598,6 +613,7 @@ private suspend fun openEpubPublication(
     container: FrameLayout,
     prefs: EpubPreferences,
     initialPage: Int,
+    initialProgression: Double?,
     vertical: Boolean,
     onPosition: (Int, Float, Float) -> Unit,
     onTocEntries: (List<TocEntry>) -> Unit,
@@ -622,7 +638,8 @@ private suspend fun openEpubPublication(
     epubPublicationRef = publication
 
     val locator: Locator? = publication.readingOrder.getOrNull(initialPage)?.let { link ->
-        Locator(href = org.readium.r2.shared.util.Url(link.href.toString())!!, mediaType = link.mediaType ?: MediaType.EPUB)
+        Locator(href = org.readium.r2.shared.util.Url(link.href.toString())!!, mediaType = link.mediaType ?: MediaType.EPUB,
+            locations = Locator.Locations(progression = initialProgression?.coerceIn(0.0, 1.0)))
     }
     fun flattenToc(links: List<org.readium.r2.shared.publication.Link>): List<TocEntry> {
         val result = mutableListOf<TocEntry>()

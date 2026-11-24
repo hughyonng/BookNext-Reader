@@ -1,7 +1,7 @@
 # BookNext（阅读器）自动打包与测试：推送到 main 后在 GitHub 的服务器上
 #   1. build：单元测试 + 打包测试版；需要时再打正式版（开了混淆，光混淆就要 10 分钟左右）
-#   2. emulator：在虚拟手机（Android 14 模拟器）上安装、启动、点开各个页面并截图，任何一步闪退都判失败。
-#      2026-11-24 交互改版后，测试脚本 smoke.py 还没按新界面重写，所以虚拟手机测试暂时只在手动运行时跑（勾选「跑虚拟手机测试」）。
+#   2. emulator：在虚拟手机（Android 14 模拟器）上安装、启动、按新界面检查约 70 项并截图，闪退 / 无响应判失败。
+#      推送到 main 时自动跑；手动运行时勾选「跑虚拟手机测试」也会跑（可以选 dev 分支）。
 # 开发期间推送到 dev 分支：只跑单元测试和打测试版，不跑虚拟手机。
 # 平时推送只打测试版（约 8～10 分钟）。要正式版（装到手机上用）时二选一：
 #   - Actions 页面 → Build APK → Run workflow（默认勾选「打正式版」）
@@ -132,8 +132,8 @@ jobs:
           retention-days: 3
 
   emulator:
-    # 只在手动运行（workflow_dispatch）且勾选「跑虚拟手机测试」时跑；smoke.py 按新界面重写后可改回 main 自动跑
-    if: github.event_name == 'workflow_dispatch' && inputs.emulator
+    # 推送到 main 时自动跑；手动运行时勾选了「跑虚拟手机测试」也跑；dev 分支推送不跑
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.emulator)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60

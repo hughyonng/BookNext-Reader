@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">BookNext</string>
+    <string name="shortcut_continue">继续阅读</string>
+    <string name="shortcut_import">导入书</string>
+    <string name="widget_desc">最近读的书和进度，点一下继续阅读</string>
 </resources>

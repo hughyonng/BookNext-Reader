@@ -155,6 +155,9 @@ dependencies {
 
     // PDFBox（Apache 2.0）：PDF 文字层、书签、搜索、重排
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // 桌面小部件（Jetpack Glance）、启动加速（Baseline Profile 安装器）
+    implementation("androidx.glance:glance-appwidget:1.1.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     // 按书封面取色
     implementation("androidx.palette:palette-ktx:1.0.0")
 

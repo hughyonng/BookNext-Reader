@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="continue" android:enabled="true"
+        android:icon="@drawable/ic_shortcut_continue"
+        android:shortcutShortLabel="@string/shortcut_continue">
+        <intent android:action="com.booknext.action.CONTINUE"
+            android:targetPackage="com.booknext.app" android:targetClass="com.booknext.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="import" android:enabled="true"
+        android:icon="@drawable/ic_shortcut_import"
+        android:shortcutShortLabel="@string/shortcut_import">
+        <intent android:action="com.booknext.action.IMPORT"
+            android:targetPackage="com.booknext.app" android:targetClass="com.booknext.app.MainActivity" />
+    </shortcut>
+</shortcuts>

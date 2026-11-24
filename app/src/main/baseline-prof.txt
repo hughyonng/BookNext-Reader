@@ -1,0 +1,11 @@
+# 手写的 Baseline Profile：启动、书架、打开阅读页的关键路径提前编译（profileinstaller 安装）
+HSPLcom/booknext/app/BookNextApp;->**(**)**
+HSPLcom/booknext/app/MainActivity;->**(**)**
+HSPLcom/booknext/app/MainActivityKt**;->**(**)**
+HSPLcom/booknext/app/ui/bookshelf/**;->**(**)**
+HSPLcom/booknext/app/ui/common/**;->**(**)**
+HSPLcom/booknext/app/ui/home/**;->**(**)**
+HSPLcom/booknext/app/ui/reader/**;->**(**)**
+HSPLcom/booknext/app/data/local/db/**;->**(**)**
+HSPLcom/booknext/app/data/repository/BookRepository;->**(**)**
+Lcom/booknext/app/**;

@@ -1,3 +1,6 @@
 <resources>
-    <style name="Theme.BookNext" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 启动时先铺纸色，避免白屏闪一下 -->
+    <style name="Theme.BookNext" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper_bg</item>
+    </style>
 </resources>

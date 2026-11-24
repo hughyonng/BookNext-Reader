@@ -509,6 +509,8 @@ class ReaderViewModel @Inject constructor(
     override fun onCleared() {
         ttsController.release()
         super.onCleared()
+        // 进度变了：刷新桌面小部件
+        com.booknext.app.widget.BookGlanceWidget.refresh(appContext)
         val bookId = _book.value?.bookId ?: return
         val elapsed = (System.currentTimeMillis() - sessionStartMs) / 1000
         val endProgress = _book.value?.readingPercent ?: 0f

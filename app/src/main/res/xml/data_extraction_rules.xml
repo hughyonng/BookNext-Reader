@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 及以上的自动备份 / 换机迁移：只含数据库和设置，不含书文件 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="database" path="booknext.db" />
+        <include domain="sharedpref" path="reader_look.xml" />
+        <include domain="file" path="datastore/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="booknext.db" />
+        <include domain="sharedpref" path="reader_look.xml" />
+        <include domain="file" path="datastore/" />
+    </device-transfer>
+</data-extraction-rules>

@@ -82,6 +82,8 @@ class CoverService @Inject constructor(
             if (renderer.pageCount < 1) { renderer.close(); pfd.close(); return null }
             val page = renderer.openPage(0)
             val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+            // PDF 页面本身是透明底，不先铺白色的话存成 JPEG 会变成黑底
+            bitmap.eraseColor(android.graphics.Color.WHITE)
             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             page.close()
             renderer.close()

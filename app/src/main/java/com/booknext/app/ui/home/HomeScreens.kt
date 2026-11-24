@@ -1,0 +1,231 @@
+package com.booknext.app.ui.home
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.item
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.booknext.app.BuildConfig
+import com.booknext.app.Overlay
+import com.booknext.app.data.backup.BackupService
+import com.booknext.app.data.local.db.AnnotationDao
+import com.booknext.app.data.local.db.AnnotationEntity
+import com.booknext.app.data.local.db.BookDao
+import com.booknext.app.data.local.db.BookEntity
+import com.booknext.app.data.local.prefs.UiPrefs
+import com.booknext.app.ui.common.tnum
+import com.booknext.app.ui.reader.HighlightStyles
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+
+data class NoteGroup(val book: BookEntity, val bookmarks: List<Int>, val notes: List<AnnotationEntity>)
+
+@HiltViewModel
+class NotesViewModel @Inject constructor(
+    bookDao: BookDao,
+    annotationDao: AnnotationDao,
+    private val uiPrefs: UiPrefs,
+    private val backup: BackupService,
+) : ViewModel() {
+    private val _groups = MutableStateFlow<List<NoteGroup>>(emptyList())
+    val groups: StateFlow<List<NoteGroup>> = _groups
+
+    init {
+        viewModelScope.launch {
+            combine(bookDao.observeAll(), annotationDao.observeAll()) { b, a -> b to a }.collect { (books, anns) ->
+                val byBook = anns.groupBy { it.bookId }
+                val out = ArrayList<NoteGroup>()
+                for (book in books.sortedByDescending { it.lastReadAt }) {
+                    val marks = uiPrefs.observeBookmarks(book.bookId).first()
+                    val notes = byBook[book.bookId].orEmpty().sortedBy { it.createdAt }
+                    if (marks.isNotEmpty() || notes.isNotEmpty()) out += NoteGroup(book, marks.sorted(), notes)
+                }
+                _groups.value = out
+            }
+        }
+    }
+
+    fun exportMarkdown(uri: Uri, done: (String) -> Unit) {
+        viewModelScope.launch {
+            val r = runCatching { backup.exportNotesMarkdown(uri) }
+            done(r.fold({ "已导出 $it 条笔记" }, { "导出失败：${it.message}" }))
+        }
+    }
+}
+
+private val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NotesScreen(onOpenBook: (String) -> Unit, vm: NotesViewModel = hiltViewModel()) {
+    val groups by vm.groups.collectAsState()
+    val ctx = LocalContext.current
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) vm.exportMarkdown(uri) { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+    }
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                title = { Text("笔记", style = MaterialTheme.typography.headlineMedium) },
+                actions = {
+                    if (groups.isNotEmpty()) IconButton(onClick = { exporter.launch("BookNext 笔记.md") }) {
+                        Icon(Icons.Default.IosShare, contentDescription = "导出为 Markdown")
+                    }
+                },
+            )
+        },
+    ) { pad ->
+        if (groups.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+                    Icon(Icons.Default.EditNote, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+                    Spacer(Modifier.height(12.dp))
+                    Text("还没有书签和划线", style = MaterialTheme.typography.titleMedium)
+                    Text("读书时长按文字可以划线、写想法；往下拉可以加书签", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            return@Scaffold
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(groups, key = { it.book.bookId }) { g ->
+                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onOpenBook(g.book.bookId) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(g.book.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${g.notes.size} 条划线和想法 · ${g.bookmarks.size} 个书签", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "打开这本书")
+                        }
+                        g.notes.forEach { n -> NoteRow(n) { onOpenBook(g.book.bookId) } }
+                        if (g.bookmarks.isNotEmpty()) {
+                            Text("书签：" + g.bookmarks.joinToString("、") { "第 ${it + 1} 处" },
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteRow(n: AnnotationEntity, onClick: () -> Unit) {
+    val style = HighlightStyles.of(n)
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Box(Modifier.width(4.dp).heightIn(min = 36.dp).clip(RoundedCornerShape(2.dp)).background(Color(style.color)))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            if (n.selectedText.isNotBlank()) Text(n.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (n.note.isNotBlank()) Text("想法：" + n.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            Text("${style.label} · ${dateFmt.format(Date(n.createdAt))}", style = MaterialTheme.typography.labelSmall.tnum(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ── 我的 ────────────────────────────────────────────────
+
+data class MeStats(val totalSeconds: Long = 0, val books: Int = 0, val finished: Int = 0, val notes: Int = 0, val weekSeconds: Long = 0)
+
+@HiltViewModel
+class MeViewModel @Inject constructor(bookDao: BookDao, annotationDao: AnnotationDao) : ViewModel() {
+    val stats: StateFlow<MeStats> = combine(bookDao.observeAll(), annotationDao.observeAll()) { b, a ->
+        MeStats(b.sumOf { it.totalReadingSeconds }, b.size, b.count { it.isFinished || it.readingPercent >= 0.99f }, a.size)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MeStats())
+}
+
+private fun hm(s: Long): Pair<String, String> = if (s < 3600) "${s / 60}" to "分钟" else "%.1f".format(s / 3600f) to "小时"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MeScreen(onOpen: (Overlay) -> Unit, vm: MeViewModel = hiltViewModel()) {
+    val st by vm.stats.collectAsState()
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = { TopAppBar(title = { Text("我的", style = MaterialTheme.typography.headlineMedium) }) },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+                onClick = { onOpen(Overlay.Stats) }) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val (v, u) = hm(st.totalSeconds)
+                    StatCell(v, "累计$u")
+                    StatCell("${st.books}", "书库")
+                    StatCell("${st.finished}", "读完")
+                    StatCell("${st.notes}", "笔记")
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column {
+                    MeRow(Icons.Default.BarChart, "阅读统计") { onOpen(Overlay.Stats) }
+                    MeRow(Icons.Default.Settings, "设置", "外观、阅读偏好、朗读、存储") { onOpen(Overlay.Settings) }
+                    MeRow(Icons.Default.TouchApp, "点击区域", "看看点屏幕哪里做什么") { onOpen(Overlay.TapZones) }
+                    MeRow(Icons.Default.Backup, "备份与恢复", "导出 / 导入书目、进度、笔记和设置") { onOpen(Overlay.Backup) }
+                    MeRow(Icons.Default.Info, "关于与开源许可", "版本 ${BuildConfig.VERSION_NAME}") { onOpen(Overlay.Licenses) }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun StatCell(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.headlineMedium.tnum(), color = MaterialTheme.colorScheme.primary)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun MeRow(icon: ImageVector, title: String, sub: String? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

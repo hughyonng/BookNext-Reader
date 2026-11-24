@@ -38,6 +38,9 @@ interface BookDao {
     @Upsert
     suspend fun upsertAll(books: List<BookEntity>)
 
+    @Query("DELETE FROM books")
+    suspend fun deleteAll()
+
     @Query("DELETE FROM books WHERE bookId = :id")
     suspend fun deleteById(id: String)
 
@@ -71,6 +74,16 @@ interface BookDao {
     @Query("UPDATE books SET isFavorite = NOT isFavorite WHERE bookId = :id")
     suspend fun toggleFavorite(id: String)
 
-    @Query("UPDATE books SET coverPath = :path, hasCover = 1 WHERE bookId = :id")
+    @Query("UPDATE books SET coverPath = :path, hasCover = 1, coverColor = NULL WHERE bookId = :id")
     suspend fun updateCoverPath(id: String, path: String)
+
+    /** 自动生成的封面：hasCover 保持 0，用户以后换封面时照常覆盖 */
+    @Query("UPDATE books SET coverPath = :path, hasCover = 0, coverColor = NULL WHERE bookId = :id")
+    suspend fun setGeneratedCover(id: String, path: String)
+
+    @Query("UPDATE books SET coverColor = :color WHERE bookId = :id")
+    suspend fun updateCoverColor(id: String, color: Int)
+
+    @Query("UPDATE books SET readingPercent = :percent WHERE bookId = :id")
+    suspend fun updatePercent(id: String, percent: Float)
 }

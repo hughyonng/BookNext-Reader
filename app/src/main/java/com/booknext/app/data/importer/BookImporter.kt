@@ -64,6 +64,38 @@ class BookImporter @Inject constructor(
     private val _openRequest = MutableStateFlow<OpenBookRequest?>(null)
     val openRequest: StateFlow<OpenBookRequest?> = _openRequest
     fun consumeOpenRequest() { _openRequest.value = null }
+    /** 列出一个文件夹（SAF 目录）里所有支持格式的书，最多往下找 3 层 */
+    fun listTree(tree: Uri): List<Uri> {
+        val out = ArrayList<Uri>()
+        val exts = setOf("epub", "pdf", "txt", "mobi", "azw3", "azw", "docx", "md", "html", "htm")
+        val resolver = context.contentResolver
+        fun walk(docId: String, depth: Int) {
+            val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            resolver.query(children, arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ), null, null, null)?.use { c ->
+                while (c.moveToNext() && out.size < 500) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: ""
+                    val mime = c.getString(2) ?: ""
+                    if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth < 3) walk(id, depth + 1)
+                    } else if (name.substringAfterLast('.', "").lowercase() in exts) {
+                        out += android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    }
+                }
+            }
+        }
+        try { walk(android.provider.DocumentsContract.getTreeDocumentId(tree), 0) } catch (e: Exception) {
+            android.util.Log.w("BookImporter", "扫描文件夹失败: ${e.message}")
+        }
+        return out
+    }
+
+    /** 桌面快捷方式 / 小部件「继续阅读」：直接打开这本书 */
+    fun requestOpen(bookId: String) { _openRequest.value = OpenBookRequest(bookId) }
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message

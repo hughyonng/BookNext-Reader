@@ -59,7 +59,7 @@ fun CategoryScreen(
                         }
                     } else {
                         IconButton(onClick = onMenuClick) {
-                            Icon(Icons.Default.Menu, "菜单")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
                         }
                     }
                 },

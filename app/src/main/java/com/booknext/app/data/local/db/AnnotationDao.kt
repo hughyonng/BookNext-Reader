@@ -14,6 +14,12 @@ interface AnnotationDao {
     @Upsert
     suspend fun upsert(annotation: AnnotationEntity)
 
+    @Query("SELECT * FROM annotations")
+    suspend fun getAll(): List<AnnotationEntity>
+
+    @Query("DELETE FROM annotations")
+    suspend fun deleteAll()
+
     @Query("DELETE FROM annotations WHERE id = :id")
     suspend fun deleteById(id: String)
 }

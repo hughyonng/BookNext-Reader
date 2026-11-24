@@ -16,13 +16,9 @@ import androidx.compose.ui.unit.dp
 import com.booknext.app.data.local.db.AnnotationEntity
 import java.util.UUID
 
-val HIGHLIGHT_COLORS = listOf(
-    Color(0xFFFFD700) to "黄",
-    Color(0xFF4CAF50) to "绿",
-    Color(0xFF2196F3) to "蓝",
-    Color(0xFFF44336) to "红",
-)
+val HIGHLIGHT_COLORS = HighlightStyles.ALL.map { Color(it.color) to it.label }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AnnotationDialog(
     bookId: String,
@@ -40,12 +36,14 @@ fun AnnotationDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("选择颜色：", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HIGHLIGHT_COLORS.forEach { (c, name) ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HighlightStyles.ALL.forEach { st ->
+                        val c = Color(st.color)
+                        val name = st.label
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
                                     .background(c)
                                     .border(1.5.dp, Color.Gray, CircleShape)
@@ -54,7 +52,7 @@ fun AnnotationDialog(
                                             id = UUID.randomUUID().toString(),
                                             bookId = bookId,
                                             locatorJson = locatorJson,
-                                            type = "highlight",
+                                            type = if (st.underline) "underline" else "highlight",
                                             color = c.toArgb(),
                                             selectedText = selectedText,
                                         )

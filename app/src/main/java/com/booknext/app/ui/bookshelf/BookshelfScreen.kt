@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -162,12 +165,14 @@ fun InfoRow(label: String, value: String) {
 @Composable
 fun BookshelfScreen(
     onBookClick: (BookEntity) -> Unit,
-    onMenuClick: () -> Unit,
-    showFavoritesOnly: Boolean = false,
-    onFavoritesFilterCleared: () -> Unit = {},
+    onManageCategories: () -> Unit = {},
+    wide: Boolean = false,
     viewModel: BookshelfViewModel = hiltViewModel(),
 ) {
     val books by viewModel.books.collectAsState()
+    val recentBooks by viewModel.recentBooks.collectAsState()
+    var showFavoritesOnly by rememberSaveable { mutableStateOf(false) }
+    val onFavoritesFilterCleared = { showFavoritesOnly = false }
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedFolder by viewModel.selectedFolder.collectAsState()
 
@@ -208,6 +213,17 @@ fun BookshelfScreen(
     val importFilePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> -> viewModel.importUris(uris) }
+    // 「扫描文件夹」：选一个目录（比如 下载），把里面支持的书全部导入（走同一个导入队列，自动去重）
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? -> if (uri != null) viewModel.importTree(uri) }
+    val pendingAction by com.booknext.app.HomeActions.pending.collectAsState()
+    LaunchedEffect(pendingAction) {
+        if (pendingAction == "import") {
+            com.booknext.app.HomeActions.pending.value = null
+            importFilePicker.launch(arrayOf("*/*"))
+        }
+    }
 
     val displayedBooks = remember(books, sortOrder, showFavoritesOnly, selectedFolder, searchQuery) {
         val filtered = books.filter { book ->
@@ -227,12 +243,13 @@ fun BookshelfScreen(
     }
 
     val columns = when (layoutMode) {
-        LayoutMode.GRID_3 -> GridCells.Fixed(3)
-        LayoutMode.GRID_4 -> GridCells.Fixed(4)
+        LayoutMode.GRID_3 -> if (wide) GridCells.Adaptive(120.dp) else GridCells.Fixed(3)
+        LayoutMode.GRID_4 -> if (wide) GridCells.Adaptive(100.dp) else GridCells.Fixed(4)
         LayoutMode.LIST -> GridCells.Fixed(1)
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = {
@@ -250,7 +267,7 @@ fun BookshelfScreen(
                     } else if (selectedBooks.isNotEmpty()) {
                         Text("已选 ${selectedBooks.size} 本")
                     } else {
-                        Text("我的书架", maxLines = 1)
+                        Text("书架", maxLines = 1, style = MaterialTheme.typography.headlineMedium)
                     }
                 },
                 navigationIcon = {
@@ -264,7 +281,7 @@ fun BookshelfScreen(
                         selectedBooks.isNotEmpty() -> IconButton(onClick = { selectedBooks = emptySet() }) {
                             Icon(Icons.Default.Close, "取消选择")
                         }
-                        else -> IconButton(onClick = onMenuClick) { Icon(Icons.Default.Menu, "菜单") }
+                        else -> {}
                     }
                 },
                 actions = {
@@ -308,6 +325,9 @@ fun BookshelfScreen(
                             DropdownMenuItem(text = { Text("导入书籍") }, onClick = {
                                 showMenu = false; importFilePicker.launch(arrayOf("*/*"))
                             }, leadingIcon = { Icon(Icons.Default.FileOpen, null) })
+                            DropdownMenuItem(text = { Text("扫描文件夹导入") }, onClick = {
+                                showMenu = false; folderPicker.launch(null)
+                            }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
                             DropdownMenuItem(text = { Text("全选") }, onClick = {
                                 showMenu = false; selectedBooks = books.map { it.bookId }.toSet()
                             }, leadingIcon = { Icon(Icons.Default.SelectAll, null) })
@@ -318,10 +338,19 @@ fun BookshelfScreen(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            // ── 分类标签栏 ──
-            val tabLabels = remember(localFolders) { listOf("全部") + localFolders }
-            val selectedTabIndex = remember(selectedFolder, tabLabels) {
-                if (selectedFolder == null) 0 else (tabLabels.indexOf(selectedFolder).coerceAtLeast(0))
+            // ── 继续阅读 ──
+            val current = recentBooks.firstOrNull()
+            if (current != null && !isSearching && selectedBooks.isEmpty() && books.isNotEmpty()) {
+                ContinueCard(book = current, onClick = { onBookClick(current) })
+            }
+            // ── 分类标签栏：全部 / 收藏 / 各分类 / 管理 ──
+            val tabLabels = remember(localFolders) { listOf("全部", "收藏") + localFolders + "管理" }
+            val selectedTabIndex = remember(selectedFolder, tabLabels, showFavoritesOnly) {
+                when {
+                    showFavoritesOnly -> 1
+                    selectedFolder == null -> 0
+                    else -> tabLabels.indexOf(selectedFolder).coerceAtLeast(0)
+                }
             }
             ScrollableTabRow(
                 selectedTabIndex = selectedTabIndex,
@@ -332,7 +361,14 @@ fun BookshelfScreen(
                 tabLabels.forEachIndexed { index, label ->
                     Tab(
                         selected = selectedTabIndex == index,
-                        onClick = { viewModel.selectFolder(if (index == 0) null else label) },
+                        onClick = {
+                            when (index) {
+                                0 -> { showFavoritesOnly = false; viewModel.selectFolder(null) }
+                                1 -> { showFavoritesOnly = true; viewModel.selectFolder(null) }
+                                tabLabels.size - 1 -> onManageCategories()
+                                else -> { showFavoritesOnly = false; viewModel.selectFolder(label) }
+                            }
+                        },
                         text = {
                             Text(if (index == 0) "全部 (${books.size})" else label,
                                 maxLines = 1, fontSize = 13.sp,
@@ -347,6 +383,12 @@ fun BookshelfScreen(
             // ── 书籍内容 ──
             Box(modifier = Modifier.fillMaxSize()) {
                 when {
+                    books.isEmpty() && searchQuery.isEmpty() -> {
+                        EmptyShelf(
+                            onImport = { importFilePicker.launch(arrayOf("*/*")) },
+                            onScanFolder = { folderPicker.launch(null) },
+                        )
+                    }
                     displayedBooks.isEmpty() -> {
                         Text(
                             if (showFavoritesOnly) "还没有收藏的书籍"
@@ -360,15 +402,7 @@ fun BookshelfScreen(
                     }
                     else -> {
                         Box(
-                            modifier = Modifier.fillMaxSize().background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0xFFF5F0EB),
-                                        Color(0xFFFAF8F5),
-                                    ),
-                                    startY = 0f, endY = 800f,
-                                )
-                            )
+                            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
                         ) {
                             if (layoutMode == LayoutMode.LIST) {
                                 LazyColumn(
@@ -552,4 +586,82 @@ fun BookshelfScreen(
     }
 
 
+}
+
+
+// ── 继续阅读卡片（按封面取色） ──────────────────────────
+@Composable
+fun ContinueCard(book: BookEntity, onClick: () -> Unit) {
+    val dark = com.booknext.app.ui.common.LocalDarkUi.current
+    val accentInt = com.booknext.app.ui.common.BookAccent.accent(book.coverColor, dark)
+    val accent = Color(accentInt)
+    val container = Color(com.booknext.app.ui.common.BookAccent.container(accentInt, dark))
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = container,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics { contentDescription = "继续阅读 ${book.title}" },
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 56.dp, height = 78.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                if (book.coverPath != null) {
+                    AsyncImage(model = coverRequest(book), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("继续阅读", style = MaterialTheme.typography.labelMedium, color = accent)
+                Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(6.dp))
+                val pct = (book.readingPercent * 100).toInt().coerceIn(0, 100)
+                LinearProgressIndicator(progress = { book.readingPercent.coerceIn(0f, 1f) }, color = accent,
+                    trackColor = accent.copy(alpha = 0.18f), modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)))
+                Spacer(Modifier.height(4.dp))
+                Text("已读 $pct%", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+
+/** 封面缩略图：按书 id + 文件修改时间缓存，缩到 360 像素宽 */
+@Composable
+fun coverRequest(book: BookEntity): coil.request.ImageRequest {
+    val ctx = LocalContext.current
+    val f = File(book.coverPath ?: "")
+    val key = "${book.bookId}_${f.lastModified()}"
+    return remember(key) {
+        coil.request.ImageRequest.Builder(ctx).data(f).size(360).memoryCacheKey(key).diskCacheKey(key).crossfade(true).build()
+    }
+}
+
+// ── 空书架 ──────────────────────────────────────────────
+@Composable
+fun EmptyShelf(onImport: () -> Unit, onScanFolder: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Default.AutoStories, null, modifier = Modifier.size(72.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+        Spacer(Modifier.height(16.dp))
+        Text("书架还是空的", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(6.dp))
+        Text("支持 EPUB、PDF、TXT、MOBI、AZW3、DOCX、Markdown", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(28.dp))
+        Button(onClick = onImport, modifier = Modifier.fillMaxWidth(0.8f).height(56.dp), shape = RoundedCornerShape(16.dp)) {
+            Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("导入书", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = onScanFolder, modifier = Modifier.fillMaxWidth(0.8f).height(52.dp), shape = RoundedCornerShape(16.dp)) {
+            Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("扫描下载文件夹")
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("也可以在 BookNext Cloud 里选「用 BookNext 打开」", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
 }

@@ -30,4 +30,6 @@ data class BookEntity(
     val readingSessionStart: Long = 0L,
     /** 文件内容的 SHA-256，用来判断是不是同一本书（v3 新增） */
     val sha256: String? = null,
+    /** 封面主色（按书取色用，v4 新增；null = 还没算过，0 = 算过但取不到） */
+    val coverColor: Int? = null,
 )

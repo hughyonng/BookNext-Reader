@@ -37,6 +37,9 @@ class BookRepository @Inject constructor(
     fun search(query: String): Flow<List<BookEntity>> = bookDao.search(query)
     fun observeByCategory(cat: String): Flow<List<BookEntity>> = bookDao.observeByCategory(cat)
 
+    /** 最近读的一本（桌面快捷方式「继续阅读」用） */
+    suspend fun recentBookId(): String? = bookDao.getAll().filter { it.lastReadAt > 0 }.maxByOrNull { it.lastReadAt }?.bookId
+
     // ── Single CRUD ────────────────────────────────────
     suspend fun getById(id: String): BookEntity? = bookDao.getById(id)
     suspend fun upsert(book: BookEntity) = bookDao.upsert(book)
@@ -138,6 +141,35 @@ class BookRepository @Inject constructor(
     }
 
     // ── Covers ─────────────────────────────────────────
+    suspend fun updatePercent(bookId: String, percent: Float) = bookDao.updatePercent(bookId, percent)
+
+    /**
+     * 书架打开时在后台补齐：没有封面的书生成一张（书名 + 作者），没算过封面色的算一次。
+     * 用户自己设置过的封面（hasCover = 1）不会被覆盖。
+     */
+    suspend fun ensureCovers(books: List<BookEntity>) = withContext(Dispatchers.IO) {
+        for (b in books) {
+            try {
+                var path = b.coverPath
+                val missing = path.isNullOrBlank() || !File(path).exists()
+                if (missing) {
+                    val fromFile = b.filePath?.takeIf { File(it).exists() }?.let { coverService.extractCoverFromFile(it, b.format) }
+                    path = if (fromFile != null) {
+                        coverService.saveCoverBytes(b.bookId, fromFile).also { bookDao.updateCoverPath(b.bookId, it) }
+                    } else {
+                        com.booknext.app.data.service.CoverWork.generate(context, b.bookId, b.title, b.author)
+                            .also { bookDao.setGeneratedCover(b.bookId, it) }
+                    }
+                }
+                if (missing || b.coverColor == null) {
+                    val c = path?.let { com.booknext.app.data.service.CoverWork.color(it) } ?: 0
+                    bookDao.updateCoverColor(b.bookId, c)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("BookRepository", "封面处理失败 ${b.bookId}: ${e.message}")
+            }
+        }
+    }
     suspend fun saveCoverFromUri(bookId: String, uri: Uri) = withContext(Dispatchers.IO) {
         coverService.saveCoverFromUri(bookId, uri)
         bookDao.updateCoverPath(bookId, File(context.filesDir, "covers/$bookId.jpg").absolutePath)

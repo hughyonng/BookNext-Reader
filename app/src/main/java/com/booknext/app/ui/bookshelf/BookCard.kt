@@ -39,12 +39,12 @@ fun BookCard(
 
             Card(
                 modifier = cardSizeMod,
-                elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 10.dp else 5.dp),
-                shape = RoundedCornerShape(0.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                shape = RoundedCornerShape(6.dp),
                 border = if (isSelected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
             ) {
                 if (book.coverPath != null) {
-                    AsyncImage(model = File(book.coverPath), contentDescription = book.title,
+                    AsyncImage(model = coverRequest(book), contentDescription = book.title,
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
                     BookSpinePlaceholder(book = book, compact = compact)
@@ -61,6 +61,15 @@ fun BookCard(
             }
 
         }
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(6.dp))
+        if (!compact) {
+            Text(book.title, style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurface)
+            if (book.readingPercent > 0f) {
+                Text("${(book.readingPercent * 100).toInt().coerceIn(0, 100)}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }

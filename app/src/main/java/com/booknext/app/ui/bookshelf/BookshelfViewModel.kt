@@ -54,6 +54,25 @@ class BookshelfViewModel @Inject constructor(
     val books: StateFlow<List<BookEntity>> = bookRepository.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    init {
+        // 在后台补齐封面（没有的自动生成）和封面取色
+        viewModelScope.launch {
+            bookRepository.observeAll().collect { list ->
+                val todo = list.filter { it.coverColor == null || it.coverPath.isNullOrBlank() }
+                if (todo.isNotEmpty()) bookRepository.ensureCovers(todo)
+            }
+        }
+    }
+
+    /** 扫描一个文件夹（系统目录选择器选的），把支持的书全部导入 */
+    fun importTree(tree: android.net.Uri) {
+        viewModelScope.launch {
+            val uris = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { bookImporter.listTree(tree) }
+            if (uris.isEmpty()) { _message.value = "这个文件夹里没有找到支持的书"; return@launch }
+            importUris(uris)
+        }
+    }
+
     private val _selectedFolder = MutableStateFlow<String?>(null)
     val selectedFolder: StateFlow<String?> = _selectedFolder
 

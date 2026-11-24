@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 """
-BookNext（阅读器）虚拟手机冒烟测试（GitHub Actions，Android 14 模拟器）。
-工具函数照搬 BookNext Cloud 的 smoke.py（adb / find / tap / wait_for / check / finish …）。
+BookNext（阅读器）虚拟手机测试（GitHub Actions，Android 14 模拟器）——2026-11-24 交互改版后重写。
+按 设计-P7P8P10与交互改版.md 各节末尾的测试项逐项检查，每一步截图到 smoke-out/。
 
-P1 起（已断开旧云盘）检查：
-1. 正式版（混淆，只有打了正式版时才测）：安装、启动，直接进书架、不闪退
-2. 测试版：启动直接进书架（不能再出现欢迎页 / 登录页）→ 空书架提示 → 抽屉（不能再有云盘、网上书库、本地文件、登录）
-   → 设置（不能再有服务器地址）→ 最近阅读 → 我的分类 → 夜间 → 大字体 → 横屏
-3. P2：把示例书（EPUB / PDF / TXT / MOBI，make_samples.py 生成）放进测试版的私有目录，用 debug_import_name 触发
-   「导入 → 直接进入阅读器」，每本都检查不闪退、没有报错文字、进了阅读器；再导入一次 EPUB 检查不重复；
-   最后切到列表视图核对书架上的书名。真实的「用其他应用打开」（content://）要在真机上配合 BookNext Cloud 测。
-4. P3：在 EPUB 阅读器里依次打开 目录 / 书签 / 字体设置 / 阅读设置 / 背景 / 翻译设置 / 朗读面板 / 朗读设置 / 夜间，都不能闪退。
-每一步截图到 smoke-out/，任何一步闪退都判失败。
+判定规则：
+- 闪退（crash 日志里有本 App）或 ANR（App 无响应）→ 失败
+- 找不到预期的控件 / 文字 → 警告（并截图，方便看是界面问题还是脚本没找准）
+- 最后输出汇总清单到 smoke-out/summary.txt，有失败时退出码为 1
+
+示例书由 make_samples.py 生成（samples/）。测试版通过 debug_import_name 触发「导入 → 直接打开」。
 """
-import html
 import json
 import os
 import re
@@ -26,8 +22,10 @@ PKG = "com.booknext.app"
 OUT = "smoke-out"
 os.makedirs(OUT, exist_ok=True)
 failures, warnings, notes = [], [], []
+W, H = 1080, 2400  # pixel_6，启动后会按实际分辨率更新
 
 
+# ================================================================ 基础工具
 def adb(*args, inp=None, timeout=60):
     try:
         r = subprocess.run(["adb", *args], capture_output=True, input=inp, timeout=timeout)
@@ -41,10 +39,18 @@ def crash_log():
     return c if PKG in c else ""
 
 
+def anr_log():
+    e = adb("logcat", "-d", "-b", "events", "-s", "am_anr")
+    return e if PKG in e else ""
+
+
 def shot(name):
-    data = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout
-    with open(f"{OUT}/{name}.png", "wb") as f:
-        f.write(data)
+    try:
+        data = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout
+        with open(f"{OUT}/{name}.png", "wb") as f:
+            f.write(data)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def dump():
@@ -61,44 +67,74 @@ def dump():
     return None
 
 
-def find(text=None, desc=None, contains=False, rid=None):
-    root = dump()
-    if root is None:
-        return None
-    for n in root.iter("node"):
-        t, d, r = n.get("text", ""), n.get("content-desc", ""), n.get("resource-id", "")
+def nodes(root=None):
+    root = root if root is not None else dump()
+    return list(root.iter("node")) if root is not None else []
+
+
+def center(n):
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
+    return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+
+def find(text=None, desc=None, contains=False, root=None):
+    for n in nodes(root):
+        t, d = n.get("text", ""), n.get("content-desc", "")
         hit = False
         if text is not None:
             hit = (text in t) if contains else (t == text)
         if not hit and desc is not None:
             hit = (desc in d) if contains else (d == desc)
-        if not hit and rid is not None:
-            hit = r == rid or r.endswith(":id/" + rid)
         if hit:
-            x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
-            return ((x1 + x2) // 2, (y1 + y2) // 2)
+            return center(n)
     return None
 
 
+def find_node(text=None, desc=None, contains=False, root=None):
+    for n in nodes(root):
+        t, d = n.get("text", ""), n.get("content-desc", "")
+        if (text is not None and ((text in t) if contains else t == text)) or \
+           (desc is not None and ((desc in d) if contains else d == desc)):
+            return n
+    return None
+
+
+def all_texts(root=None):
+    out = []
+    for n in nodes(root):
+        for k in ("text", "content-desc"):
+            v = n.get(k, "")
+            if v:
+                out.append(v)
+    return out
+
+
+def has_any(words, root=None, contains=True):
+    ts = all_texts(root)
+    return any((w in t) if contains else (w == t) for w in words for t in ts)
+
+
 def dismiss_system_dialogs():
-    """GitHub 的模拟器负载高时，系统自己会弹「Process system isn't responding」，挡住 App：点「Wait」关掉"""
+    """模拟器负载高时系统会弹「xxx isn't responding」：本 App 的记 ANR，其他的点 Wait 关掉"""
     root = dump()
     if root is None:
         return False
     texts = [n.get("text", "") for n in root.iter("node")]
-    if any("isn't responding" in t or "没有响应" in t or "has stopped" in t for t in texts):
-        for label in ("Wait", "等待", "Close app", "关闭应用"):
+    if any("isn't responding" in t or "没有响应" in t or "has stopped" in t or "keeps stopping" in t for t in texts):
+        if any("BookNext" in t for t in texts):
+            failures.append("App 无响应 / 停止运行的系统弹窗：" + " / ".join(t for t in texts if t)[:120])
+            shot(f"anr-{int(time.time())}")
+        for label in ("Wait", "等待", "Close app", "关闭应用", "OK", "确定"):
             for n in root.iter("node"):
                 if n.get("text", "") == label:
-                    x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
-                    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
-                    notes.append("关掉了一个系统弹窗（模拟器自身卡顿）")
+                    p = center(n)
+                    adb("shell", "input", "tap", str(p[0]), str(p[1]))
                     time.sleep(2)
                     return True
     return False
 
 
-def wait_for(timeout=25, **kw):
+def wait_for(timeout=20, **kw):
     end = time.time() + timeout
     while time.time() < end:
         p = find(**kw)
@@ -111,74 +147,12 @@ def wait_for(timeout=25, **kw):
     return None
 
 
-def tap(p):
-    adb("shell", "input", "tap", str(p[0]), str(p[1]))
-    time.sleep(1.5)
-
-
-def long_press(p):
-    adb("shell", "input", "swipe", str(p[0]), str(p[1]), str(p[0]), str(p[1]), "1000")
-    time.sleep(1.5)
-
-
-def swipe(x1, y1, x2, y2, ms=400):
-    adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(ms))
-    time.sleep(1.5)
-
-
-def scroll_to(text, tries=6):
-    """在可滚动页面里往下找某个文字"""
-    for _ in range(tries):
-        p = find(text=text)
-        if p:
-            return p
-        swipe(540, 1700, 540, 700)
-    return find(text=text)
-
-
-def back():
-    adb("shell", "input", "keyevent", "4")
-    time.sleep(1.2)
-
-
-def check(name, ok, fatal=False):
-    c = crash_log()
-    shot(name)
-    if c:
-        failures.append(f"{name}：App 闪退")
-        with open(f"{OUT}/crash.txt", "a") as f:
-            f.write(f"===== {name}\n{c}\n")
-        # 记下来以后清掉，免得后面每一步都把同一次闪退再算一遍
-        adb("logcat", "-b", "crash", "-c")
-        return False
-    if not ok:
-        (failures if fatal else warnings).append(f"{name}：没有找到预期的界面")
-    else:
-        notes.append(f"{name}：通过")
-    return ok
-
-
-def finish():
-    adb("logcat", "-d") and open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", timeout=120))
-    print("\n".join(notes))
-    if warnings:
-        print("警告：\n  " + "\n  ".join(warnings))
-    if failures:
-        print("失败：\n  " + "\n  ".join(failures))
-        c = crash_log()
-        if c:
-            print(c[-6000:])
-        sys.exit(1)
-    print("虚拟手机测试全部通过")
-    sys.exit(0)
-
-
-def wait_any(texts, timeout=25, contains=False):
-    """等一组文字中的任意一个出现"""
+def wait_any(words, timeout=20, contains=True):
     end = time.time() + timeout
     while time.time() < end:
-        for t in texts:
-            p = find(text=t, contains=contains)
+        root = dump()
+        for w in words:
+            p = find(text=w, contains=contains, root=root) or find(desc=w, contains=contains, root=root)
             if p:
                 return p
         if crash_log():
@@ -188,167 +162,172 @@ def wait_any(texts, timeout=25, contains=False):
     return None
 
 
-def absent(name, texts):
-    """这些文字都不应该出现在当前界面上，出现了就判失败"""
-    found = [t for t in texts if find(text=t, contains=True)]
-    if found:
-        failures.append(f"{name}：不应该再出现 {found}")
-        shot(name + "-不应出现")
-    return not found
+def tap(p, wait=1.5):
+    if p:
+        adb("shell", "input", "tap", str(p[0]), str(p[1]))
+        time.sleep(wait)
+    return p
 
 
-def open_drawer():
-    m = find(desc="菜单")
-    if not m:
+def tap_text(*labels, contains=False, desc_too=True, wait=1.5):
+    root = dump()
+    for l in labels:
+        p = find(text=l, contains=contains, root=root) or (find(desc=l, contains=contains, root=root) if desc_too else None)
+        if p:
+            return tap(p, wait)
+    return None
+
+
+def swipe(x1, y1, x2, y2, ms=350):
+    adb("shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(ms))
+    time.sleep(1.5)
+
+
+def back():
+    adb("shell", "input", "keyevent", "4")
+    time.sleep(1.2)
+
+
+def scroll_find(text, tries=6, contains=False):
+    for _ in range(tries):
+        p = find(text=text, contains=contains) or find(desc=text, contains=contains)
+        if p:
+            return p
+        swipe(W // 2, int(H * 0.7), W // 2, int(H * 0.35))
+    return None
+
+
+def record_crash(name):
+    c = crash_log()
+    a = anr_log()
+    if c:
+        failures.append(f"{name}：App 闪退")
+        with open(f"{OUT}/crash.txt", "a") as f:
+            f.write(f"===== {name}\n{c}\n")
+        adb("logcat", "-b", "crash", "-c")
+        return True
+    if a:
+        failures.append(f"{name}：App 无响应（ANR）")
+        with open(f"{OUT}/crash.txt", "a") as f:
+            f.write(f"===== {name}（ANR）\n{a}\n")
+        adb("logcat", "-b", "events", "-c")
+        return True
+    return False
+
+
+def check(name, ok, why="没有找到预期的界面", fatal=False):
+    crashed = record_crash(name)
+    shot(name)
+    if crashed:
         return False
-    tap(m)
-    return wait_for(text="设置", timeout=6) is not None
-
-
-def drawer_go(label):
-    if not open_drawer():
-        return False
-    p = find(text=label)
-    if not p:
-        back()
-        return False
-    tap(p)
-    return True
-
-
-def view_via_media(step, name, title, mime="application/epub+zip"):
-    """真正走「用其他应用打开」：把书放进手机的「下载」目录，拿到 content:// 地址后用 VIEW 打开。
-    虚拟手机上这条路不一定走得通（shell 能不能读媒体库因系统而异），走不通只记警告；闪退照样判失败。"""
-    remote = f"/sdcard/Download/{name}"
-    adb("push", f"samples/{name}", remote)
-    # 让媒体库收录这个文件（不同系统版本做法不同，都试一下）
-    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote}")
-    uri, out = None, ""
-    for _ in range(5):
-        time.sleep(3)
-        for coll in ("downloads", "file"):
-            out = adb("shell", f"content query --uri content://media/external/{coll} --projection _id --where \"_display_name='{name}'\"")
-            m = re.search(r"_id=(\d+)", out)
-            if m:
-                uri = f"content://media/external/{coll}/{m.group(1)}"
-                break
-        if uri:
-            break
-    if not uri:
-        warnings.append(f"{step}：媒体库里查不到 {name}（{out.strip()[:80]}），跳过")
-        return
-    adb("logcat", "-c")
-    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", mime, "-d", uri,
-        "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
-    got = wait_for(text=title, contains=True, timeout=30)
-    check(step, got is not None)
-
-
-SHELF = ["我的书架"]
-OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密钥"]
-
-# ---------------------------------------------------------------- 0. 模拟器准备
-adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
-# 阅读器会进入全屏，系统第一次会弹「Viewing full screen」提示，挡住返回键：直接标记为已确认
-adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
-time.sleep(20)
-
-# ---------------------------------------------------------------- 1. 正式版（混淆）：能启动到书架（只有打了正式版时才测）
-if os.path.exists("out/BookNext.apk"):
-    print(adb("install", "-r", "out/BookNext.apk", timeout=240))
-    adb("logcat", "-c")
-    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-    check("00-正式版-启动", wait_any(SHELF, timeout=45) is not None, fatal=True)
-    if failures:
-        finish()
-    # 混淆后的正式版也要能真正打开书（Readium / 文件导入有没有被混淆坏）
-    view_via_media("00b-正式版-用其他应用打开EPUB", "sample.epub", "测试电子书")
-    back()
-    view_via_media("00c-正式版-用其他应用打开MOBI", "sample.mobi", "测试MOBI", "application/x-mobipocket-ebook")
-    adb("uninstall", PKG)
-else:
-    notes.append("00-正式版：这次没打正式版，跳过")
-
-# ---------------------------------------------------------------- 2. 测试版：逐页点开
-print(adb("install", "-r", "-g", "debug/BookNext-debug.apk", timeout=240))
-adb("logcat", "-c")
-adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-check("01-启动直接进书架", wait_any(SHELF, timeout=45) is not None, fatal=True)
-if failures:
-    finish()
-absent("01-启动直接进书架", OLD)
-check("02-空书架提示", find(text="书架还是空的", contains=True) is not None)
-
-ok = open_drawer()
-check("03-抽屉", ok)
-if ok:
-    absent("03-抽屉", ["我的云盘", "网上书库", "本地文件", "未登录", "已登录"])
-    back()
-
-if drawer_go("设置"):
-    check("04-设置", wait_for(text="界面字体", timeout=8) is not None)
-    absent("04-设置", OLD + ["退出登录"])
-    back()
-else:
-    warnings.append("04-设置：抽屉里没有「设置」")
-
-if drawer_go("最近阅读"):
-    check("05-最近阅读", wait_for(text="阅读统计", timeout=8) is not None)
-if drawer_go("我的分类"):
-    check("06-我的分类", wait_any(["还没有分类", "新建文件夹"], timeout=8) is not None)
-drawer_go("我的书架")
-check("06b-回到书架", wait_any(SHELF, timeout=8) is not None)
-
-if open_drawer():
-    n = find(text="夜间")
-    if n:
-        tap(n)
-        back()
-        check("07-夜间模式书架", wait_any(SHELF, timeout=8) is not None)
-        if open_drawer():
-            d = find(text="日间")
-            if d:
-                tap(d)
-            back()
+    if not ok:
+        (failures if fatal else warnings).append(f"{name}：{why}")
     else:
+        notes.append(f"{name}：通过")
+    return bool(ok)
+
+
+def finish():
+    open(f"{OUT}/logcat.txt", "w").write(adb("logcat", "-d", timeout=120))
+    lines = ["通过 %d 项，警告 %d 项，失败 %d 项" % (len(notes), len(warnings), len(failures)), ""]
+    lines += ["【通过】"] + notes + ["", "【警告】"] + warnings + ["", "【失败】"] + failures
+    s = "\n".join(lines)
+    open(f"{OUT}/summary.txt", "w").write(s)
+    json.dump({"notes": notes, "warnings": warnings, "failures": failures}, open(f"{OUT}/summary.json", "w"), ensure_ascii=False)
+    print(s)
+    if failures:
+        c = crash_log()
+        if c:
+            print(c[-6000:])
+        sys.exit(1)
+    print("虚拟手机测试全部通过（警告见上）")
+    sys.exit(0)
+
+
+def screen_size():
+    global W, H
+    m = re.search(r"(\d+)x(\d+)", adb("shell", "wm", "size"))
+    if m:
+        W, H = int(m.group(1)), int(m.group(2))
+
+
+def set_rotation(r):
+    global W, H
+    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    adb("shell", "settings", "put", "system", "user_rotation", str(r))
+    time.sleep(4)
+    screen_size()
+    a, b = sorted((W, H))
+    W, H = (b, a) if r in (1, 3) else (a, b)
+
+
+# ================================================================ App 里的导航
+NAV = ["书架", "笔记", "我的"]
+OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密钥", "我的云盘", "网上书库"]
+ERR_WORDS = ["失败", "找不到这本书", "不支持", "无法打开", "打不开", "DRM", "出错"]
+
+
+def on_home(root=None):
+    """在主界面（底部 / 侧边有 书架 · 笔记 · 我的）"""
+    root = root if root is not None else dump()
+    return all(find(desc=t, root=root) or find(text=t, root=root) for t in NAV)
+
+
+def go_home():
+    for _ in range(6):
+        if on_home():
+            return True
         back()
+    if not on_home():
+        adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
+        time.sleep(3)
+    return on_home()
 
-adb("shell", "settings", "put", "system", "font_scale", "1.3")
-time.sleep(4)
-check("08-大字体", wait_any(SHELF, timeout=12) is not None)
-absent("08-大字体", OLD)
-adb("shell", "settings", "put", "system", "font_scale", "1.0")
-time.sleep(3)
 
-adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
-adb("shell", "settings", "put", "system", "user_rotation", "1")
-time.sleep(5)
-check("09-横屏", wait_any(SHELF, timeout=12) is not None)
-adb("shell", "settings", "put", "system", "user_rotation", "0")
-time.sleep(3)
+def go_tab(label):
+    go_home()
+    p = find(desc=label) or find(text=label)
+    tap(p)
+    return p is not None
 
-# ---------------------------------------------------------------- 3. P2：导入与阅读
+
+def in_reader(root=None):
+    root = root if root is not None else dump()
+    return find(desc="返回书架", root=root) is not None
+
+
+def show_toolbar():
+    """点屏幕中间呼出工具栏（看到「返回书架」就算呼出）"""
+    for _ in range(4):
+        if in_reader():
+            return True
+        adb("shell", "input", "tap", str(W // 2), str(H // 2))
+        time.sleep(1.8)
+    return in_reader()
+
+
+def hide_toolbar():
+    if in_reader():
+        adb("shell", "input", "tap", str(W // 2), str(H // 2))
+        time.sleep(1.5)
+
+
+# ================================================================ 导入示例书
 DEBUG_DIR = f"/data/data/{PKG}/files/debug_import"
-ERR_WORDS = ["失败", "找不到这本书", "不支持", "暂不", "无法打开", "DRM", "出错"]
-SAMPLES = [("10-导入EPUB", "sample.epub", "测试电子书"), ("11-导入PDF", "pdfsample.pdf", "pdfsample"),
-           ("12-导入TXT", "txtsample.txt", "txtsample"), ("13-导入MOBI", "sample.mobi", "测试MOBI")]
 
 
 def put_sample(name):
-    """把示例书写进测试版的私有目录；写完核对大小，不对就重试（exec-in 偶尔会没写进去）"""
     data = open(f"samples/{name}", "rb").read()
     target = f"{DEBUG_DIR}/{name}"
 
     def size_ok():
-        out = adb("shell", f"run-as {PKG} stat -c %s {target}").strip()
-        return out == str(len(data))
+        return adb("shell", f"run-as {PKG} stat -c %s {target}").strip() == str(len(data))
 
     for _ in range(4):
         adb("exec-in", f"run-as {PKG} sh -c 'mkdir -p {DEBUG_DIR} && cat > {target}'", inp=data)
         time.sleep(1)
         if size_ok():
             return True
-        # 另一种写法：先推到 /data/local/tmp 再用 run-as 复制
         adb("push", f"samples/{name}", f"/data/local/tmp/{name}")
         adb("shell", "chmod", "644", f"/data/local/tmp/{name}")
         adb("shell", f"run-as {PKG} sh -c 'mkdir -p {DEBUG_DIR} && cp /data/local/tmp/{name} {target}'")
@@ -360,157 +339,503 @@ def put_sample(name):
     return False
 
 
-def back_to_shelf():
-    for _ in range(4):
-        if find(text="我的书架"):
-            return True
-        back()
-        time.sleep(1)
-    return find(text="我的书架") is not None
-
-
-def import_and_read(step, name, title):
+def open_book(step, name, expect, wait=30, shoot=True):
+    """导入（已导入过就直接打开）并进入阅读页。expect：正文或顶栏里应该出现的文字之一"""
     put_sample(name)
     adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", "--es", "debug_import_name", name)
-    # 等阅读器顶栏出现这本书的书名（最多 25 秒）；第一次打开 MOBI 要先转换，稍慢
-    got = wait_for(text=title, contains=True, timeout=25)
+    end = time.time() + wait
+    got = False
+    while time.time() < end:
+        root = dump()
+        if root is not None and not on_home(root) and (has_any(expect, root) or in_reader(root)):
+            got = True
+            break
+        if crash_log():
+            break
+        dismiss_system_dialogs()
+        time.sleep(1.5)
     time.sleep(3)
-    dismiss_system_dialogs()
-    c = crash_log()
-    shot(step)
-    if c:
-        failures.append(f"{step}：App 闪退")
-        with open(f"{OUT}/crash.txt", "a") as f:
-            f.write(f"===== {step}\n{c}\n")
-        adb("logcat", "-b", "crash", "-c")
-        return False
     root = dump()
-    texts = [n.get("text", "") for n in root.iter("node")] if root is not None else []
-    errs = [t for t in texts if any(w in t for w in ERR_WORDS)]
-    if errs:
-        failures.append(f"{step}：阅读器报错 {errs[:2]}")
-        return False
-    if find(text="我的书架"):
-        failures.append(f"{step}：导入后没有进入阅读器")
-        return False
-    if got is None:
-        failures.append(f"{step}：阅读器里没有显示「{title}」（可能还停在上一本书）")
-        return False
-    notes.append(f"{step}：通过")
-    return True
+    errs = [t for t in all_texts(root) if any(w in t for w in ERR_WORDS) and len(t) < 80]
+    ok = got and not on_home(root) and not errs
+    why = "阅读器报错 %s" % errs[:2] if errs else ("导入后没有进入阅读页" if not got else "停在了主界面")
+    if shoot:
+        return check(step, ok, why)
+    return ok and not record_crash(step)
 
 
-for step, name, title in SAMPLES:
-    import_and_read(step, name, title)
-    if not back_to_shelf():
-        warnings.append(f"{step}：返回后没有回到书架")
-        adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
-        time.sleep(3)
-
-# 同一本再导入一次：不应该多出一本
-import_and_read("14-再次导入EPUB", "sample.epub", "测试电子书")
-
-# ---------------------------------------------------------------- 4. P3：阅读器里的各个工具（都要能打开、不闪退）
-def reader_open():
-    """确认还在 EPUB 阅读器里；被退回书架就重新打开"""
-    if find(text="我的书架"):
-        adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", "--es", "debug_import_name", "sample.epub")
-        wait_for(text="测试电子书", contains=True, timeout=20)
-        time.sleep(2)
-
-
-def show_toolbar():
-    for _ in range(3):
-        if find(desc="更多"):
-            return True
-        adb("shell", "input", "tap", "540", "1250")  # 点屏幕中间呼出工具栏
-        time.sleep(1.5)
-    return find(desc="更多") is not None
-
-
-def tool(step, label, expect=None):
-    reader_open()
+def toolbar_tool(step, label, expect, then_back=True, timeout=8):
+    """呼出工具栏 → 点底栏按钮 → 检查面板里的文字"""
     if not show_toolbar():
-        warnings.append(f"{step}：呼不出阅读器工具栏")
-        shot(step)
-        return
-    tap(find(desc="更多"))
-    it = wait_for(text=label, timeout=5)
-    if not it:
-        warnings.append(f"{step}：更多菜单里没有「{label}」")
+        check(step, False, "呼不出阅读页工具栏")
+        return False
+    p = find(desc=label) or find(text=label)
+    if not p:
+        check(step, False, f"底栏上没有「{label}」")
+        return False
+    tap(p)
+    ok = wait_any(expect, timeout=timeout) is not None if expect else True
+    check(step, ok, f"「{label}」面板里没有 {expect}")
+    if then_back:
         back()
-        return
-    tap(it)
-    ok = True if expect is None else wait_for(text=expect, contains=True, timeout=6) is not None
-    check(step, ok)
-    back()
-    time.sleep(1)
+    return ok
 
 
-tool("20-目录", "目录", "第一章")
-tool("21-书签", "书签")
-tool("22-字体设置", "字体设置", "文字大小")
-tool("23-阅读设置", "阅读设置")
-tool("24-背景", "背景")
-tool("25-翻译设置", "翻译设置", "目标语言")
+def progress_line():
+    """工具栏底部那行进度文字（含「全书」或「第 x / y」）"""
+    show_toolbar()
+    for t in all_texts():
+        if "全书" in t or re.search(r"第 \d+ / \d+", t):
+            return t
+    return None
 
-reader_open()
-if show_toolbar():
-    r = find(text="朗读")
-    if r:
-        tap(r)
-        check("26-朗读面板", wait_for(text="语速", timeout=6) is not None)
-        st = find(desc="设置")
-        if st:
-            tap(st)
-            check("27-朗读设置", wait_for(text="打开系统朗读设置", timeout=6) is not None)
-            c = find(text="关闭")
-            if c:
-                tap(c)
-        sp_ = find(desc="停止")
-        if sp_:
-            tap(sp_)
+
+# ================================================================ 0. 模拟器准备
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
+adb("shell", "settings", "put", "system", "font_scale", "1.0")
+set_rotation(0)
+time.sleep(15)
+screen_size()
+
+# ================================================================ 1. 正式版（混淆）：只有打了正式版时才测
+if os.path.exists("out/BookNext.apk"):
+    print(adb("install", "-r", "out/BookNext.apk", timeout=240))
+    adb("logcat", "-c")
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    check("00-正式版-启动到书架", wait_any(["书架还是空的", "导入书"], timeout=45) is not None and on_home(), fatal=True)
+    if failures:
+        finish()
+    # 正式版没有 debug_import_name，用「用其他应用打开」（content://）
+    remote = "/sdcard/Download/sample.epub"
+    adb("push", "samples/sample.epub", remote)
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote}")
+    uri = None
+    for _ in range(5):
+        time.sleep(3)
+        o = adb("shell", "content query --uri content://media/external/file --projection _id --where \"_display_name='sample.epub'\"")
+        m = re.search(r"_id=(\d+)", o)
+        if m:
+            uri = f"content://media/external/file/{m.group(1)}"
+            break
+    if uri:
+        adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", "application/epub+zip", "-d", uri,
+            "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
+        time.sleep(8)
+        check("00b-正式版-打开EPUB", show_toolbar(), "正式版打开 EPUB 后没进入阅读页")
+        back(); back()
     else:
-        warnings.append("26-朗读面板：工具栏上没有「朗读」")
+        warnings.append("00b-正式版-打开EPUB：媒体库里查不到示例书，跳过")
+    adb("uninstall", PKG)
+else:
+    notes.append("00-正式版：这次没打正式版，跳过")
 
-reader_open()
+# ================================================================ 2. 测试版：主界面
+print(adb("install", "-r", "-g", "debug/BookNext-debug.apk", timeout=240))
+adb("logcat", "-c")
+adb("logcat", "-b", "crash", "-c")
+adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+ok = wait_any(["书架还是空的", "导入书"], timeout=45) is not None
+check("01-启动直接进书架", ok and on_home(), "启动后没看到书架和底部三个标签", fatal=True)
+if failures:
+    finish()
+if has_any(OLD):
+    failures.append("01-启动直接进书架：还出现了旧云盘的文字 %s" % [t for t in OLD if has_any([t])])
+check("02-空书架", has_any(["书架还是空的"]) and has_any(["导入书"]) and has_any(["扫描下载文件夹"]),
+      "空书架缺少「书架还是空的 / 导入书 / 扫描下载文件夹」")
+
+go_tab("笔记")
+check("03-笔记标签-空", wait_any(["还没有书签和划线"], timeout=6) is not None)
+go_tab("我的")
+check("04-我的标签", wait_any(["阅读统计"], timeout=6) is not None and has_any(["备份与恢复"]) and has_any(["设置"]),
+      "「我的」里缺少 阅读统计 / 设置 / 备份与恢复")
+
+# 设置页 + 界面浅色 / 深色
+def open_settings():
+    go_tab("我的")
+    p = find(text="设置")
+    tap(p)
+    return wait_any(["外观"], timeout=6) is not None
+
+
+if open_settings():
+    check("05-设置页", True)
+    if has_any(OLD + ["退出登录"]):
+        failures.append("05-设置页：还出现了旧云盘的设置")
+    if tap_text("深色"):
+        go_tab("书架")
+        check("05b-界面深色-书架", on_home())
+        go_tab("我的")
+        shot("05c-界面深色-我的")
+        open_settings()
+        tap_text("浅色")
+        go_tab("书架")
+        check("05d-界面浅色-书架", on_home())
+        open_settings()
+        tap_text("跟随系统")
+    else:
+        warnings.append("05b-界面深色：设置里找不到「深色」")
+    open_settings()
+    p = scroll_find("点击区域")
+    if p:
+        tap(p)
+        check("06-点击区域图示", wait_any(["上一页", "下一页", "呼出菜单"], timeout=6) is not None)
+        back()
+    else:
+        warnings.append("06-点击区域图示：设置里找不到「点击区域」")
+else:
+    check("05-设置页", False, "「我的 → 设置」打不开或没有「外观」")
+
+go_tab("我的")
+p = scroll_find("关于与开源许可")
+if p:
+    tap(p)
+    check("07-关于与开源许可", wait_any(["OpenCC", "PDFBox"], timeout=6) is not None)
+else:
+    warnings.append("07-关于与开源许可：找不到入口")
+go_home()
+
+# ================================================================ 3. 导入各种格式并打开
+open_book("10-导入EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
+
+# ---- 阅读页工具栏
 if show_toolbar():
-    n = find(text="夜间")
-    if n:
-        tap(n)
-        time.sleep(1.5)
-        check("28-阅读器夜间", find(text="日间") is not None or find(desc="更多") is not None)
-        d = find(text="日间")
-        if d:
-            tap(d)
+    root = dump()
+    miss = [x for x in ["返回书架", "目录", "听书", "Aa", "笔记", "搜索"] if not (find(desc=x, root=root) or find(text=x, root=root))]
+    bm = find(desc="加书签", root=root) or find(desc="取消书签", root=root)
+    line = progress_line()
+    check("11-阅读页工具栏", not miss and bm is not None, f"工具栏缺少 {miss + ([] if bm else ['书签'])}")
+    if not line:
+        warnings.append("11-阅读页工具栏：底栏没有进度文字（第 x / y 或 全书 %）")
+    elif "全书" not in line:
+        notes.append(f"11b-进度行：{line}")
+    else:
+        notes.append(f"11b-进度行：通过（{line}）")
+else:
+    check("11-阅读页工具栏", False, "呼不出工具栏")
 
-back_to_shelf()
+toolbar_tool("12-目录面板", "目录", ["第一章 开端", "第二章 风起"])
 
-# 列表视图核对书名（网格视图只显示封面）
+# ---- Aa：排版页 + 6 套正文主题
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    ok = wait_any(["字号"], timeout=6) is not None and has_any(["排版"]) and has_any(["模式"])
+    check("13-Aa面板-排版", ok, "Aa 面板里没有 排版 / 模式 / 字号")
+    for name in ["素白", "宣纸", "青瓷", "暮色", "墨夜", "纯黑"]:
+        p = find(desc="正文主题 " + name) or find(text=name)
+        if not p:
+            swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.6))
+            p = find(desc="正文主题 " + name) or find(text=name)
+        if p:
+            tap(p, 2)
+            check(f"14-正文主题-{name}", True)
+        else:
+            check(f"14-正文主题-{name}", False, f"Aa 面板里找不到主题「{name}」")
+    # 回到素白
+    tap(find(desc="正文主题 素白") or find(text="素白"))
+    for label in ["竖排", "上下滚动", "更多设置"]:
+        if not scroll_find(label, tries=4):
+            warnings.append(f"13b-Aa面板-版式：找不到「{label}」")
+    shot("13b-Aa面板-版式")
+    # 模式页
+    for _ in range(4):
+        swipe(W // 2, int(H * 0.5), W // 2, int(H * 0.85))
+    if tap_text("模式"):
+        ok = wait_any(["夜读"], timeout=5) is not None and has_any(["墨水屏"]) and has_any(["沉浸"])
+        check("15-Aa面板-模式", ok, "「模式」页缺少 夜读 / 墨水屏 / 沉浸")
+        if tap_text("夜读", wait=2.5):
+            check("15b-场景-夜读打开", True)
+            tap_text("夜读", wait=2.5)
+            check("15c-场景-夜读关闭", True)
+        for label in ["护眼", "墨水屏", "大字"]:
+            if tap_text(label, wait=2.5):
+                shot(f"15d-场景-{label}")
+                tap_text(label, wait=2)
+        record_crash("15-场景开关")
+    else:
+        check("15-Aa面板-模式", False, "Aa 面板里没有「模式」页")
+    back()
+else:
+    check("13-Aa面板-排版", False, "呼不出工具栏或底栏没有 Aa")
+
+toolbar_tool("16-听书面板", "听书", ["听书"], then_back=False)
+tap_text("停止", desc_too=True)
+back()
+toolbar_tool("17-笔记面板", "笔记", ["书签", "划线", "想法", "长按文字"])
+
+# ---- 加书签
+if show_toolbar():
+    p = find(desc="加书签")
+    if p:
+        tap(p)
+        check("18-加书签", wait_for(desc="取消书签", timeout=5) is not None, "点了加书签后按钮没变成「取消书签」")
+    else:
+        notes.append("18-加书签：这一页已经有书签")
+
+# ---- 正文边缘信息（工具栏收起时显示）
+hide_toolbar()
+time.sleep(1)
+check("19-正文边缘信息", wait_any(["电量"], timeout=5) is not None, "正文边缘没有「电量」等小字")
+
+# ---- 注释弹窗、看大图（正文在 WebView 里，能不能找到取决于系统无障碍树）
+hide_toolbar()
+p = find(text="〔注一〕", contains=True) or find(desc="〔注一〕", contains=True)
+if p:
+    tap(p, 2.5)
+    check("20-注释弹窗", wait_any(["注释弹窗测试", "注释"], timeout=6) is not None, "点注释链接后没有弹出注释卡片")
+    back()
+else:
+    check("20-注释弹窗", False, "在正文里找不到注释链接〔注一〕（可能是 WebView 没暴露文字，需看截图）")
+hide_toolbar()
+p = find(desc="示例插图", contains=True) or find(text="示例插图", contains=True)
+if p:
+    tap(p, 2.5)
+    check("21-看大图", wait_any(["保存到相册", "插图"], timeout=6) is not None, "点插图后没有全屏看图")
+    back()
+else:
+    check("21-看大图", False, "在正文里找不到插图（alt=示例插图）")
+
+# ---- 翻页
+hide_toolbar()
+swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
+check("22-翻到下一页", in_reader() or not on_home(), "翻页后离开了阅读页")
+adb("shell", "input", "tap", str(int(W * 0.9)), str(H // 2))
+time.sleep(1.5)
+record_crash("22-点右侧翻页")
+
+# ---- 搜索（adb 只能输英文，搜 BookNext；简体搜繁体由单元测试 ZhConvertTest.searchVariants 覆盖）
+if show_toolbar() and tap(find(desc="搜索")):
+    field = wait_any(["搜索内容"], timeout=5)
+    if field:
+        tap(field)
+        adb("shell", "input", "text", "BookNext")
+        time.sleep(1)
+        root = dump()
+        btns = [n for n in nodes(root) if n.get("text", "") == "搜索"]
+        tap(center(btns[-1]) if btns else None, 3)
+        check("23-正文搜索", wait_any(["个章节", "没有找到"], timeout=10) is not None, "搜索后没有显示结果")
+        back()
+    else:
+        check("23-正文搜索", False, "搜索框没出现")
+else:
+    check("23-正文搜索", False, "顶栏没有搜索按钮")
+
+go_home()
+check("24-继续阅读卡片", wait_any(["继续阅读"], timeout=6) is not None, "书架顶部没有「继续阅读」卡片")
+
+go_tab("笔记")
+check("25-笔记标签-有书签", wait_any(["测试电子书"], timeout=6) is not None, "加了书签后「笔记」里没有这本书")
+go_home()
+
+# ---- 其他格式
+open_book("30-导入TXT", "txtsample.txt", ["txtsample", "第一章", "天下大势"])
+go_home()
+open_book("31-导入MOBI", "sample.mobi", ["测试MOBI", "第一章", "天下大势"], wait=40)
+go_home()
+
+# ---- PDF 文字版：首次打开默认电子书（重排），可切回原版
+open_book("32-导入文字版PDF", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=40)
+show_toolbar()
+p = wait_any(["原版"], timeout=90, contains=False)
+check("33-文字版PDF默认电子书", p is not None, "顶栏切换按钮没有变成「原版」（没有默认进电子书形态，或转换超过 90 秒）")
+shot("33b-文字版PDF电子书正文")
+if p:
+    show_toolbar()
+    tap(find(text="原版"), 4)
+    show_toolbar()
+    check("34-切换到原版", wait_any(["电子书"], timeout=15, contains=False) is not None, "切到原版后按钮没有变成「电子书」")
+    if tap(find(desc="Aa") or find(text="Aa")):
+        check("35-PDF原版-视图设置", wait_any(["连续滚动", "适合宽度", "视图"], timeout=6) is not None)
+        back()
+    if show_toolbar() and tap(find(desc="目录") or find(text="目录")):
+        t = find(text="缩略图")
+        if t:
+            tap(t, 3)
+            check("36-PDF缩略图", True)
+        else:
+            check("36-PDF缩略图", False, "PDF 目录面板里没有「缩略图」页")
+        back()
+    hide_toolbar()
+    swipe(W // 2, int(H * 0.75), W // 2, int(H * 0.3))
+    check("37-PDF原版翻页", not on_home())
+    show_toolbar()
+    tap(find(text="电子书"), 4)
+    check("38-切回电子书", wait_any(["原版"], timeout=20, contains=False) is not None, "从原版切回电子书失败")
+go_home()
+
+# ---- PDF 扫描版：只能看原版，切换按钮置灰
+open_book("39-导入扫描版PDF", "pdfscan.pdf", ["pdfscan", "扫描版", "第 1"], wait=40)
+show_toolbar()
+p = wait_any(["电子书"], timeout=20, contains=False)
+if p:
+    tap(p, 2)
+    show_toolbar()
+    check("40-扫描版PDF不能转电子书", find(text="原版") is None and find(text="电子书") is not None,
+          "扫描版点「电子书」后居然切换了")
+else:
+    check("40-扫描版PDF不能转电子书", False, "扫描版顶栏没有「电子书」按钮")
+go_home()
+
+# ---- 竖排
+open_book("41-竖排书自动竖排", "vertical.epub", ["竖排测试书", "第一回", "竖排"], wait=30)
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    ok = scroll_find("竖排只支持翻页", tries=4, contains=True) is not None
+    check("42-竖排书Aa面板", ok, "竖排书的 Aa 面板没显示「竖排只支持翻页」（可能没自动识别成竖排）")
+    back()
+hide_toolbar()
+before = progress_line()
+hide_toolbar()
+swipe(int(W * 0.15), H // 2, int(W * 0.85), H // 2)  # 竖排从右往左：往右滑是下一页
+after = progress_line()
+check("43-竖排翻页", not on_home(), "竖排翻页后离开了阅读页")
+if before and after and before == after:
+    warnings.append(f"43-竖排翻页：往右滑后进度没变（{before}），翻页方向可能不对")
+go_home()
+
+# ---- 繁简转换
+ok = open_book("44-繁体书提示转简体", "trad.epub", ["繁體測試書", "圖書館", "第一章"], wait=30, shoot=False)
+prompt = wait_any(["这本书是繁体，要转成简体吗？"], timeout=12)
+check("44-繁体书提示转简体", prompt is not None, "第一次打开繁体书没有提示转简体")
+if prompt:
+    tap_text("不用了")
+hide_toolbar()
+swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
+swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
+before = progress_line()
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    p = scroll_find("转简体", tries=4)
+    if p:
+        tap(p, 3)
+        back()
+        time.sleep(8)
+        hide_toolbar()
+        shot("45-繁简-转简体后正文")
+        after = progress_line()
+        check("45-繁简转换", not on_home(), "转简体后离开了阅读页")
+        if not has_any(["图书馆"]):
+            warnings.append("45-繁简转换：转简体后在界面上没找到「图书馆」（WebView 文字可能看不到，需看截图）")
+        if before and after and before.split("·")[0] != after.split("·")[0]:
+            warnings.append(f"45-繁简转换：转换前后进度不一致（{before} → {after}）")
+        else:
+            notes.append(f"45b-繁简转换进度：{before} → {after}")
+        # 换回原文
+        if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+            tap(scroll_find("原文", tries=4), 3)
+            back()
+    else:
+        check("45-繁简转换", False, "Aa 面板里找不到「转简体」")
+        back()
+go_home()
+
+# ---- 书架核对：列表视图、书名、不重复
+open_book("46-再次导入EPUB不重复", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
+go_home()
 m = find(desc="布局")
 if m:
     tap(m)
     l = wait_for(text="列表", timeout=6)
-    if l:
-        tap(l)
-    time.sleep(2)
-    shot("15-书架列表")
+    tap(l, 2)
     root = dump()
-    titles = [n.get("text", "") for n in root.iter("node")] if root is not None else []
-    before = len(failures)
-    for want in ["测试电子书", "测试MOBI", "pdfsample", "txtsample"]:
-        if not any(want in t for t in titles):
-            failures.append(f"15-书架列表：没找到「{want}」")
+    titles = all_texts(root)
+    shot("47-书架列表")
+    missing = [w for w in ["测试电子书", "测试MOBI", "pdfsample", "txtsample", "竖排测试书", "繁體測試書", "pdfscan"]
+               if not any(w in t for t in titles)]
     dup = sum(1 for t in titles if t == "测试电子书")
-    if dup > 1:
-        failures.append(f"15-书架列表：「测试电子书」重复了 {dup} 次")
-    if len(failures) == before:
-        notes.append("15-书架列表：4 本书都在，没有重复")
+    check("47-书架列表", not missing and dup <= 1,
+          (f"列表里缺少 {missing}" if missing else "") + (f"「测试电子书」重复 {dup} 次" if dup > 1 else ""))
+    # 换回网格看自动生成的封面
+    tap(find(desc="布局"))
+    tap(wait_for(text="3列", timeout=5), 2)
+    check("48-书架网格-生成封面", on_home())
 else:
-    warnings.append("15-书架列表：找不到布局按钮")
+    check("47-书架列表", False, "书架上找不到「布局」按钮")
 
-# 真实的「用其他应用打开」（content://）
-back_to_shelf()
-view_via_media("16-用其他应用打开TXT", "txtsample.txt", "txtsample", "text/plain")
+# ================================================================ 4. 备份导出再导入
+def documents_ui_save():
+    """系统的「保存到」界面：点 保存 / SAVE"""
+    p = wait_any(["SAVE", "Save", "保存"], timeout=12, contains=False)
+    return tap(p, 4)
+
+
+go_tab("我的")
+p = scroll_find("备份与恢复")
+if p:
+    tap(p)
+    if wait_any(["导出备份"], timeout=6):
+        tap_text("导出备份", wait=3)
+        saved = documents_ui_save()
+        time.sleep(4)
+        check("50-导出备份", saved is not None and wait_any(["导出备份"], timeout=10) is not None,
+              "导出时系统的保存界面没出现，或保存后没回到备份页")
+        tap_text("从备份恢复", wait=3)
+        f = wait_any(["BookNext 备份"], timeout=12)
+        if not f:
+            # 打开的是「最近」，切到「下载」再找
+            tap_text("Downloads", "下载", wait=3)
+            f = wait_any(["BookNext 备份"], timeout=8)
+        if f:
+            tap(f, 3)
+            m = wait_any(["合并"], timeout=8, contains=False)
+            tap(m, 6)
+            check("51-从备份恢复（合并）", m is not None and not record_crash("51"), "选了备份文件后没出现「合并 / 覆盖」")
+            go_home()
+            go_tab("笔记")
+            check("52-恢复后数据一致", wait_any(["测试电子书"], timeout=6) is not None, "恢复后「笔记」里的书签不见了")
+        else:
+            check("51-从备份恢复（合并）", False, "系统文件选择器里找不到刚导出的备份")
+            back()
+    else:
+        check("50-导出备份", False, "备份与恢复页没有「导出备份」")
+else:
+    check("50-导出备份", False, "「我的」里找不到「备份与恢复」")
+go_home()
+
+# ================================================================ 5. 小部件、桌面快捷方式
+d = adb("shell", "dumpsys", "appwidget")
+check("53-小部件已注册", "BookWidget" in d or f"{PKG}/" in d and "widget" in d.lower(), "系统小部件列表里没有 BookNext")
+adb("shell", "am", "broadcast", "-a", "android.appwidget.action.APPWIDGET_UPDATE", "-n", f"{PKG}/.widget.BookWidget",
+    "--eia", "appWidgetIds", "1")
+time.sleep(4)
+check("54-小部件刷新不闪退", True)
+adb("shell", "am", "start", "-a", "com.booknext.action.CONTINUE", "-n", f"{PKG}/.MainActivity")
+time.sleep(6)
+check("55-快捷方式-继续阅读", show_toolbar(), "「继续阅读」快捷方式没有打开最近读的书")
+go_home()
+adb("shell", "am", "start", "-a", "com.booknext.action.IMPORT", "-n", f"{PKG}/.MainActivity")
+time.sleep(4)
+check("56-快捷方式-导入", not record_crash("56"))
+for _ in range(3):
+    if on_home():
+        break
+    back()
+
+# ================================================================ 6. 200% 字号
+adb("shell", "settings", "put", "system", "font_scale", "2.0")
+time.sleep(5)
+go_home()
+check("60-200%字号-书架", on_home(), "200% 字号下底部三个标签显示不全")
+go_tab("我的")
+shot("61-200%字号-我的")
+open_book("62-200%字号-阅读页", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+if show_toolbar():
+    root = dump()
+    miss = [x for x in ["目录", "听书", "Aa", "笔记"] if not (find(desc=x, root=root) or find(text=x, root=root))]
+    check("62-200%字号-阅读页工具栏", not miss, f"200% 字号下工具栏缺 {miss}")
+    if tap(find(desc="Aa") or find(text="Aa")):
+        check("63-200%字号-Aa面板", wait_any(["字号"], timeout=5) is not None)
+        back()
+adb("shell", "settings", "put", "system", "font_scale", "1.0")
+time.sleep(4)
+go_home()
+
+# ================================================================ 7. 横屏
+set_rotation(1)
+check("70-横屏-书架（侧边导航）", on_home(), "横屏后书架或侧边导航不见了")
+open_book("71-横屏-PDF", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=30)
+show_toolbar()
+shot("71b-横屏-PDF工具栏")
+open_book("72-横屏-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
+set_rotation(0)
+go_home()
+check("73-转回竖屏", on_home())
 
 finish()

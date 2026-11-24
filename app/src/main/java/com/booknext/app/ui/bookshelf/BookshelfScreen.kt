@@ -345,8 +345,10 @@ fun BookshelfScreen(
                             if (showFavoritesOnly) "还没有收藏的书籍"
                             else if (searchQuery.isNotEmpty()) "未找到匹配的书籍"
                             else "书架还是空的\n点右上角 + 导入书籍，或在 BookNext Cloud 里选「用 BookNext 打开」",
-                            modifier = Modifier.align(Alignment.Center),
+                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 22.sp,
                         )
                     }
                     else -> {

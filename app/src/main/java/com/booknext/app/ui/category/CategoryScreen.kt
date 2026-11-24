@@ -20,8 +20,6 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.booknext.app.ui.bookshelf.BookCard
 import com.booknext.app.ui.bookshelf.BookshelfViewModel
-import com.booknext.app.ui.bookshelf.AccountPrefsEntryPoint
-import dagger.hilt.android.EntryPointAccessors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -42,15 +40,6 @@ fun CategoryScreen(
     var folderToDelete by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
-    val accountPrefs = remember {
-        EntryPointAccessors.fromApplication(
-            context.applicationContext, AccountPrefsEntryPoint::class.java
-        ).prefs()
-    }
-    val url by accountPrefs.serverUrl.collectAsState(initial = "")
-    val key by accountPrefs.apiKey.collectAsState(initial = "")
-    val baseUrl = remember(url) { url.trimEnd('/') }
-    val apiKey = key
 
     Scaffold(
         topBar = {
@@ -187,8 +176,6 @@ fun CategoryScreen(
                     items(booksInFolder, key = { it.bookId }) { book ->
                         BookCard(
                             book = book,
-                            baseUrl = baseUrl,
-                            apiKey = apiKey,
                             onClick = { onBookClick(book.bookId) },
                         )
                     }

@@ -27,14 +27,10 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun DrawerContent(
     currentPage: DrawerPage,
-    serverUrl: String,
-    isLoggedIn: Boolean,
-    onLoginClick: () -> Unit,
     onPageSelect: (DrawerPage) -> Unit,
     onSettingsClick: () -> Unit,
     onDarkModeToggle: () -> Unit,
     isDarkMode: Boolean,
-    onLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -77,7 +73,7 @@ fun DrawerContent(
                 Spacer(Modifier.height(12.dp))
                 Text("BookNext", fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Text(serverUrl.removePrefix("https://"), fontSize = 12.sp,
+                Text("本地阅读器", fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
                     maxLines = 1)
             }
@@ -89,9 +85,6 @@ fun DrawerContent(
             Triple(DrawerPage.RECENT,    Icons.Default.History,      "最近阅读"),
             Triple(DrawerPage.BOOKSHELF, Icons.AutoMirrored.Filled.LibraryBooks, "我的书架"),
             Triple(DrawerPage.CATEGORY,  Icons.Default.Folder,       "我的分类"),
-            Triple(DrawerPage.LOCAL,     Icons.Default.PhoneAndroid, "本地文件"),
-            Triple(DrawerPage.CLOUD,     Icons.Default.Cloud,        "我的云盘"),
-            Triple(DrawerPage.ONLINE_LIBRARY, Icons.Default.Language,"网上书库"),
         )
 
         navItems.forEach { (page, icon, label) ->
@@ -112,26 +105,6 @@ fun DrawerContent(
                 if (isDarkMode) "日间" else "夜间",
                 onClick = onDarkModeToggle,
             )
-            if (isLoggedIn) {
-                NavIconButton(Icons.Default.CheckCircle, "已登录", onClick = {},
-                    tint = Color(0xFF4CAF50))
-            } else {
-                NavIconButton(Icons.Default.AccountCircle, "未登录", onClick = {})
-            }
-            NavIconButton(Icons.AutoMirrored.Filled.ExitToApp, "退出", onClick = onLogout,
-                tint = MaterialTheme.colorScheme.error)
-        }
-
-        if (!isLoggedIn) {
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = onLoginClick,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Login, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("登录")
-            }
         }
         Spacer(Modifier.height(16.dp))
     }

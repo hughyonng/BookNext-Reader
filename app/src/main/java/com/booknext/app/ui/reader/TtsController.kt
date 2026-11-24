@@ -6,9 +6,6 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.provider.Settings
 import com.booknext.app.data.local.prefs.ReaderPrefs
-import com.booknext.app.data.local.prefs.AccountPrefs
-import com.booknext.app.data.remote.ApiClient
-import com.booknext.app.data.remote.dto.TtsRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,9 +20,7 @@ import javax.inject.Singleton
 
 @Singleton
 class TtsController @Inject constructor(
-    private val apiClient: ApiClient,
     private val readerPrefs: ReaderPrefs,
-    private val accountPrefs: AccountPrefs,
     @ApplicationContext private val context: Context,
 ) {
     private val _playing = MutableStateFlow(false)
@@ -132,12 +127,9 @@ class TtsController @Inject constructor(
         }
     }
 
+    /** 纯本地阅读器：只用系统朗读（Android TextToSpeech）；云端引擎随旧后端一起下线，界面上的选项在 P3 清理 */
     fun start(text: String) {
-        if (_ttsEngine.value == "local" || _useLocalTts.value) {
-            startLocal(text)
-        } else {
-            startCloud(text, _ttsEngine.value)
-        }
+        startLocal(text)
     }
 
     fun stop() {
@@ -161,70 +153,6 @@ class TtsController @Inject constructor(
         localTts = null
         cloudPlayer?.release()
         cloudPlayer = null
-    }
-
-    private fun startCloud(text: String, engine: String = "edge") {
-        _playing.value = true
-        _loading.value = true
-        val gen = ++ttsGeneration
-        val safe = text.take(3800)
-        internalScope.launch(Dispatchers.IO) {
-            try {
-                val voice = _cloudVoice.value
-                val rate = _cloudRate.value
-                val pitch = _cloudPitch.value
-                val (apiKey, secretKey) = when (engine) {
-                    "azure" -> _azureKey.value to ""
-                    "baidu" -> _baiduKey.value to _baiduSecret.value
-                    "ali" -> _aliKey.value to _aliSecret.value
-                    else -> "" to ""
-                }
-                val req = TtsRequest(text = safe, voice = voice, rate = rate, pitch = pitch,
-                    engine = engine, apiKey = apiKey, secretKey = secretKey)
-                val body = apiClient.api().tts(req)
-                val bytes = body.bytes()
-
-                withContext(Dispatchers.Main) {
-                    if (gen != ttsGeneration) return@withContext
-                    try {
-                        cloudPlayer?.release()
-                        val tempFile = File(context.cacheDir, "tts_${System.currentTimeMillis()}.mp3")
-                        tempFile.writeBytes(bytes)
-                        cloudPlayer = MediaPlayer().apply {
-                            setAudioAttributes(
-                                android.media.AudioAttributes.Builder()
-                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                                    .build()
-                            )
-                            setDataSource(tempFile.absolutePath)
-                            setOnPreparedListener {
-                                _loading.value = false
-                                start()
-                            }
-                            setOnCompletionListener { _playing.value = false }
-                            setOnErrorListener { _, what, extra ->
-                                _loading.value = false
-                                _playing.value = false
-                                android.util.Log.e("BookNext", "MediaPlayer error what=$what extra=$extra")
-                                true
-                            }
-                            prepare()
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.e("BookNext", "MediaPlayer setup: ${e.message}", e)
-                        _loading.value = false
-                        _playing.value = false
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("BookNext", "Cloud TTS error: ${e.message}", e)
-                withContext(Dispatchers.Main) {
-                    _loading.value = false
-                    _playing.value = false
-                }
-            }
-        }
     }
 
     private fun startLocal(text: String) {

@@ -12,8 +12,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 
@@ -21,13 +19,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onLogout: () -> Unit,
     onOpenStats: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    var showKey by remember { mutableStateOf(false) }
-    var showLogoutDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -49,34 +44,6 @@ fun SettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-
-            SectionTitle("服务器配置")
-
-            OutlinedTextField(
-                value = state.serverUrl,
-                onValueChange = viewModel::onUrlChange,
-                label = { Text("服务器地址") },
-                placeholder = { Text("https://xxx.hf.space") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-
-            OutlinedTextField(
-                value = state.apiKey,
-                onValueChange = viewModel::onKeyChange,
-                label = { Text("访问密钥") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                visualTransformation = if (showKey)
-                    VisualTransformation.None
-                else
-                    PasswordVisualTransformation(),
-                trailingIcon = {
-                    TextButton(onClick = { showKey = !showKey }) {
-                        Text(if (showKey) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            )
 
             SectionTitle("主题商店")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,18 +147,6 @@ fun SettingsScreen(
                 )
             }
 
-            SectionTitle("账号")
-
-            OutlinedButton(
-                onClick = { showLogoutDialog = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error,
-                )
-            ) {
-                Text("退出登录")
-            }
-
             SectionTitle("存储")
 
             Row(
@@ -200,7 +155,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("离线缓存", style = MaterialTheme.typography.bodyLarge)
+                    Text("阅读缓存", style = MaterialTheme.typography.bodyLarge)
                     Text(state.cacheSize.ifEmpty { "计算中…" },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -219,25 +174,6 @@ fun SettingsScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
         }
-    }
-
-    if (showLogoutDialog) {
-        AlertDialog(
-            onDismissRequest = { showLogoutDialog = false },
-            title = { Text("退出登录") },
-            text = { Text("退出后需要重新输入服务器地址和密钥") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLogoutDialog = false
-                        viewModel.logout(onLogout)
-                    }
-                ) { Text("退出", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogoutDialog = false }) { Text("取消") }
-            }
-        )
     }
 }
 

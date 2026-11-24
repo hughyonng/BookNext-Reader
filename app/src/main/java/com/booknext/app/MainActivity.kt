@@ -16,24 +16,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.fragment.app.FragmentActivity
-import com.booknext.app.data.local.prefs.AccountPrefs
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.ui.bookshelf.BookshelfScreen
 import com.booknext.app.ui.category.CategoryScreen
-import com.booknext.app.ui.cloud.CloudScreen
 import com.booknext.app.ui.common.BookNextTheme
 import com.booknext.app.ui.common.LocalAppTheme
 import com.booknext.app.ui.drawer.DrawerContent
 import com.booknext.app.ui.drawer.DrawerPage
-import com.booknext.app.ui.local.LocalScreen
-import com.booknext.app.ui.onlinelibrary.OnlineLibraryScreen
 import com.booknext.app.ui.recent.RecentScreen
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-
-enum class AppState { WELCOME, LOGIN, MAIN }
 
 sealed class Overlay {
     data class Reader(val bookId: String) : Overlay()
@@ -50,7 +43,6 @@ val LocalActivity = staticCompositionLocalOf<FragmentActivity> {
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
 
-    @Inject lateinit var accountPrefs: AccountPrefs
     @Inject lateinit var uiPrefs: UiPrefs
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,23 +57,7 @@ class MainActivity : FragmentActivity() {
             val uiLineSpacing by uiPrefs.uiLineSpacing.collectAsState(initial = 1.5f)
             val blueLight by uiPrefs.blueLight.collectAsState(initial = false)
             val blueLightAmount by uiPrefs.blueLightAmount.collectAsState(initial = 0.3f)
-            val serverUrl by accountPrefs.serverUrl.collectAsState(initial = "")
-            val apiKey by accountPrefs.apiKey.collectAsState(initial = "")
-            val isLoggedIn = remember(serverUrl, apiKey) { serverUrl.isNotBlank() && apiKey.isNotBlank() }
             val scope = rememberCoroutineScope()
-
-            var appState by remember { mutableStateOf(AppState.WELCOME) }
-            LaunchedEffect(Unit) {
-                // 直接从 DataStore 读，等待实际值加载完成
-                val savedUrl = accountPrefs.serverUrl.first()
-                val savedKey = accountPrefs.apiKey.first()
-                val hasSeenWelcome = accountPrefs.hasSeenWelcome.first()
-                appState = when {
-                    savedUrl.isNotBlank() && savedKey.isNotBlank() -> AppState.MAIN
-                    hasSeenWelcome -> AppState.LOGIN
-                    else -> AppState.WELCOME
-                }
-            }
 
             BookNextTheme(
                 themeId = themeId,
@@ -91,39 +67,14 @@ class MainActivity : FragmentActivity() {
                 uiLineSpacing = uiLineSpacing,
             ) {
                 CompositionLocalProvider(LocalActivity provides this@MainActivity) {
-                    when (appState) {
-                        AppState.WELCOME -> com.booknext.app.ui.welcome.WelcomeScreen(
-                            onEnterLocal = {
-                                scope.launch { accountPrefs.setHasSeenWelcome(true) }
-                                appState = AppState.MAIN
-                            },
-                            onLogin = {
-                                scope.launch { accountPrefs.setHasSeenWelcome(true) }
-                                appState = AppState.LOGIN
-                            },
-                        )
-                        AppState.LOGIN -> com.booknext.app.ui.login.LoginScreen(
-                            onLoginSuccess = { appState = AppState.MAIN },
-                            onBack = { appState = AppState.WELCOME },
-                        )
-                        AppState.MAIN -> MainDrawerScaffold(
-                            isLoggedIn = isLoggedIn,
-                            onLoginRequest = { appState = AppState.LOGIN },
-                            serverUrl = serverUrl,
-                            isDarkMode = darkMode,
-                            onDarkModeToggle = {
-                                scope.launch { uiPrefs.saveDarkMode(!darkMode) }
-                            },
-                            onLogout = {
-                                scope.launch {
-                                    accountPrefs.saveApiKey("")
-                                    recreate()
-                                }
-                            },
-                            blueLight = blueLight,
-                            blueLightAmount = blueLightAmount,
-                        )
-                    }
+                    MainDrawerScaffold(
+                        isDarkMode = darkMode,
+                        onDarkModeToggle = {
+                            scope.launch { uiPrefs.saveDarkMode(!darkMode) }
+                        },
+                        blueLight = blueLight,
+                        blueLightAmount = blueLightAmount,
+                    )
                 }
             }
         }
@@ -133,12 +84,8 @@ class MainActivity : FragmentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainDrawerScaffold(
-    isLoggedIn: Boolean,
-    onLoginRequest: () -> Unit,
-    serverUrl: String,
     isDarkMode: Boolean,
     onDarkModeToggle: () -> Unit,
-    onLogout: () -> Unit,
     blueLight: Boolean = false,
     blueLightAmount: Float = 0.3f,
 ) {
@@ -147,7 +94,6 @@ fun MainDrawerScaffold(
     var currentPage by rememberSaveable { mutableStateOf(DrawerPage.BOOKSHELF.name) }
     var overlayStack by remember { mutableStateOf(listOf<Overlay>()) }
     var showFavoritesOnly by rememberSaveable { mutableStateOf(false) }
-    var pendingCloudUpload by remember { mutableStateOf<android.net.Uri?>(null) }
     val currentOverlay = overlayStack.lastOrNull()
 
     fun pushOverlay(o: Overlay) { overlayStack = overlayStack + o }
@@ -171,11 +117,6 @@ fun MainDrawerScaffold(
         is Overlay.Settings -> {
             com.booknext.app.ui.settings.SettingsScreen(
                 onBack = { popOverlay() },
-                onLogout = {
-                    overlayStack = emptyList()
-                    scope.launch { drawerState.close() }
-                    onLogout()
-                },
             )
             return
         }
@@ -204,13 +145,7 @@ fun MainDrawerScaffold(
             drawerState = drawerState,
             drawerContent = {
                 DrawerContent(
-                    currentPage = DrawerPage.valueOf(currentPage),
-                    serverUrl = serverUrl,
-                    isLoggedIn = isLoggedIn,
-                    onLoginClick = {
-                        scope.launch { drawerState.close() }
-                        onLoginRequest()
-                    },
+                    currentPage = DrawerPage.entries.firstOrNull { it.name == currentPage } ?: DrawerPage.BOOKSHELF,
                     onPageSelect = { page ->
                         currentPage = page.name
                         scope.launch { drawerState.close() }
@@ -221,7 +156,6 @@ fun MainDrawerScaffold(
                     },
                     onDarkModeToggle = onDarkModeToggle,
                     isDarkMode = isDarkMode,
-                    onLogout = onLogout,
                 )
             },
         ) {
@@ -230,7 +164,7 @@ fun MainDrawerScaffold(
                 transitionSpec = { fadeIn() togetherWith fadeOut() },
                 label = "page_switch",
             ) { key ->
-                val page = DrawerPage.valueOf(key.substringBefore("-"))
+                val page = DrawerPage.entries.firstOrNull { it.name == key.substringBefore("-") } ?: DrawerPage.BOOKSHELF
                 when (page) {
                     DrawerPage.RECENT -> RecentScreen(
                         onBookClick = { pushOverlay(Overlay.Reader(it)) },
@@ -246,32 +180,11 @@ fun MainDrawerScaffold(
                     DrawerPage.BOOKSHELF -> BookshelfScreen(
                         onBookClick = { pushOverlay(Overlay.Reader(it.bookId)) },
                         onMenuClick = { scope.launch { drawerState.open() } },
-                        onUploadClick = { currentPage = DrawerPage.CLOUD.name },
                         showFavoritesOnly = showFavoritesOnly,
                         onFavoritesFilterCleared = { showFavoritesOnly = false },
-                        isLoggedIn = isLoggedIn,
                     )
                     DrawerPage.CATEGORY -> CategoryScreen(
                         onBookClick = { pushOverlay(Overlay.Reader(it)) },
-                        onMenuClick = { scope.launch { drawerState.open() } },
-                    )
-                    DrawerPage.LOCAL -> LocalScreen(
-                        onBookClick = { pushOverlay(Overlay.Reader(it)) },
-                        onMenuClick = { scope.launch { drawerState.open() } },
-                        isLoggedIn = isLoggedIn,
-                        onImportToCloud = { uri ->
-                            pendingCloudUpload = uri
-                            currentPage = DrawerPage.CLOUD.name
-                        },
-                    )
-                    DrawerPage.CLOUD -> CloudScreen(
-                        onMenuClick = { scope.launch { drawerState.open() } },
-                        onBookClick = { pushOverlay(Overlay.Reader(it)) },
-                        isLoggedIn = isLoggedIn,
-                        pendingUploadUri = pendingCloudUpload.also { pendingCloudUpload = null },
-                    )
-                    DrawerPage.ONLINE_LIBRARY -> OnlineLibraryScreen(
-                        onBack = { currentPage = DrawerPage.RECENT.name },
                         onMenuClick = { scope.launch { drawerState.open() } },
                     )
                 }

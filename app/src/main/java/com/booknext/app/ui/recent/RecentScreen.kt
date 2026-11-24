@@ -20,8 +20,6 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.booknext.app.ui.bookshelf.BookshelfViewModel
-import com.booknext.app.ui.bookshelf.AccountPrefsEntryPoint
-import dagger.hilt.android.EntryPointAccessors
 
 import java.text.SimpleDateFormat
 import java.util.*
@@ -43,20 +41,10 @@ fun RecentScreen(
     val context = LocalContext.current
     var showDetail by remember { mutableStateOf(false) }
 
-    val entryPoint = remember {
-        EntryPointAccessors.fromApplication(
-            context.applicationContext, AccountPrefsEntryPoint::class.java
-        )
-    }
-    val rawBaseUrl by entryPoint.prefs().serverUrl.collectAsState(initial = "")
-    val apiKey by entryPoint.prefs().apiKey.collectAsState(initial = "")
-    val baseUrl = rawBaseUrl.trimEnd('/')
 
     if (showDetail) {
         RecentDetailPage(
             books = recentBooks,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
             onBookClick = onBookClick,
             onBack = { showDetail = false },
         )
@@ -119,9 +107,9 @@ fun RecentScreen(
                                 modifier = Modifier.size(width = 44.dp, height = 60.dp),
                                 elevation = CardDefaults.cardElevation(2.dp),
                             ) {
-                                if (book.hasCover) {
+                                if (book.coverPath != null) {
                                     AsyncImage(
-                                        model = "$baseUrl/api/cover/${book.bookId}?k=$apiKey",
+                                        model = coverModel(context, book.coverPath),
                                         contentDescription = null, contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize())
                                 } else {
@@ -220,11 +208,10 @@ private fun EntryCard(
 @Composable
 private fun RecentDetailPage(
     books: List<com.booknext.app.data.local.db.BookEntity>,
-    baseUrl: String,
-    apiKey: String,
     onBookClick: (String) -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     Scaffold(
         topBar = {
             TopAppBar(
@@ -265,9 +252,9 @@ private fun RecentDetailPage(
                                 modifier = Modifier.size(width = 44.dp, height = 60.dp),
                                 elevation = CardDefaults.cardElevation(2.dp),
                             ) {
-                                if (book.hasCover) {
+                                if (book.coverPath != null) {
                                     AsyncImage(
-                                        model = "$baseUrl/api/cover/${book.bookId}?k=$apiKey",
+                                        model = coverModel(context, book.coverPath),
                                         contentDescription = null, contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize())
                                 } else {
@@ -293,3 +280,7 @@ private fun RecentDetailPage(
         }
     }
 }
+
+/** 封面路径可能是绝对路径，也可能是相对 App 私有目录的路径（如 covers/xxx.jpg） */
+internal fun coverModel(context: android.content.Context, path: String): java.io.File =
+    java.io.File(path).let { if (it.isAbsolute) it else java.io.File(context.filesDir, path) }

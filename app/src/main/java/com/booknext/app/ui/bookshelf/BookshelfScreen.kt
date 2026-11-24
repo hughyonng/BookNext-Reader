@@ -35,27 +35,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
-import com.booknext.app.ui.cloud.CloudTransferPage
-import com.booknext.app.ui.cloud.CloudViewModel
-import com.booknext.app.ui.cloud.TransferItem
-import com.booknext.app.ui.cloud.TransferStatus
 import com.booknext.app.data.local.db.BookEntity
-import com.booknext.app.data.local.prefs.AccountPrefs
 import com.booknext.app.ui.local.LocalViewModel
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
 import java.io.File
 
-enum class SortOrder { TITLE, AUTHOR, UPLOAD_TIME, LAST_READ, ONLINE_ONLY, LOCAL_ONLY }
+enum class SortOrder { TITLE, AUTHOR, UPLOAD_TIME, LAST_READ }
 enum class LayoutMode { GRID_3, GRID_4, LIST }
 
-@EntryPoint
-@InstallIn(SingletonComponent::class)
-interface AccountPrefsEntryPoint {
-    fun prefs(): AccountPrefs
-}
 
 // ── Book components ──────────────────────────────────────
 
@@ -100,13 +86,9 @@ fun BookSpinePlaceholder(book: BookEntity, compact: Boolean) {
 @Composable
 fun ListBookRow(
     book: BookEntity,
-    baseUrl: String,
-    apiKey: String,
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
-    downloadProgress: Int = -1,
-    downloadStatus: com.booknext.app.data.service.DownloadStatus? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -125,9 +107,6 @@ fun ListBookRow(
                 if (book.coverPath != null) {
                     AsyncImage(model = File(book.coverPath), contentDescription = book.title,
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                } else if (book.hasCover) {
-                    AsyncImage(model = "$baseUrl/api/cover/${book.bookId}?k=$apiKey",
-                        contentDescription = book.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
                     val bg = when (book.format.lowercase()) {
                         "epub" -> Color(0xFF1565C0); "pdf" -> Color(0xFFC62828)
@@ -140,20 +119,6 @@ fun ListBookRow(
                     }
                 }
             }
-            // 书籍来源标记
-            if (book.bookId.startsWith("local_")) {
-                Box(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(14.dp)
-                        .background(Color(0xFF5C6BC0), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Default.Description, null, tint = Color.White, modifier = Modifier.size(9.dp)) }
-            } else if (book.filePath == null) {
-                Box(
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp).size(14.dp)
-                        .background(Color(0xFF78909C), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Default.Cloud, null, tint = Color.White, modifier = Modifier.size(9.dp)) }
-            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
             Text(book.title, fontSize = 14.sp, fontWeight = FontWeight.Medium,
@@ -163,13 +128,7 @@ fun ListBookRow(
                 Text(author, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (downloadProgress in 0..99) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(progress = { downloadProgress / 100f },
-                        modifier = Modifier.height(3.dp).width(60.dp))
-                    Text("${downloadProgress}%", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
-                }
-            } else if (book.readingPercent > 0f) {
+            if (book.readingPercent > 0f) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LinearProgressIndicator(progress = { book.readingPercent },
                         modifier = Modifier.height(3.dp).width(60.dp))
@@ -205,30 +164,15 @@ fun InfoRow(label: String, value: String) {
 fun BookshelfScreen(
     onBookClick: (BookEntity) -> Unit,
     onMenuClick: () -> Unit,
-    onUploadClick: () -> Unit,
     showFavoritesOnly: Boolean = false,
     onFavoritesFilterCleared: () -> Unit = {},
-    isLoggedIn: Boolean = true,
     viewModel: BookshelfViewModel = hiltViewModel(),
 ) {
-    val allBooks by viewModel.books.collectAsState()
-    // 退出登录时只显示本地已下载文件
-    val books = remember(allBooks, isLoggedIn) {
-        if (isLoggedIn) allBooks else allBooks.filter { it.filePath != null }
-    }
-    val syncState by viewModel.syncState.collectAsState()
+    val books by viewModel.books.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
-    val metadataState by viewModel.metadataState.collectAsState()
     val selectedFolder by viewModel.selectedFolder.collectAsState()
-    val downloads by viewModel.downloads.collectAsState()
 
     val context = LocalContext.current
-    val accountPrefs = remember {
-        EntryPointAccessors.fromApplication(context.applicationContext, AccountPrefsEntryPoint::class.java).prefs()
-    }
-    val rawUrl by accountPrefs.serverUrl.collectAsState(initial = "")
-    val apiKey by accountPrefs.apiKey.collectAsState(initial = "")
-    val baseUrl = remember(rawUrl) { rawUrl.trimEnd('/') }
 
     var isSearching by remember { mutableStateOf(false) }
     var selectedBooks by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -241,14 +185,9 @@ fun BookshelfScreen(
     var showInfoDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
 
-    var showMetadataDialog by remember { mutableStateOf(false) }
-    var metadataApiKey by remember { mutableStateOf("") }
 
     var coverTargetBookId by remember { mutableStateOf<String?>(null) }
     var showCoverPickerDialog by remember { mutableStateOf(false) }
-    val cloudViewModel: CloudViewModel = hiltViewModel()
-    val cloudTransfers by cloudViewModel.transfers.collectAsState()
-    var showTransferSheet by remember { mutableStateOf(false) }
     val coverPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -258,11 +197,7 @@ fun BookshelfScreen(
     }
 
     val folders by viewModel.folders.collectAsState()
-    // 离线模式下分类标签只统计本地书籍的分类
-    val localFolders = remember(folders, books, isLoggedIn) {
-        if (isLoggedIn) folders
-        else books.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
-    }
+    val localFolders = folders
     val localViewModel: LocalViewModel = hiltViewModel()
     val importFilePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -282,8 +217,6 @@ fun BookshelfScreen(
             SortOrder.AUTHOR -> filtered.sortedBy { it.author }
             SortOrder.UPLOAD_TIME -> filtered.sortedByDescending { it.uploadTime }
             SortOrder.LAST_READ -> filtered.sortedByDescending { it.lastReadAt }
-            SortOrder.ONLINE_ONLY -> filtered.filter { it.filePath == null }.sortedByDescending { it.uploadTime }
-            SortOrder.LOCAL_ONLY -> filtered.filter { it.filePath != null }.sortedByDescending { it.uploadTime }
         }
     }
 
@@ -330,44 +263,11 @@ fun BookshelfScreen(
                 },
                 actions = {
                     if (selectedBooks.isNotEmpty()) {
-                        val hasDownloadingSelected = selectedBooks.any { id -> downloads[id]?.status == com.booknext.app.data.service.DownloadStatus.DOWNLOADING }
-                        if (hasDownloadingSelected) {
-                            IconButton(onClick = {
-                                selectedBooks.forEach { viewModel.cancelDownload(it) }
-                                selectedBooks = emptySet()
-                                android.widget.Toast.makeText(context, "已取消缓存", android.widget.Toast.LENGTH_SHORT).show()
-                            }) {
-                                Icon(Icons.Default.Close, "取消缓存", tint = MaterialTheme.colorScheme.error)
-                            }
-                        }
                         IconButton(onClick = { selectedBooks.forEach { viewModel.toggleFavorite(it) } }) {
                             Icon(Icons.Default.Star, "收藏")
                         }
                         IconButton(onClick = { showFolderSheet = true }) {
                             Icon(Icons.Default.FolderOpen, "添加到分组")
-                        }
-                        // 上传到云盘（仅本地书籍）
-                        val hasLocalSelected = selectedBooks.any { it.startsWith("local_") }
-                        val hasCloudSelected = selectedBooks.any { id -> displayedBooks.find { it.bookId == id }?.filePath == null }
-                        if (hasLocalSelected) {
-                            IconButton(onClick = {
-                                selectedBooks.filter { it.startsWith("local_") }.forEach { viewModel.uploadToCloud(it) }
-                                selectedBooks = emptySet()
-                            }) {
-                                Icon(Icons.Default.Upload, "上传到云盘")
-                            }
-                        }
-                        if (hasCloudSelected) {
-                            IconButton(onClick = {
-                                val cloudBooks = selectedBooks.mapNotNull { id -> displayedBooks.find { it.bookId == id }?.takeIf { it.filePath == null } }
-                                if (cloudBooks.isNotEmpty()) {
-                                    cloudViewModel.downloadBooks(context, cloudBooks, baseUrl, apiKey)
-                                    android.widget.Toast.makeText(context, "已加入传输队列 (${cloudBooks.size} 项)", android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                                selectedBooks = emptySet()
-                            }) {
-                                Icon(Icons.Default.Download, "下载到本地")
-                            }
                         }
                         IconButton(onClick = { showDeleteConfirm = true }) {
                             Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
@@ -393,38 +293,18 @@ fun BookshelfScreen(
                                 LayoutMode.LIST -> Icons.AutoMirrored.Filled.ViewList
                             }, "布局")
                         }
-                        IconButton(onClick = onUploadClick) { Icon(Icons.Default.Add, "上传书籍") }
-                        if (isLoggedIn) {
-                        IconButton(onClick = { showTransferSheet = true }) {
-                            Box {
-                                Icon(Icons.Default.Sync, "传输记录")
-                                if (cloudTransfers.any { it.status == TransferStatus.RUNNING }) {
-                                    Badge(modifier = Modifier.align(Alignment.TopEnd).size(8.dp))
-                                }
-                            }
-                        }
+                        IconButton(onClick = { importFilePicker.launch("*/*") }) { Icon(Icons.Default.Add, "导入书籍") }
                         IconButton(onClick = { showMenu = true }) { Icon(Icons.Default.MoreVert, "更多") }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(text = { Text("排序方式") },
                                 onClick = { showMenu = false; showSortSheet = true },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, null) })
-                            DropdownMenuItem(text = { Text("刷新书库") },
-                                onClick = { showMenu = false; viewModel.syncBooks() },
-                                leadingIcon = { Icon(Icons.Default.Refresh, null) })
-                            DropdownMenuItem(text = { Text("导入本地书籍") }, onClick = {
+                            DropdownMenuItem(text = { Text("导入书籍") }, onClick = {
                                 showMenu = false; importFilePicker.launch("*/*")
                             }, leadingIcon = { Icon(Icons.Default.FileOpen, null) })
                             DropdownMenuItem(text = { Text("全选") }, onClick = {
                                 showMenu = false; selectedBooks = books.map { it.bookId }.toSet()
                             }, leadingIcon = { Icon(Icons.Default.SelectAll, null) })
-                            DropdownMenuItem(text = { Text("补全书籍信息") }, onClick = {
-                                showMenu = false; showMetadataDialog = true
-                            }, leadingIcon = { Icon(Icons.Default.CloudDownload, null) })
-                        }
-                        } else {
-                            Text("离线模式", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(end = 8.dp))
                         }
                     }
                 },
@@ -460,14 +340,11 @@ fun BookshelfScreen(
             // ── 书籍内容 ──
             Box(modifier = Modifier.fillMaxSize()) {
                 when {
-                    syncState is SyncState.Loading && books.isEmpty() -> {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                    }
                     displayedBooks.isEmpty() -> {
                         Text(
                             if (showFavoritesOnly) "还没有收藏的书籍"
                             else if (searchQuery.isNotEmpty()) "未找到匹配的书籍"
-                            else "书库为空，请先上传书籍",
+                            else "书架还是空的\n点右上角 + 导入书籍，或在 BookNext Cloud 里选「用 BookNext 打开」",
                             modifier = Modifier.align(Alignment.Center),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -491,11 +368,8 @@ fun BookshelfScreen(
                                 ) {
                                     itemsIndexed(displayedBooks) { _, book ->
                                         val isSelected = selectedBooks.contains(book.bookId)
-                                        val dl = downloads[book.bookId]
-                                        ListBookRow(book = book, baseUrl = baseUrl, apiKey = apiKey,
+                                        ListBookRow(book = book,
                                             isSelected = isSelected,
-                                            downloadProgress = if (dl != null && dl.status == com.booknext.app.data.service.DownloadStatus.DOWNLOADING) (dl.downloadedBytes * 100 / (dl.totalBytes.coerceAtLeast(1L))).toInt().coerceIn(0, 99) else -1,
-                                            downloadStatus = dl?.status,
                                             onClick = {
                                                 if (selectedBooks.isNotEmpty()) {
                                                     selectedBooks = if (isSelected) selectedBooks - book.bookId
@@ -517,11 +391,8 @@ fun BookshelfScreen(
                                 ) {
                                     itemsIndexed(displayedBooks) { _, book ->
                                         val isSelected = selectedBooks.contains(book.bookId)
-                                        val dl = downloads[book.bookId]
-                                        BookCard(book = book, baseUrl = baseUrl, apiKey = apiKey,
+                                        BookCard(book = book,
                                             isSelected = isSelected,
-                                            downloadProgress = if (dl != null && dl.status == com.booknext.app.data.service.DownloadStatus.DOWNLOADING) (dl.downloadedBytes * 100 / (dl.totalBytes.coerceAtLeast(1L))).toInt().coerceIn(0, 99) else -1,
-                                            downloadStatus = dl?.status,
                                             onClick = {
                                                 if (selectedBooks.isNotEmpty()) {
                                                     selectedBooks = if (isSelected) selectedBooks - book.bookId
@@ -536,32 +407,10 @@ fun BookshelfScreen(
                                 }
                             }
 
-                            if (syncState is SyncState.Loading) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter))
-                            }
                         }
                     }
                 }
 
-                if (metadataState is MetadataState.Running) {
-                    val m = metadataState as MetadataState.Running
-                    Column(
-                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(2.dp))
-                        Text("补全中：${m.current}/${m.total}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                if (syncState is SyncState.Error) {
-                    val msg = (syncState as SyncState.Error).msg
-                    Snackbar(
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                        action = { TextButton(onClick = { viewModel.syncBooks() }) { Text("重试") } },
-                    ) { Text("同步失败：$msg") }
-                }
             }
         }
     }
@@ -629,18 +478,7 @@ fun BookshelfScreen(
             Column(modifier = Modifier.padding(16.dp)) {
                 Text("排序方式", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 8.dp))
                 Text("排序", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
-                listOf(SortOrder.UPLOAD_TIME to "上传时间", SortOrder.LAST_READ to "最近阅读", SortOrder.TITLE to "书名", SortOrder.AUTHOR to "作者")
-                    .forEach { (order, label) ->
-                        Row(modifier = Modifier.fillMaxWidth().clickable { sortOrder = order; showSortSheet = false }.padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(label, style = MaterialTheme.typography.bodyLarge)
-                            if (sortOrder == order) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
-                        }
-                        HorizontalDivider()
-                    }
-                Spacer(Modifier.height(8.dp))
-                Text("筛选", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp))
-                listOf(SortOrder.ONLINE_ONLY to "仅在线", SortOrder.LOCAL_ONLY to "仅本地")
+                listOf(SortOrder.UPLOAD_TIME to "添加时间", SortOrder.LAST_READ to "最近阅读", SortOrder.TITLE to "书名", SortOrder.AUTHOR to "作者")
                     .forEach { (order, label) ->
                         Row(modifier = Modifier.fillMaxWidth().clickable { sortOrder = order; showSortSheet = false }.padding(vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -704,84 +542,5 @@ fun BookshelfScreen(
         )
     }
 
-    if (showMetadataDialog) {
-        val isRunning = metadataState is MetadataState.Running
-        val savedKey by accountPrefs.googleBooksApiKey.collectAsState(initial = "")
-        LaunchedEffect(savedKey) {
-            if (savedKey.isNotEmpty() && metadataApiKey.isEmpty()) metadataApiKey = savedKey
-        }
 
-        // 待补全数量
-        val pendingCount = remember(books) {
-            books.count { it.author.isNullOrEmpty() || it.author == "未知" }
-        }
-
-        AlertDialog(
-            onDismissRequest = { showMetadataDialog = false },
-            title = { Text("补全书籍信息") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("从 Google Books API 自动补全作者、封面等信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("待补全 ${pendingCount} 本书", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    if (metadataState is MetadataState.Idle || metadataState is MetadataState.Done) {
-                        OutlinedTextField(value = metadataApiKey, onValueChange = { metadataApiKey = it },
-                            label = { Text("Google Books API 密钥") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !isRunning)
-                    }
-                    when (val ms = metadataState) {
-                        is MetadataState.Running -> {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text("补全中 ${ms.current}/${ms.total}...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        is MetadataState.Done -> {
-                            Text("✅ 已完成，共更新 ${ms.updated} 本书籍信息", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                        }
-                        else -> {}
-                    }
-                }
-            },
-            confirmButton = {
-                when (metadataState) {
-                    is MetadataState.Idle -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { val key = metadataApiKey.trim(); if (key.isNotEmpty()) viewModel.autoFillMetadata() },
-                            enabled = metadataApiKey.trim().isNotEmpty()) { Text("开始补全") }
-                        TextButton(onClick = { val key = metadataApiKey.trim(); if (key.isNotEmpty()) { viewModel.autoFillMetadata(); showMetadataDialog = false } },
-                            enabled = metadataApiKey.trim().isNotEmpty()) { Text("后台补全") }
-                    }
-                    is MetadataState.Running -> {}
-                    is MetadataState.Done -> TextButton(onClick = { showMetadataDialog = false; viewModel.resetMetadataState() }) { Text("完成") }
-                    else -> {}
-                }
-            },
-            dismissButton = {
-                if (metadataState is MetadataState.Running) {
-                    TextButton(onClick = { showMetadataDialog = false }) { Text("最小化") }
-                } else {
-                    TextButton(onClick = { showMetadataDialog = false; viewModel.resetMetadataState() }) { Text("取消") }
-                }
-            },
-        )
-    }
-
-    // ── 传输记录面板 ──
-    if (showTransferSheet) {
-        CloudTransferPage(
-            transfers = cloudTransfers,
-            onBack = { showTransferSheet = false },
-            onClearCompleted = { cloudViewModel.clearCompletedTransfers() },
-            onOpenBook = { bookId -> onBookClick(displayedBooks.find { it.bookId == bookId } ?: return@CloudTransferPage) },
-            onRetry = { item ->
-                when (item.type) {
-                    com.booknext.app.ui.cloud.TransferType.DOWNLOAD -> {
-                        if (item.bookId != null) {
-                            cloudViewModel.downloadBooks(context, listOf(displayedBooks.find { it.bookId == item.bookId } ?: return@CloudTransferPage), baseUrl, apiKey)
-                        }
-                    }
-                    else -> {}
-                }
-            },
-            onDelete = { id -> cloudViewModel.deleteTransfer(id) },
-            onCancel = { bookId, _ -> cloudViewModel.cancelDownload(bookId) },
-        )
-        return
-    }
 }

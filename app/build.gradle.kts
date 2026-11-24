@@ -115,11 +115,8 @@ dependencies {
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
 
-    // Retrofit + OkHttp
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.gson)
+    // OkHttp（翻译用）
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
 
     // Coil
     implementation(libs.coil.compose)

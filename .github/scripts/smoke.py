@@ -3,11 +3,11 @@
 BookNext（阅读器）虚拟手机冒烟测试（GitHub Actions，Android 14 模拟器）。
 工具函数照搬 BookNext Cloud 的 smoke.py（adb / find / tap / wait_for / check / finish …）。
 
-P0 阶段（代码还没改造）检查现状：
-1. 正式版（混淆）：安装、启动，应显示欢迎页、不闪退
-2. 测试版：欢迎页 →「离线模式」→ 书架 → 抽屉 → 设置 / 最近阅读 / 我的分类 → 大字体 → 横屏
-每一步截图到 smoke-out/，任何一步闪退都判失败。
-P1 以后：欢迎页和登录页删掉，启动直接进书架；P2 起加示例书的导入和阅读检查。
+P1 起（已断开旧云盘）检查：
+1. 正式版（混淆，只有打了正式版时才测）：安装、启动，直接进书架、不闪退
+2. 测试版：启动直接进书架（不能再出现欢迎页 / 登录页）→ 空书架提示 → 抽屉（不能再有云盘、网上书库、本地文件、登录）
+   → 设置（不能再有服务器地址）→ 最近阅读 → 我的分类 → 夜间 → 大字体 → 横屏
+每一步截图到 smoke-out/，任何一步闪退都判失败。P2 起加示例书的导入和阅读检查。
 """
 import html
 import json
@@ -167,12 +167,12 @@ def finish():
     sys.exit(0)
 
 
-def wait_any(texts, timeout=25):
+def wait_any(texts, timeout=25, contains=False):
     """等一组文字中的任意一个出现"""
     end = time.time() + timeout
     while time.time() < end:
         for t in texts:
-            p = find(text=t)
+            p = find(text=t, contains=contains)
             if p:
                 return p
         if crash_log():
@@ -180,6 +180,15 @@ def wait_any(texts, timeout=25):
         dismiss_system_dialogs()
         time.sleep(1)
     return None
+
+
+def absent(name, texts):
+    """这些文字都不应该出现在当前界面上，出现了就判失败"""
+    found = [t for t in texts if find(text=t, contains=True)]
+    if found:
+        failures.append(f"{name}：不应该再出现 {found}")
+        shot(name + "-不应出现")
+    return not found
 
 
 def open_drawer():
@@ -201,16 +210,19 @@ def drawer_go(label):
     return True
 
 
+SHELF = ["我的书架"]
+OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密钥"]
+
 # ---------------------------------------------------------------- 0. 模拟器准备
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
 time.sleep(20)
 
-# ---------------------------------------------------------------- 1. 正式版（混淆）：能启动（只有打了正式版时才测）
+# ---------------------------------------------------------------- 1. 正式版（混淆）：能启动到书架（只有打了正式版时才测）
 if os.path.exists("out/BookNext.apk"):
     print(adb("install", "-r", "out/BookNext.apk", timeout=240))
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-    check("00-正式版-启动", wait_any(["离线模式", "我的书架", "最近阅读"], timeout=45) is not None, fatal=True)
+    check("00-正式版-启动", wait_any(SHELF, timeout=45) is not None, fatal=True)
     if failures:
         finish()
     adb("uninstall", PKG)
@@ -221,22 +233,21 @@ else:
 print(adb("install", "-r", "-g", "debug/BookNext-debug.apk", timeout=240))
 adb("logcat", "-c")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-check("01-测试版-启动", wait_any(["离线模式", "我的书架", "最近阅读"], timeout=45) is not None, fatal=True)
+check("01-启动直接进书架", wait_any(SHELF, timeout=45) is not None, fatal=True)
 if failures:
     finish()
+absent("01-启动直接进书架", OLD)
+check("02-空书架提示", find(text="书架还是空的", contains=True) is not None)
 
-p = find(text="离线模式")
-if p:
-    tap(p)
-check("02-书架", wait_any(["我的书架", "书库为空，请先上传书籍"], timeout=15) is not None, fatal=True)
-if failures:
-    finish()
-
-check("03-抽屉", open_drawer())
-back()
+ok = open_drawer()
+check("03-抽屉", ok)
+if ok:
+    absent("03-抽屉", ["我的云盘", "网上书库", "本地文件", "未登录", "已登录"])
+    back()
 
 if drawer_go("设置"):
     check("04-设置", wait_for(text="界面字体", timeout=8) is not None)
+    absent("04-设置", OLD + ["退出登录"])
     back()
 else:
     warnings.append("04-设置：抽屉里没有「设置」")
@@ -246,17 +257,33 @@ if drawer_go("最近阅读"):
 if drawer_go("我的分类"):
     check("06-我的分类", wait_any(["还没有分类", "新建文件夹"], timeout=8) is not None)
 drawer_go("我的书架")
+check("06b-回到书架", wait_any(SHELF, timeout=8) is not None)
+
+if open_drawer():
+    n = find(text="夜间")
+    if n:
+        tap(n)
+        back()
+        check("07-夜间模式书架", wait_any(SHELF, timeout=8) is not None)
+        if open_drawer():
+            d = find(text="日间")
+            if d:
+                tap(d)
+            back()
+    else:
+        back()
 
 adb("shell", "settings", "put", "system", "font_scale", "1.3")
 time.sleep(4)
-check("07-大字体", wait_any(["我的书架", "书库为空，请先上传书籍"], timeout=12) is not None)
+check("08-大字体", wait_any(SHELF, timeout=12) is not None)
+absent("08-大字体", OLD)
 adb("shell", "settings", "put", "system", "font_scale", "1.0")
 time.sleep(3)
 
 adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
 adb("shell", "settings", "put", "system", "user_rotation", "1")
 time.sleep(5)
-check("08-横屏", wait_any(["我的书架", "书库为空，请先上传书籍"], timeout=12) is not None)
+check("09-横屏", wait_any(SHELF, timeout=12) is not None)
 adb("shell", "settings", "put", "system", "user_rotation", "0")
 time.sleep(3)
 

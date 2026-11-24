@@ -6,17 +6,13 @@ import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
-import com.booknext.app.data.local.prefs.AccountPrefs
 import com.booknext.app.data.local.prefs.ReaderPrefs
 import com.booknext.app.data.local.prefs.UiPrefs
-import com.booknext.app.data.remote.ApiClient
-import com.booknext.app.data.remote.MetadataService
 import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
-import com.booknext.app.data.service.DownloadManager
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -42,9 +38,6 @@ object DatabaseModule {
     // ── Prefs ─────────────────────────────────────────────
 
     @Provides @Singleton
-    fun provideAccountPrefs(@ApplicationContext ctx: Context): AccountPrefs = AccountPrefs(ctx)
-
-    @Provides @Singleton
     fun provideUiPrefs(@ApplicationContext ctx: Context): UiPrefs = UiPrefs(ctx)
 
     @Provides @Singleton
@@ -55,14 +48,10 @@ object DatabaseModule {
     @Provides @Singleton
     fun provideBookRepository(
         bookDao: BookDao,
-        apiClient: ApiClient,
-        accountPrefs: AccountPrefs,
-        metadataService: MetadataService,
         bookFileService: BookFileService,
         coverService: CoverService,
-        downloadManager: DownloadManager,
         @ApplicationContext ctx: Context,
-    ): BookRepository = BookRepository(bookDao, apiClient, accountPrefs, metadataService, bookFileService, coverService, downloadManager, ctx)
+    ): BookRepository = BookRepository(bookDao, bookFileService, coverService, ctx)
 
     @Provides @Singleton
     fun provideAnnotationRepository(dao: AnnotationDao): AnnotationRepository =

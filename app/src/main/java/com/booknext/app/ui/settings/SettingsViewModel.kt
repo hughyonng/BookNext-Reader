@@ -3,7 +3,6 @@ package com.booknext.app.ui.settings
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.booknext.app.data.local.prefs.AccountPrefs
 import com.booknext.app.data.local.prefs.UiPrefs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -16,8 +15,6 @@ import java.io.File
 import javax.inject.Inject
 
 data class SettingsState(
-    val serverUrl: String = "",
-    val apiKey: String = "",
     val eyeComfort: Boolean = false,
     val uiFontScale: Float = 1.0f,
     val uiFontFamily: String = "sans-serif",
@@ -28,7 +25,6 @@ data class SettingsState(
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
-    private val accountPrefs: AccountPrefs,
     private val uiPrefs: UiPrefs,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
@@ -39,8 +35,6 @@ class SettingsViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             _state.value = SettingsState(
-                serverUrl = accountPrefs.serverUrl.first(),
-                apiKey = accountPrefs.apiKey.first(),
                 eyeComfort = uiPrefs.blueLight.first(),
                 uiFontScale = uiPrefs.uiFontScale.first(),
                 uiFontFamily = uiPrefs.uiFontFamily.first(),
@@ -77,8 +71,6 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun onUrlChange(v: String) { _state.value = _state.value.copy(serverUrl = v) }
-    fun onKeyChange(v: String) { _state.value = _state.value.copy(apiKey = v) }
     fun onEyeComfortChange(v: Boolean) {
         _state.value = _state.value.copy(eyeComfort = v)
         viewModelScope.launch {
@@ -101,19 +93,5 @@ class SettingsViewModel @Inject constructor(
     fun onThemeChange(id: String) {
         _state.value = _state.value.copy(themeId = id)
         viewModelScope.launch { uiPrefs.saveThemeId(id) }
-    }
-
-    fun save() {
-        viewModelScope.launch {
-            val s = _state.value
-            accountPrefs.saveCredentials(s.serverUrl.trimEnd('/'), s.apiKey.trim())
-        }
-    }
-
-    fun logout(onDone: () -> Unit) {
-        viewModelScope.launch {
-            accountPrefs.saveApiKey("")
-            onDone()
-        }
     }
 }

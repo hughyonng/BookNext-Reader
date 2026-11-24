@@ -4,7 +4,4 @@ enum class DrawerPage {
     RECENT,
     BOOKSHELF,
     CATEGORY,
-    LOCAL,
-    CLOUD,
-    ONLINE_LIBRARY,
 }

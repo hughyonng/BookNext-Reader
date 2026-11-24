@@ -855,6 +855,11 @@ go_home()
 set_rotation(1)
 go_tab("书架")
 check("70-横屏-书架（侧边导航）", on_home(), "横屏后书架或侧边导航不见了")
+# 横屏 / 平板：左边分类列表、右边书（不再是顶部分类标签）
+root = dump()
+allp = find_node(text="全部 (", contains=True, root=root)
+left_ok = find_node(desc="分类列表", root=root) is not None and allp is not None and center(allp)[0] < W * 0.35
+check("70b-横屏-左侧分类列表", left_ok, "横屏书架左边没有分类列表（「全部 (N)」不在左侧）")
 open_book("71-横屏-PDF", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=30)
 show_toolbar()
 shot("71b-横屏-PDF工具栏")

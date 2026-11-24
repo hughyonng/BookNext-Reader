@@ -690,7 +690,12 @@ private suspend fun openEpubPublication(
         paginationListener = object : EpubNavigatorFragment.PaginationListener {
             override fun onPageChanged(pageIndex: Int, totalPages: Int, locator: Locator) {
                 val chapterIndex = publication.readingOrder.indexOfFirst { it.href.toString() == locator.href.toString() }.coerceAtLeast(0)
-                onPosition(chapterIndex, (locator.locations.progression ?: 0.0).toFloat(), (locator.locations.totalProgression ?: 0.0).toFloat())
+                val prog = (locator.locations.progression ?: 0.0).toFloat()
+                // 刚打开时 Readium 有时还没算出全书进度（为 0），先按「第几章 + 章内进度」估一个
+                val tp = (locator.locations.totalProgression ?: 0.0).toFloat()
+                val total = if (tp <= 0f && (chapterIndex > 0 || prog > 0f))
+                    (chapterIndex + prog) / publication.readingOrder.size.coerceAtLeast(1) else tp
+                onPosition(chapterIndex, prog, total)
                 inject()
                 val hq = epubPendingHighlight
                 if (hq.isNotEmpty()) {

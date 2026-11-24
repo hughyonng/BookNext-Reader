@@ -337,47 +337,26 @@ fun BookshelfScreen(
             )
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            // ── 继续阅读 ──
-            val current = recentBooks.firstOrNull()
-            if (current != null && !isSearching && selectedBooks.isEmpty() && books.isNotEmpty()) {
-                ContinueCard(book = current, onClick = { onBookClick(current) })
+        // ── 分类：全部 / 收藏 / 各分类 / 管理（竖屏是顶部标签，横屏 / 平板是左侧列表） ──
+        val tabLabels = remember(localFolders) { listOf("全部", "收藏") + localFolders + "管理" }
+        val selectedTabIndex = remember(selectedFolder, tabLabels, showFavoritesOnly) {
+            when {
+                showFavoritesOnly -> 1
+                selectedFolder == null -> 0
+                else -> tabLabels.indexOf(selectedFolder).coerceAtLeast(0)
             }
-            // ── 分类标签栏：全部 / 收藏 / 各分类 / 管理 ──
-            val tabLabels = remember(localFolders) { listOf("全部", "收藏") + localFolders + "管理" }
-            val selectedTabIndex = remember(selectedFolder, tabLabels, showFavoritesOnly) {
-                when {
-                    showFavoritesOnly -> 1
-                    selectedFolder == null -> 0
-                    else -> tabLabels.indexOf(selectedFolder).coerceAtLeast(0)
-                }
+        }
+        val onCategory: (Int, String) -> Unit = { index, label ->
+            when (index) {
+                0 -> { showFavoritesOnly = false; viewModel.selectFolder(null) }
+                1 -> { showFavoritesOnly = true; viewModel.selectFolder(null) }
+                tabLabels.size - 1 -> onManageCategories()
+                else -> { showFavoritesOnly = false; viewModel.selectFolder(label) }
             }
-            ScrollableTabRow(
-                selectedTabIndex = selectedTabIndex,
-                edgePadding = 8.dp, divider = {},
-                containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.primary,
-            ) {
-                tabLabels.forEachIndexed { index, label ->
-                    Tab(
-                        selected = selectedTabIndex == index,
-                        onClick = {
-                            when (index) {
-                                0 -> { showFavoritesOnly = false; viewModel.selectFolder(null) }
-                                1 -> { showFavoritesOnly = true; viewModel.selectFolder(null) }
-                                tabLabels.size - 1 -> onManageCategories()
-                                else -> { showFavoritesOnly = false; viewModel.selectFolder(label) }
-                            }
-                        },
-                        text = {
-                            Text(if (index == 0) "全部 (${books.size})" else label,
-                                maxLines = 1, fontSize = 13.sp,
-                                fontWeight = if (selectedTabIndex == index) FontWeight.SemiBold else FontWeight.Normal)
-                        },
-                    )
-                }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        val current = recentBooks.firstOrNull()
+        val showContinue = current != null && !isSearching && selectedBooks.isEmpty() && books.isNotEmpty()
+        val shelfBody: @Composable ColumnScope.() -> Unit = {
             if (importing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
             // ── 书籍内容 ──
@@ -454,6 +433,43 @@ fun BookshelfScreen(
                     }
                 }
 
+            }
+        }
+        if (wide) {
+            // 横屏 / 平板（宽度 ≥ 600dp）：左边分类列表，右边书（设计文档 §一）
+            Row(Modifier.fillMaxSize().padding(padding)) {
+                CategoryPane(tabLabels, selectedTabIndex, books.size, onCategory,
+                    Modifier.width(200.dp).fillMaxHeight())
+                Box(Modifier.width(0.5.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    if (showContinue && current != null) ContinueCard(book = current, onClick = { onBookClick(current) })
+                    shelfBody()
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                // ── 继续阅读 ──
+                if (showContinue && current != null) ContinueCard(book = current, onClick = { onBookClick(current) })
+                ScrollableTabRow(
+                    selectedTabIndex = selectedTabIndex,
+                    edgePadding = 8.dp, divider = {},
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ) {
+                    tabLabels.forEachIndexed { index, label ->
+                        Tab(
+                            selected = selectedTabIndex == index,
+                            onClick = { onCategory(index, label) },
+                            text = {
+                                Text(if (index == 0) "全部 (${books.size})" else label,
+                                    maxLines = 1, fontSize = 13.sp,
+                                    fontWeight = if (selectedTabIndex == index) FontWeight.SemiBold else FontWeight.Normal)
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                shelfBody()
             }
         }
     }
@@ -663,5 +679,48 @@ fun EmptyShelf(onImport: () -> Unit, onScanFolder: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Text("也可以在 BookNext Cloud 里选「用 BookNext 打开」", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+
+/** 横屏 / 平板书架左侧的分类列表 */
+@Composable
+private fun CategoryPane(
+    labels: List<String>,
+    selected: Int,
+    total: Int,
+    onClick: (Int, String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.semantics { contentDescription = "分类列表" },
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        itemsIndexed(labels) { index, label ->
+            val sel = index == selected && index != labels.size - 1
+            val manage = index == labels.size - 1
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .clickable { onClick(index, label) }
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    when (index) { 0 -> Icons.Default.LibraryBooks; 1 -> Icons.Default.Favorite; else -> if (manage) Icons.Default.Settings else Icons.Default.Folder },
+                    contentDescription = null, modifier = Modifier.size(18.dp),
+                    tint = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    if (index == 0) "全部 ($total)" else label,
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
     }
 }

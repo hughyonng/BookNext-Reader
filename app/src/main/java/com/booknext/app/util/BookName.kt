@@ -227,3 +227,13 @@ object BookMeta {
 
 /** 书里自带的书名 / 作者（从 BookNext Cloud 的 BookTools.kt 搬过来） */
 data class RawMeta(val title: String?, val author: String?)
+
+/** 文件名工具（从 BookNext Cloud 的 Files.kt 搬过来，只要这两个函数） */
+internal object FileSource {
+    fun ext(name: String): String = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+
+    fun stem(name: String): String {
+        val i = name.lastIndexOf('.')
+        return if (i > 0 && name.length - i <= 6) name.substring(0, i) else name
+    }
+}

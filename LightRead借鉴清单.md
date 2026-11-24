@@ -135,3 +135,19 @@ LightRead 照着微信读书做的，思路很好：
 | P11 记录与书摘 | 阅读记录增强、金句卡片 | H、I |
 
 每个阶段照旧：写代码 → 推送 → GitHub 打包 + 虚拟手机测试 → 看截图 → 汇报。
+
+## 4. 实施情况（2026-11-25）
+
+用户决定这一轮只做 A、B、C、D、E、F（P7、P8、P10 和整体交互改版），G～I（听书增强、阅读记录、书摘）暂不做。都是用 Kotlin 按思路重写，没有使用 LightRead 的代码。
+
+| 条目 | 状态 | 在哪 |
+|---|---|---|
+| A. PDF 阅读页重做 | ✅ 滚动/翻页、适宽/适高、缩放、横屏对页、目录、缩略图、跳页、柔和反色、调暗、扫描版置灰、按书记住 | `ui/reader/pdf/PdfReaderScreen.kt` |
+| B. 原版 ⇄ 电子书 | ✅ 文字版默认电子书，顶栏切换，按页码锚点对齐；判定和重排规则照 `classify.ts`、`pdf-reflow.md` 的思路 | `pdf/reflow/`、`pdf/PdfReflow.kt`（规则版本 2） |
+| C. 排版 / 模式分工 | ✅ Aa 面板「排版 / 模式」两页，每个数值只在一处调 | `ui/reader/AaPanel.kt` |
+| D. 一键场景、关掉恢复 | ✅ 夜读（可定时）、护眼、墨水屏、大字、沉浸 | `ui/reader/look/ReaderLook.kt`（Scenes） |
+| E. 翻页手势 | ✅ 点击区域、滑动、单手、音量键、下拉书签、左边缘调亮度 | `epub/EpubReaderScreen.kt`、`ReaderToolbar.kt` |
+| F. 进度与跳页 | ✅ 本章还剩约 N 分钟、拖动预览、「回到第 N 页」 | `ReaderToolbar.kt` |
+| G～I | 暂不做 | |
+
+测试：GitHub 上的虚拟手机测试（`.github/scripts/smoke.py`，约 70 项）全部通过；真机还要用户试用。

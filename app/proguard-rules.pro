@@ -49,3 +49,9 @@
 -dontwarn com.tom_roush.**
 -dontwarn com.gemalto.jp2.**
 -dontwarn org.bouncycastle.**
+
+# Hilt 的 ViewModel 表按类名做键：混淆后不同的 ViewModel 可能被改成同一个名字或被合并，
+# 启动时报「Multiple entries with same key」闪退（2026-11-25 正式版测试发现）。保留 ViewModel 的类名和构造函数。
+-keepnames class * extends androidx.lifecycle.ViewModel
+-keep class * extends androidx.lifecycle.ViewModel { <init>(...); }
+-keepnames @dagger.hilt.android.lifecycle.HiltViewModel class *

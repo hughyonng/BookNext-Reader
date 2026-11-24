@@ -98,6 +98,12 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var lookStore: LookStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 进程被系统回收后重建时，不恢复 Readium 的阅读器 Fragment（它没有无参构造函数，恢复会闪退）；
+        // 阅读页由 Compose 按状态重新打开。转屏、改字号、深浅色已在 Manifest 的 configChanges 里处理，不会重建。
+        savedInstanceState?.let { s ->
+            s.remove("android:support:fragments")
+            s.getBundle("androidx.lifecycle.BundlableSavedStateRegistry.key")?.remove("android:support:fragments")
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 

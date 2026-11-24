@@ -105,10 +105,16 @@ fun ReaderScreen(
         }
         onDispose { ctrl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
     }
-    // 状态栏图标颜色跟着正文背景深浅走
+    // 状态栏图标颜色跟着正文背景深浅走；离开阅读页时换回界面（书架等）的深浅
+    val uiDark = com.booknext.app.ui.common.LocalDarkUi.current
     LaunchedEffect(night) {
         val w = activity?.window ?: return@LaunchedEffect
         androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = !night
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = !uiDark }
+        }
     }
     // 夜读定时：时段内自动打开；只有定时打开的才会被定时关掉
     LaunchedEffect(look.nightAuto, look.nightFrom, look.nightTo) {

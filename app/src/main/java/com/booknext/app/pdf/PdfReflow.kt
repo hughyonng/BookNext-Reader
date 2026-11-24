@@ -24,7 +24,7 @@ import java.io.File
  */
 object PdfReflow {
 
-    const val VERSION = 1
+    const val VERSION = 2  // 2：右边不对齐的段落不再被拆开
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "reflow").apply { mkdirs() }
     fun epubFile(ctx: Context, bookId: String) = File(dir(ctx), "${bookId}_r$VERSION.epub")

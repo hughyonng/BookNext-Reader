@@ -156,6 +156,21 @@ class ReflowLayoutTest {
         assertEquals(6, ReflowClassify.samplePages(300).size)
     }
 
+    @Test fun raggedRightLinesJoin() {
+        // 右边不对齐的西文排版：行宽参差，没有句末标点的行要接上，句号结尾的短行才断段
+        val p = page(0,
+            line("reading is a quiet conversation between the writer and the", 100f, x1 = 523f),
+            line("reader where every line carries a small piece of meaning and our", 114f, x1 = 470f),
+            line("place in it builds slowly into a larger picture of the world.", 128f, x1 = 430f),
+            line("A new paragraph starts here after a full stop and keeps going", 142f, x1 = 500f),
+            line("until it ends.", 156f, x1 = 160f),
+        )
+        val b = ReflowLayout.blocks(listOf(p), ReflowLayout.metrics(listOf(p)))
+        assertEquals(2, b.size)
+        assertTrue(b[0].text.contains("meaning and our place in it"))
+        assertTrue(b[1].text.startsWith("A new paragraph"))
+    }
+
     @Test fun htmlEscapesAndIds() {
         val sec = RSection("t", true, 0, listOf(
             Block(BlockKind.H, 0, 0f, listOf(RSpan("A<B")), level = 1),

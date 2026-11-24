@@ -270,7 +270,7 @@ ERR_WORDS = ["失败", "找不到这本书", "不支持", "无法打开", "打�
 def on_home(root=None):
     """在主界面（底部 / 侧边有 书架 · 笔记 · 我的）"""
     root = root if root is not None else dump()
-    return all(find(desc=t, root=root) or find(text=t, root=root) for t in NAV)
+    return all(nav_item(t, root) for t in NAV)
 
 
 def go_home():
@@ -284,9 +284,21 @@ def go_home():
     return on_home()
 
 
+def nav_item(label, root=None):
+    """底部导航（横屏时是左侧导航栏）上的某一项；页面里同名的文字（如「我的」页的「笔记」统计）不算"""
+    best = None
+    for n in nodes(root):
+        if n.get("text", "") == label or n.get("content-desc", "") == label:
+            x, y = center(n)
+            if y > H * 0.85 or x < W * 0.12:
+                if best is None or y > best[1]:
+                    best = (x, y)
+    return best
+
+
 def go_tab(label):
     go_home()
-    p = find(desc=label) or find(text=label)
+    p = nav_item(label)
     tap(p)
     return p is not None
 
@@ -536,10 +548,10 @@ if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
         if not scroll_find(label, tries=4):
             warnings.append(f"13b-Aa面板-版式：找不到「{label}」")
     shot("13b-Aa面板-版式")
-    # 模式页
-    for _ in range(4):
-        swipe(W // 2, int(H * 0.5), W // 2, int(H * 0.85))
+    # 模式页：点「模式」后把面板内容滚回顶部
     if tap_text("模式"):
+        for _ in range(3):
+            swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
         ok = wait_any(["夜读"], timeout=5) is not None and has_any(["墨水屏"]) and has_any(["沉浸"])
         check("15-Aa面板-模式", ok, "「模式」页缺少 夜读 / 墨水屏 / 沉浸")
         if tap_text("夜读", wait=2.5):
@@ -619,7 +631,7 @@ if show_toolbar() and tap(find(desc="搜索")):
 else:
     check("23-正文搜索", False, "顶栏没有搜索按钮")
 
-go_home()
+go_tab("书架")
 check("24-继续阅读卡片", wait_any(["继续阅读"], timeout=6) is not None, "书架顶部没有「继续阅读」卡片")
 
 go_tab("笔记")
@@ -658,7 +670,8 @@ if p:
     swipe(W // 2, int(H * 0.75), W // 2, int(H * 0.3))
     check("37-PDF原版翻页", not on_home())
     show_toolbar()
-    tap(find(text="电子书"), 4)
+    tap(find(text="电子书"), 6)
+    show_toolbar()
     check("38-切回电子书", wait_any(["原版"], timeout=20, contains=False) is not None, "从原版切回电子书失败")
 go_home()
 
@@ -704,23 +717,30 @@ before = progress_line()
 if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
     p = scroll_find("转简体", tries=4)
     if p:
-        tap(p, 3)
-        back()
-        time.sleep(8)
+        tap(p, 2)
+        # 转换完成后阅读页会换成转换后的书（面板跟着收起），最多等 30 秒
+        end = time.time() + 30
+        while time.time() < end and has_any(["转简体"]):
+            time.sleep(2)
+        if has_any(["转简体"]):
+            back()
+        time.sleep(4)
         hide_toolbar()
         shot("45-繁简-转简体后正文")
         after = progress_line()
         check("45-繁简转换", not on_home(), "转简体后离开了阅读页")
+        hide_toolbar()
         if not has_any(["图书馆"]):
-            warnings.append("45-繁简转换：转简体后在界面上没找到「图书馆」（WebView 文字可能看不到，需看截图）")
+            warnings.append("45-繁简转换：转简体后在界面上没找到「图书馆」（看截图确认）")
         if before and after and before.split("·")[0] != after.split("·")[0]:
-            warnings.append(f"45-繁简转换：转换前后进度不一致（{before} → {after}）")
+            warnings.append(f"45-繁简转换：转换前后不在同一节（{before} → {after}）")
         else:
             notes.append(f"45b-繁简转换进度：{before} → {after}")
-        # 换回原文
         if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
             tap(scroll_find("原文", tries=4), 3)
-            back()
+            time.sleep(5)
+            if has_any(["转简体"]):
+                back()
     else:
         check("45-繁简转换", False, "Aa 面板里找不到「转简体」")
         back()
@@ -728,7 +748,7 @@ go_home()
 
 # ---- 书架核对：列表视图、书名、不重复
 open_book("46-再次导入EPUB不重复", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
-go_home()
+go_tab("书架")
 m = find(desc="布局")
 if m:
     tap(m)
@@ -812,6 +832,7 @@ for _ in range(3):
 adb("shell", "settings", "put", "system", "font_scale", "2.0")
 time.sleep(5)
 go_home()
+go_tab("书架")
 check("60-200%字号-书架", on_home(), "200% 字号下底部三个标签显示不全")
 go_tab("我的")
 shot("61-200%字号-我的")
@@ -829,6 +850,7 @@ go_home()
 
 # ================================================================ 7. 横屏
 set_rotation(1)
+go_tab("书架")
 check("70-横屏-书架（侧边导航）", on_home(), "横屏后书架或侧边导航不见了")
 open_book("71-横屏-PDF", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=30)
 show_toolbar()

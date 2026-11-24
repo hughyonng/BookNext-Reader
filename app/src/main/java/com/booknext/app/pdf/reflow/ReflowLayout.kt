@@ -376,13 +376,15 @@ object ReflowLayout {
                     val last = c.last
                     if (last == null) false
                     else if (c.lastPage != page.index || c.lastCol != pl.col) {
-                        // 跨页或跨栏：上一行写满、没有句末标点、这一行不缩进 → 接上
-                        c.lastFull && !endsSentence(last.text) && !indented
+                        // 跨页或跨栏：上一行没有句末标点、写满（或是参差右边的长行）、这一行不缩进 → 接上
+                        (c.lastFull || last.width >= 0.6f * e.width) && !endsSentence(last.text) && !indented
                     } else {
                         val gapTooBig = l.y1 - last.y1 > maxOf(m.pitch * 1.6f, l.size * 2.2f)
                         val sizeChanged = abs(l.size - last.size) > 1.5f
                         val liHanging = c.kind == BlockKind.LI && l.x0 > c.firstX0 + 0.5f * l.size
-                        c.lastFull && !gapTooBig && !sizeChanged && (!indented || liHanging)
+                        // 写满了接上；没写满但不是句末标点、又有六成栏宽（右边不对齐的排版）也接上（设计文档 §四.6）
+                        val raggedGo = !c.lastFull && !endsSentence(last.text) && last.width >= 0.6f * e.width
+                        (c.lastFull || raggedGo) && !gapTooBig && !sizeChanged && (!indented || liHanging)
                     }
                 }
 

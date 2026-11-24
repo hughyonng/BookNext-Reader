@@ -131,6 +131,7 @@ private fun typographyJs(vertical: Boolean): String = """
  if(!document.getElementById('bn-typo')){var s=document.createElement('style');s.id='bn-typo';
   s.textContent='html,body{line-break:strict;text-spacing-trim:trim-start;}.bn-tcy{text-combine-upright:all;-webkit-text-combine:horizontal;}';
   (document.head||document.documentElement).appendChild(s);}
+ document.querySelectorAll('aside').forEach(function(a){var t=(a.getAttributeNS('http://www.idpf.org/2007/ops','type')||a.getAttribute('epub:type')||'');if(/footnote|endnote|rearnote/.test(t))a.style.display='none';});
  if(!$vertical||window.__bnVert)return; window.__bnVert=1;
  var w=document.createTreeWalker(document.body,4,null,false),ns=[];while(w.nextNode())ns.push(w.currentNode);
  ns.forEach(function(n){var p=n.parentNode;if(!p||/^(SCRIPT|STYLE)$/.test(p.nodeName))return;
@@ -310,7 +311,9 @@ fun EpubReaderScreen(
                 onTextLongPress = onTextLongPress,
                 onSelectionChanged = { text -> floatingText = text; showFloatingMenu = text.isNotEmpty() },
                 onFootnote = { footnote = it },
-                modifier = Modifier.fillMaxSize(),
+                // 正文不钻到状态栏 / 导航栏下面；开着边缘信息时上下各留一行小字的位置
+                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                    .padding(vertical = if (look.edgeInfo && (look.paged || vertical)) 22.dp else 0.dp),
             )
         }
         if (look.edgeInfo && !uiVisible && (look.paged || vertical)) {
@@ -477,6 +480,16 @@ private fun EpubReaderWrapper(
         Box(modifier, contentAlignment = Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
         return
     }
+    var containerId by remember { mutableIntStateOf(0) }
+    DisposableEffect(file) {
+        onDispose {
+            val fm = activity.supportFragmentManager
+            val f = if (containerId != 0) fm.findFragmentById(containerId) else null
+            if (f != null && !fm.isDestroyed) {
+                runCatching { fm.beginTransaction().remove(f).commitNowAllowingStateLoss() }
+            }
+        }
+    }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -487,9 +500,36 @@ private fun EpubReaderWrapper(
                 var downTime = 0L
                 var lastTapTime = 0L
                 var pendingSingle: Runnable? = null
+                var swiping = false
+                val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop * 2f
                 override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                     if (event.action == android.view.MotionEvent.ACTION_DOWN) {
-                        downX = event.x; downY = event.y; downTime = event.eventTime
+                        downX = event.x; downY = event.y; downTime = event.eventTime; swiping = false
+                    }
+                    // 翻页模式下的左右滑动：自己翻页（长按后拖动选字不算）
+                    if (event.action == android.view.MotionEvent.ACTION_MOVE && touch.paged && !swiping) {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f && event.eventTime - downTime < 400L) {
+                            swiping = true
+                            val cancel = android.view.MotionEvent.obtain(event).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+                            super.dispatchTouchEvent(cancel)
+                            cancel.recycle()
+                            return true
+                        }
+                    }
+                    if (swiping) {
+                        if (event.action == android.view.MotionEvent.ACTION_UP) {
+                            swiping = false
+                            val dx = event.x - downX
+                            val nav = epubNavigatorRef
+                            if (nav != null && kotlin.math.abs(dx) > width * 0.06f) {
+                                // 横排：往左滑下一页；竖排从右往左：往右滑下一页
+                                val forward = if (touch.rtl) dx > 0 else dx < 0
+                                if (forward) nav.goForward(animated = touch.animated) else nav.goBackward(animated = touch.animated)
+                            }
+                        } else if (event.action == android.view.MotionEvent.ACTION_CANCEL) swiping = false
+                        return true
                     }
                     if (event.action == android.view.MotionEvent.ACTION_UP) {
                         val w = width.toFloat()
@@ -537,7 +577,7 @@ private fun EpubReaderWrapper(
                     }
                     return super.dispatchTouchEvent(event)
                 }
-            }.apply { id = android.view.View.generateViewId() }
+            }.apply { id = android.view.View.generateViewId(); containerId = id }
             scope.launch {
                 try {
                     openEpubPublication(scope, activity, file, container, initialPrefs, initialPage, vertical, onPosition,

@@ -252,7 +252,7 @@ fun PdfReaderScreen(
     Box(Modifier.fillMaxSize().background(if (invert) Color(0xFF1A1A1A) else Color(0xFFE9E7E3))) {
         Box(Modifier.fillMaxSize().then(zoomMod).graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)) {
             if (paged) {
-                HorizontalPager(state = pager, userScrollEnabled = scale <= 1f, modifier = Modifier.fillMaxSize()) { pg ->
+                HorizontalPager(state = pager, userScrollEnabled = scale <= 1f, modifier = Modifier.fillMaxSize().systemBarsPadding()) { pg ->
                     if (spread) {
                         Row(Modifier.fillMaxSize().padding(4.dp), horizontalArrangement = Arrangement.Center) {
                             PageImage(pg * 2, Modifier.weight(1f).fillMaxHeight())
@@ -265,7 +265,9 @@ fun PdfReaderScreen(
                     }
                 }
             } else {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // 页面可以滚到状态栏下面，但第一页和最后一页不被状态栏 / 导航栏挡住
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = WindowInsets.systemBars.asPaddingValues(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(total) { i -> PageImage(i, Modifier.fillMaxWidth().aspectRatio(aspect)) }
                 }
             }

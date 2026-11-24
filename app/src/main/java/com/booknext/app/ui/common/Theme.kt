@@ -113,6 +113,17 @@ fun BookNextTheme(
         dark -> InkDark
         else -> InkLight
     }
+    // 状态栏 / 导航栏图标颜色跟着 App 里选的浅色 / 深色走（之前选「深色」时状态栏还是深色图标，看不清）
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (!view.isInEditMode) {
+        LaunchedEffect(dark) {
+            val w = (view.context as? android.app.Activity)?.window ?: return@LaunchedEffect
+            androidx.core.view.WindowCompat.getInsetsController(w, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     CompositionLocalProvider(LocalAppTheme provides AppThemes[0], LocalDarkUi provides dark) {
         MaterialTheme(colorScheme = colors, typography = uiTypography(uiFontScale), content = content)
     }

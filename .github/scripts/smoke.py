@@ -300,8 +300,29 @@ SAMPLES = [("10-导入EPUB", "sample.epub", "测试电子书"), ("11-导入PDF",
 
 
 def put_sample(name):
+    """把示例书写进测试版的私有目录；写完核对大小，不对就重试（exec-in 偶尔会没写进去）"""
     data = open(f"samples/{name}", "rb").read()
-    adb("exec-in", f"run-as {PKG} sh -c 'mkdir -p {DEBUG_DIR} && cat > {DEBUG_DIR}/{name}'", inp=data)
+    target = f"{DEBUG_DIR}/{name}"
+
+    def size_ok():
+        out = adb("shell", f"run-as {PKG} stat -c %s {target}").strip()
+        return out == str(len(data))
+
+    for _ in range(4):
+        adb("exec-in", f"run-as {PKG} sh -c 'mkdir -p {DEBUG_DIR} && cat > {target}'", inp=data)
+        time.sleep(1)
+        if size_ok():
+            return True
+        # 另一种写法：先推到 /data/local/tmp 再用 run-as 复制
+        adb("push", f"samples/{name}", f"/data/local/tmp/{name}")
+        adb("shell", "chmod", "644", f"/data/local/tmp/{name}")
+        adb("shell", f"run-as {PKG} sh -c 'mkdir -p {DEBUG_DIR} && cp /data/local/tmp/{name} {target}'")
+        time.sleep(1)
+        if size_ok():
+            return True
+        time.sleep(2)
+    warnings.append(f"示例书 {name} 没能放进 App 的目录")
+    return False
 
 
 def back_to_shelf():

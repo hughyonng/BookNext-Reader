@@ -117,9 +117,9 @@ class MobiBookTest {
 
     @Test
     fun convertsToWellFormedEpub() {
-        val src = File.createTempFile("t", ".mobi").apply { deleteOnExit() }
+        val src = File.createTempFile("bn_t_", ".mobi").apply { deleteOnExit() }
         src.writeBytes(buildMobi(sampleHtml(), "测试书", "作者甲", compress = true, image = png))
-        val out = File.createTempFile("t", ".epub").apply { deleteOnExit() }
+        val out = File.createTempFile("bn_t_", ".epub").apply { deleteOnExit() }
         MobiToEpub.convert(src, out)
 
         ZipFile(out).use { z ->
@@ -150,10 +150,10 @@ class MobiBookTest {
 
     @Test
     fun drmIsRejectedWithChineseMessage() {
-        val src = File.createTempFile("t", ".mobi").apply { deleteOnExit() }
+        val src = File.createTempFile("bn_t_", ".mobi").apply { deleteOnExit() }
         src.writeBytes(buildMobi("<p>x</p>", "t", "a", encryption = 2))
         try {
-            MobiToEpub.convert(src, File.createTempFile("t", ".epub").apply { deleteOnExit() })
+            MobiToEpub.convert(src, File.createTempFile("bn_t_", ".epub").apply { deleteOnExit() })
             fail("应该拒绝 DRM 文件")
         } catch (e: MobiException) {
             assertTrue(e.message!!.contains("DRM"))

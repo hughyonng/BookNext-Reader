@@ -10,10 +10,10 @@ import java.util.zip.ZipOutputStream
 /** 按文件头判断真实格式 */
 class BookFormatTest {
 
-    private fun tmp(bytes: ByteArray): File = File.createTempFile("f", ".bin").apply { deleteOnExit(); writeBytes(bytes) }
+    private fun tmp(bytes: ByteArray): File = File.createTempFile("bn_f_", ".bin").apply { deleteOnExit(); writeBytes(bytes) }
 
     private fun zip(vararg names: String): File {
-        val f = File.createTempFile("z", ".zip").apply { deleteOnExit() }
+        val f = File.createTempFile("bn_z_", ".zip").apply { deleteOnExit() }
         ZipOutputStream(f.outputStream()).use { z -> names.forEach { z.putNextEntry(ZipEntry(it)); z.write(1); z.closeEntry() } }
         return f
     }

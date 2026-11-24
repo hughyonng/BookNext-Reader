@@ -6,6 +6,8 @@ import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
+import com.booknext.app.util.MobiException
+import com.booknext.app.util.MobiToEpub
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -56,7 +58,23 @@ class BookRepository @Inject constructor(
             val f = if (File(path).isAbsolute) File(path) else File(context.filesDir, path)
             if (f.exists() && f.canonicalPath.startsWith(privateRoot)) f.delete()
         }
+        File(context.filesDir, "books").listFiles()
+            ?.filter { it.name.startsWith("${bookId}_") }
+            ?.forEach { it.delete() }
         bookDao.deleteById(bookId)
+    }
+
+    /**
+     * 一次性清理：删掉手机上已经没有文件的书（旧版 2.1 从云盘同步来、从没下载过的书目）。
+     * 只删书目记录，批注表不动。返回删掉的数量。
+     */
+    suspend fun removeBooksWithoutFiles(): Int = withContext(Dispatchers.IO) {
+        val gone = bookDao.getAll().filter { b ->
+            val p = b.filePath
+            p.isNullOrBlank() || !File(p).exists()
+        }
+        gone.forEach { bookDao.deleteById(it.bookId) }
+        gone.size
     }
 
     // ── Progress ───────────────────────────────────────
@@ -87,9 +105,24 @@ class BookRepository @Inject constructor(
 
     private fun resolveFormat(entity: BookEntity, file: File): Pair<File, String>? {
         return when (entity.format.lowercase()) {
-            "mobi", "azw3", "azw" ->
-                throw IllegalStateException("暂时还不能直接打开 MOBI / AZW3，本地转换功能会在后续版本加入")
-            "doc", "docx" -> {
+            "mobi", "azw3", "azw" -> {
+                // 第一次打开时在手机上转成 EPUB 并缓存；转换规则改了就换文件名（_mobi_v1）让旧缓存失效
+                val out = File(context.filesDir, "books/${entity.bookId}_mobi_v1.epub")
+                if (!(out.exists() && out.length() > 0)) {
+                    try {
+                        MobiToEpub.convert(file, out, entity.title, entity.author)
+                    } catch (e: MobiException) {
+                        out.delete()
+                        throw IllegalStateException(e.message)
+                    } catch (e: Exception) {
+                        out.delete()
+                        throw IllegalStateException("MOBI 转换失败：${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+                out to "epub"
+            }
+            "doc" -> throw IllegalStateException("暂不支持旧版 Word（.doc）文件，请用 Word 另存为 .docx 再导入")
+            "docx" -> {
                 val extracted = bookFileService.convertDocToTxt(file)
                 (extracted ?: file) to "txt"
             }

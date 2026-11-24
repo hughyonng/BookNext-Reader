@@ -130,6 +130,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      - name: 生成示例书（EPUB / PDF / TXT / MOBI）
+        run: python3 .github/scripts/make_samples.py
+
       - name: 在虚拟手机上安装、启动并点开各个页面
         uses: reactivecircus/android-emulator-runner@v2
         with:

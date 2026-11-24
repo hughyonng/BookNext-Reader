@@ -1,0 +1,192 @@
+package com.booknext.app.data.importer
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.booknext.app.data.local.db.BookDao
+import com.booknext.app.data.local.db.BookEntity
+import com.booknext.app.data.service.CoverService
+import com.booknext.app.util.BookFormat
+import com.booknext.app.util.BookName
+import com.booknext.app.util.MobiBook
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * 把一本书导入本地书库：
+ * 1. 边复制到 App 私有目录（files/local_books/）边算 SHA-256（content:// 的读取权限只在这次打开期间有效，所以必须复制）
+ * 2. 按文件头判断真实格式
+ * 3. 书库里已经有同一个文件（SHA-256 相同）就不重复导入，直接用已有的那本（阅读进度接着上次）
+ * 4. 书名 / 作者：BookNext Cloud 传来的 → 书里自带的 → 文件名；再提取封面，写进数据库
+ */
+@Singleton
+class BookImporter @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val bookDao: BookDao,
+    private val coverService: CoverService,
+) {
+    sealed class Result {
+        abstract val bookId: String?
+
+        data class Imported(override val bookId: String, val title: String) : Result()
+        data class Existing(override val bookId: String, val title: String) : Result()
+        data class Failed(val message: String) : Result() {
+            override val bookId: String? get() = null
+        }
+    }
+
+    private val booksDir: File get() = File(context.filesDir, "local_books").apply { mkdirs() }
+
+    suspend fun importUri(uri: Uri, title: String? = null, author: String? = null): Result =
+        withContext(Dispatchers.IO) {
+            val name = displayName(uri)
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "book"
+            importStream(name, title, author) { context.contentResolver.openInputStream(uri) }
+        }
+
+    suspend fun importFile(file: File, title: String? = null, author: String? = null): Result =
+        withContext(Dispatchers.IO) {
+            importStream(file.name, title, author) { file.inputStream() }
+        }
+
+    private suspend fun importStream(
+        name: String,
+        hintTitle: String?,
+        hintAuthor: String?,
+        open: () -> InputStream?,
+    ): Result {
+        val tmp = File(booksDir, ".import-${System.nanoTime()}.part")
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            var size = 0L
+            val input = try { open() } catch (_: Exception) { null }
+                ?: return Result.Failed("无法读取这个文件")
+            input.use { inp ->
+                FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        md.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                        size += n
+                    }
+                }
+            }
+            if (size == 0L) return Result.Failed("文件是空的：$name")
+            val format = BookFormat.detect(name, tmp) ?: return Result.Failed("不支持这种文件：$name")
+            val sha = md.digest().joinToString("") { "%02x".format(it) }
+            val key = sha.take(16)
+            val bookId = "local_$key"
+            val dest = File(booksDir, "$key.$format")
+
+            val existing = bookDao.getBySha(sha) ?: bookDao.getById(bookId)
+            if (existing != null) {
+                val path = existing.filePath
+                if (!path.isNullOrBlank() && File(path).exists()) {
+                    if (existing.sha256 == null) bookDao.upsert(existing.copy(sha256 = sha))
+                    return Result.Existing(existing.bookId, existing.title)
+                }
+                // 记录还在但文件不见了：把文件补回去，进度、批注都保留
+                moveInto(tmp, dest)
+                bookDao.upsert(
+                    existing.copy(
+                        filePath = dest.absolutePath, fileSize = size, isDownloaded = true,
+                        sha256 = sha, format = format,
+                    )
+                )
+                return Result.Existing(existing.bookId, existing.title)
+            }
+
+            moveInto(tmp, dest)
+            val (title, author) = resolveMeta(dest, format, name, hintTitle, hintAuthor)
+            var coverPath: String? = null
+            try {
+                val bytes = coverService.extractCoverFromFile(dest.absolutePath, format)
+                if (bytes != null && bytes.isNotEmpty()) coverPath = coverService.saveCoverBytes(bookId, bytes)
+            } catch (e: Exception) {
+                android.util.Log.w("BookImporter", "提取封面失败: ${e.message}")
+            }
+            val now = System.currentTimeMillis()
+            bookDao.upsert(
+                BookEntity(
+                    bookId = bookId, title = title, author = author, format = format,
+                    coverPath = coverPath, filePath = dest.absolutePath, fileSize = size,
+                    uploadTime = now, isDownloaded = true, hasCover = coverPath != null,
+                    lastReadTime = now, sha256 = sha,
+                )
+            )
+            return Result.Imported(bookId, title)
+        } catch (e: Exception) {
+            android.util.Log.w("BookImporter", "导入失败", e)
+            return Result.Failed("导入失败：${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    private fun moveInto(tmp: File, dest: File) {
+        if (dest.exists()) dest.delete()
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun resolveMeta(
+        file: File, format: String, fileName: String, hintTitle: String?, hintAuthor: String?,
+    ): Pair<String, String> {
+        val (fnTitle, fnAuthor) = BookName.parse(fileName)
+        var title = hintTitle?.trim()?.takeIf { it.isNotEmpty() }
+        var author = hintAuthor?.trim()?.takeIf { it.isNotEmpty() }
+        if (title == null || author == null) {
+            val meta: Pair<String?, String?>? = when (format) {
+                "epub" -> readEpubMeta(file)
+                "mobi", "azw3", "azw" -> MobiBook.readMeta(file)
+                else -> null
+            }
+            if (title == null) title = BookName.cleanMetaTitle(meta?.first, fileName)
+            if (author == null) author = BookName.cleanMetaAuthor(meta?.second)
+        }
+        val finalTitle = title ?: fnTitle.ifBlank { fileName.substringBeforeLast('.') }
+        return finalTitle to (author ?: fnAuthor)
+    }
+
+    /** EPUB 的书名、作者：container.xml → OPF 里的 dc:title / dc:creator */
+    private fun readEpubMeta(file: File): Pair<String?, String?>? = try {
+        ZipFile(file).use { z ->
+            val container = z.getEntry("META-INF/container.xml")?.let { e ->
+                z.getInputStream(e).use { String(it.readBytes(), Charsets.UTF_8) }
+            } ?: return null
+            val opfPath = Regex("full-path\\s*=\\s*\"([^\"]+)\"").find(container)?.groupValues?.get(1) ?: return null
+            val opf = z.getEntry(opfPath)?.let { e ->
+                z.getInputStream(e).use { String(it.readBytes(), Charsets.UTF_8) }
+            } ?: return null
+            fun tag(name: String) = Regex("<(?:dc:)?$name\\b[^>]*>(.*?)</(?:dc:)?$name>", RegexOption.DOT_MATCHES_ALL)
+                .find(opf)?.groupValues?.get(1)
+                ?.replace(Regex("<[^>]+>"), "")
+                ?.let { com.booknext.app.util.HtmlToXhtml.decodeEntities(it) }
+                ?.trim()?.takeIf { it.isNotEmpty() }
+            tag("title") to tag("creator")
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun displayName(uri: Uri): String? = try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}

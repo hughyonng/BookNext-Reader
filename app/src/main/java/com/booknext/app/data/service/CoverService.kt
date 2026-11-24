@@ -34,13 +34,19 @@ class CoverService @Inject constructor(
         return when (format.lowercase()) {
             "epub" -> extractEpubCover(filePath)
             "pdf" -> extractPdfCover(filePath)
+            "mobi", "azw3", "azw" -> try {
+                com.booknext.app.util.MobiBook.open(File(filePath)).coverImage()
+            } catch (e: Exception) {
+                android.util.Log.w("CoverService", "提取MOBI封面失败: ${e.message}")
+                null
+            }
             else -> null
         }
     }
 
     private fun extractEpubCover(epubPath: String): ByteArray? {
         return try {
-            val zip = ZipFile(epubPath)
+            ZipFile(epubPath).use { zip ->
             val coverNames = listOf(
                 "cover.jpg", "cover.png", "cover.jpeg",
                 "OEBPS/cover.jpg", "OEBPS/cover.png",
@@ -60,8 +66,8 @@ class CoverService @Inject constructor(
                     return zip.getInputStream(e).readBytes()
                 }
             }
-            zip.close()
             null
+            }
         } catch (e: Exception) {
             android.util.Log.w("CoverService", "提取EPUB封面失败: ${e.message}")
             null

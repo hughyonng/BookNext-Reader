@@ -11,6 +11,12 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE bookId = :id")
     suspend fun getById(id: String): BookEntity?
 
+    @Query("SELECT * FROM books WHERE sha256 = :sha LIMIT 1")
+    suspend fun getBySha(sha: String): BookEntity?
+
+    @Query("SELECT * FROM books")
+    suspend fun getAll(): List<BookEntity>
+
     @Query("SELECT * FROM books WHERE title LIKE '%' || :q || '%' OR author LIKE '%' || :q || '%'")
     fun search(q: String): Flow<List<BookEntity>>
 

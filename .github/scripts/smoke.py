@@ -7,7 +7,10 @@ P1 起（已断开旧云盘）检查：
 1. 正式版（混淆，只有打了正式版时才测）：安装、启动，直接进书架、不闪退
 2. 测试版：启动直接进书架（不能再出现欢迎页 / 登录页）→ 空书架提示 → 抽屉（不能再有云盘、网上书库、本地文件、登录）
    → 设置（不能再有服务器地址）→ 最近阅读 → 我的分类 → 夜间 → 大字体 → 横屏
-每一步截图到 smoke-out/，任何一步闪退都判失败。P2 起加示例书的导入和阅读检查。
+3. P2：把示例书（EPUB / PDF / TXT / MOBI，make_samples.py 生成）放进测试版的私有目录，用 debug_import_name 触发
+   「导入 → 直接进入阅读器」，每本都检查不闪退、没有报错文字、进了阅读器；再导入一次 EPUB 检查不重复；
+   最后切到列表视图核对书架上的书名。真实的「用其他应用打开」（content://）要在真机上配合 BookNext Cloud 测。
+每一步截图到 smoke-out/，任何一步闪退都判失败。
 """
 import html
 import json
@@ -286,5 +289,85 @@ time.sleep(5)
 check("09-横屏", wait_any(SHELF, timeout=12) is not None)
 adb("shell", "settings", "put", "system", "user_rotation", "0")
 time.sleep(3)
+
+# ---------------------------------------------------------------- 3. P2：导入与阅读
+DEBUG_DIR = f"/data/data/{PKG}/files/debug_import"
+ERR_WORDS = ["失败", "找不到这本书", "不支持", "暂不", "无法打开", "DRM", "出错"]
+SAMPLES = [("10-导入EPUB", "sample.epub"), ("11-导入PDF", "pdfsample.pdf"),
+           ("12-导入TXT", "txtsample.txt"), ("13-导入MOBI", "sample.mobi")]
+
+
+def put_sample(name):
+    data = open(f"samples/{name}", "rb").read()
+    adb("exec-in", f"run-as {PKG} sh -c 'mkdir -p {DEBUG_DIR} && cat > {DEBUG_DIR}/{name}'", inp=data)
+
+
+def back_to_shelf():
+    for _ in range(4):
+        if find(text="我的书架"):
+            return True
+        back()
+        time.sleep(1)
+    return find(text="我的书架") is not None
+
+
+def import_and_read(step, name):
+    put_sample(name)
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", "--es", "debug_import_name", name)
+    time.sleep(10)
+    dismiss_system_dialogs()
+    c = crash_log()
+    shot(step)
+    if c:
+        failures.append(f"{step}：App 闪退")
+        with open(f"{OUT}/crash.txt", "w") as f:
+            f.write(c)
+        return False
+    root = dump()
+    texts = [n.get("text", "") for n in root.iter("node")] if root is not None else []
+    errs = [t for t in texts if any(w in t for w in ERR_WORDS)]
+    if errs:
+        failures.append(f"{step}：阅读器报错 {errs[:2]}")
+        return False
+    if find(text="我的书架"):
+        failures.append(f"{step}：导入后没有进入阅读器")
+        return False
+    notes.append(f"{step}：通过")
+    return True
+
+
+for step, name in SAMPLES:
+    import_and_read(step, name)
+    if not back_to_shelf():
+        warnings.append(f"{step}：返回后没有回到书架")
+        adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
+        time.sleep(3)
+
+# 同一本再导入一次：不应该多出一本
+import_and_read("14-再次导入EPUB", "sample.epub")
+back_to_shelf()
+
+# 列表视图核对书名（网格视图只显示封面）
+m = find(desc="布局")
+if m:
+    tap(m)
+    l = wait_for(text="列表", timeout=6)
+    if l:
+        tap(l)
+    time.sleep(2)
+    shot("15-书架列表")
+    root = dump()
+    titles = [n.get("text", "") for n in root.iter("node")] if root is not None else []
+    before = len(failures)
+    for want in ["测试电子书", "测试MOBI", "pdfsample", "txtsample"]:
+        if not any(want in t for t in titles):
+            failures.append(f"15-书架列表：没找到「{want}」")
+    dup = sum(1 for t in titles if t == "测试电子书")
+    if dup > 1:
+        failures.append(f"15-书架列表：「测试电子书」重复了 {dup} 次")
+    if len(failures) == before:
+        notes.append("15-书架列表：4 本书都在，没有重复")
+else:
+    warnings.append("15-书架列表：找不到布局按钮")
 
 finish()

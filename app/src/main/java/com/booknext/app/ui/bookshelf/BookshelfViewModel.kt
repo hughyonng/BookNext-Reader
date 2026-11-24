@@ -2,6 +2,7 @@ package com.booknext.app.ui.bookshelf
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.booknext.app.data.importer.BookImporter
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.data.repository.BookRepository
@@ -14,7 +15,41 @@ import javax.inject.Inject
 class BookshelfViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val uiPrefs: UiPrefs,
+    private val bookImporter: BookImporter,
 ) : ViewModel() {
+
+    private val _importing = MutableStateFlow(false)
+    val importing: StateFlow<Boolean> = _importing
+
+    /** 导入结果提示（显示一次后清掉） */
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message
+    fun clearMessage() { _message.value = null }
+
+    /** 书架上「导入书籍」选的文件：可以一次选多本 */
+    fun importUris(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _importing.value = true
+            var added = 0
+            var existed = 0
+            var failed = 0
+            var firstError: String? = null
+            for (u in uris) {
+                when (val r = bookImporter.importUri(u)) {
+                    is BookImporter.Result.Imported -> added++
+                    is BookImporter.Result.Existing -> existed++
+                    is BookImporter.Result.Failed -> { failed++; if (firstError == null) firstError = r.message }
+                }
+            }
+            _importing.value = false
+            _message.value = buildList {
+                if (added > 0) add("已导入 $added 本")
+                if (existed > 0) add("$existed 本已在书架上")
+                if (failed > 0) add("$failed 本失败（${firstError}）")
+            }.joinToString("，")
+        }
+    }
 
     val books: StateFlow<List<BookEntity>> = bookRepository.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

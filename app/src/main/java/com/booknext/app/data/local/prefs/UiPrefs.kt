@@ -25,6 +25,7 @@ class UiPrefs @Inject constructor(
         private val BLUE_LIGHT = booleanPreferencesKey("blue_light")
         private val BLUE_LIGHT_AMOUNT = floatPreferencesKey("blue_light_amount")
         private val EMPTY_FOLDERS = stringSetPreferencesKey("empty_folders")
+        private val CLEANUP_V3_DONE = booleanPreferencesKey("cleanup_v3_done")
     }
 
     val themeId: Flow<String> = context.dataStore.data.map { it[THEME_ID] ?: "blue" }
@@ -35,6 +36,10 @@ class UiPrefs @Inject constructor(
     val blueLight: Flow<Boolean> = context.dataStore.data.map { it[BLUE_LIGHT] ?: false }
     val blueLightAmount: Flow<Float> = context.dataStore.data.map { it[BLUE_LIGHT_AMOUNT] ?: 0.3f }
     val emptyFolders: Flow<Set<String>> = context.dataStore.data.map { it[EMPTY_FOLDERS] ?: emptySet() }
+
+    /** 改造成纯本地阅读器后的一次性清理（删掉旧云盘留下、手机上没有文件的书）做过没有 */
+    val cleanupV3Done: Flow<Boolean> = context.dataStore.data.map { it[CLEANUP_V3_DONE] ?: false }
+    suspend fun setCleanupV3Done() { context.dataStore.edit { it[CLEANUP_V3_DONE] = true } }
 
     suspend fun saveThemeId(id: String) { context.dataStore.edit { it[THEME_ID] = id } }
     suspend fun saveDarkMode(enabled: Boolean) { context.dataStore.edit { it[DARK_MODE] = enabled } }

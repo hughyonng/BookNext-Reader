@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.booknext.app.data.local.db.BookEntity
-import com.booknext.app.ui.local.LocalViewModel
 import java.io.File
 
 enum class SortOrder { TITLE, AUTHOR, UPLOAD_TIME, LAST_READ }
@@ -198,10 +197,17 @@ fun BookshelfScreen(
 
     val folders by viewModel.folders.collectAsState()
     val localFolders = folders
-    val localViewModel: LocalViewModel = hiltViewModel()
+    val importing by viewModel.importing.collectAsState()
+    val importMessage by viewModel.message.collectAsState()
+    LaunchedEffect(importMessage) {
+        importMessage?.takeIf { it.isNotBlank() }?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (importMessage != null) viewModel.clearMessage()
+    }
     val importFilePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let { localViewModel.importFile(context, it) } }
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> -> viewModel.importUris(uris) }
 
     val displayedBooks = remember(books, sortOrder, showFavoritesOnly, selectedFolder, searchQuery) {
         val filtered = books.filter { book ->
@@ -293,14 +299,14 @@ fun BookshelfScreen(
                                 LayoutMode.LIST -> Icons.AutoMirrored.Filled.ViewList
                             }, "布局")
                         }
-                        IconButton(onClick = { importFilePicker.launch("*/*") }) { Icon(Icons.Default.Add, "导入书籍") }
+                        IconButton(onClick = { importFilePicker.launch(arrayOf("*/*")) }) { Icon(Icons.Default.Add, "导入书籍") }
                         IconButton(onClick = { showMenu = true }) { Icon(Icons.Default.MoreVert, "更多") }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(text = { Text("排序方式") },
                                 onClick = { showMenu = false; showSortSheet = true },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, null) })
                             DropdownMenuItem(text = { Text("导入书籍") }, onClick = {
-                                showMenu = false; importFilePicker.launch("*/*")
+                                showMenu = false; importFilePicker.launch(arrayOf("*/*"))
                             }, leadingIcon = { Icon(Icons.Default.FileOpen, null) })
                             DropdownMenuItem(text = { Text("全选") }, onClick = {
                                 showMenu = false; selectedBooks = books.map { it.bookId }.toSet()
@@ -336,6 +342,7 @@ fun BookshelfScreen(
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            if (importing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
             // ── 书籍内容 ──
             Box(modifier = Modifier.fillMaxSize()) {

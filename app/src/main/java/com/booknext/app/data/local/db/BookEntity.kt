@@ -10,7 +10,7 @@ data class BookEntity(
     val author: String,
     val format: String,           // epub / pdf / txt
     val coverPath: String? = null,
-    val filePath: String? = null, // null = 未下载到本地
+    val filePath: String? = null, // 本地文件路径（App 私有目录 files/local_books/）
     val fileSize: Long = 0L,
     val uploadTime: Long = 0L,
     val category: String = "",
@@ -28,4 +28,6 @@ data class BookEntity(
     val lastReadAt: Long = 0L,
     val totalReadingSeconds: Long = 0L,
     val readingSessionStart: Long = 0L,
+    /** 文件内容的 SHA-256，用来判断是不是同一本书（v3 新增） */
+    val sha256: String? = null,
 )

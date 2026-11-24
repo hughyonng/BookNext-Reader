@@ -1,8 +1,11 @@
 package com.booknext.app.ui.reader
 
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -12,11 +15,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import kotlinx.coroutines.Dispatchers
+import com.booknext.app.pdf.reflow.ReflowLayout
+import com.booknext.app.ui.common.BookAccent
 import com.booknext.app.ui.reader.epub.EpubReaderScreen
-import com.booknext.app.ui.reader.pdf.PdfReaderScreen
 import com.booknext.app.ui.reader.html.HtmlReaderScreen
+import com.booknext.app.ui.reader.look.Fonts
+import com.booknext.app.ui.reader.look.ReadThemes
+import com.booknext.app.ui.reader.look.Scenes
+import com.booknext.app.ui.reader.pdf.PdfReaderScreen
 import com.booknext.app.ui.reader.txt.TxtReaderScreen
+import com.booknext.app.util.zh.ZhMode
+import kotlinx.coroutines.delay
 
 @Composable
 fun ReaderScreen(
@@ -27,379 +36,259 @@ fun ReaderScreen(
     val state by viewModel.state.collectAsState()
     val book by viewModel.book.collectAsState()
     val progress by viewModel.progress.collectAsState()
-    val darkMode by viewModel.darkMode.collectAsState()
-    val fontSize by viewModel.fontSize.collectAsState()
-    val fontFamily by viewModel.fontFamily.collectAsState()
-    val lineSpacing by viewModel.lineSpacing.collectAsState()
     val ttsPlaying by viewModel.ttsPlaying.collectAsState()
     val annotations by viewModel.annotations.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
-    val screenOrientation by viewModel.screenOrientation.collectAsState()
-    val brightness by viewModel.brightness.collectAsState()
     val bookmarks by viewModel.bookmarks.collectAsState()
     val keepScreenOnPref by viewModel.keepScreenOn.collectAsState()
-    val blueLightEnabled by viewModel.blueLight.collectAsState()
-    val blueLightAmount by viewModel.blueLightAmount.collectAsState()
     val nameReplacements by viewModel.nameReplacements.collectAsState()
-    val tapZone by viewModel.tapZone.collectAsState()
-    val tapLeftAction by viewModel.tapLeftAction.collectAsState()
-    val tapRightAction by viewModel.tapRightAction.collectAsState()
-    val tapCenterAction by viewModel.tapCenterAction.collectAsState()
-    val nineZoneConfig by viewModel.nineZoneConfig.collectAsState()
-    val edgeSwipeBrightnessPref by viewModel.edgeSwipeBrightness.collectAsState()
-    val edgeSwipeFontSizePref by viewModel.edgeSwipeFontSize.collectAsState()
     val smartIndentPref by viewModel.smartIndent.collectAsState()
     val removeExtraBlankPref by viewModel.removeExtraBlank.collectAsState()
     val readerVisualOptions by viewModel.visualOptions.collectAsState()
     val readerControlOptions by viewModel.controlOptions.collectAsState()
     val readerOtherOptions by viewModel.otherOptions.collectAsState()
-    val readerBgColor by viewModel.bgColor.collectAsState()
     val ttsLoading by viewModel.ttsLoading.collectAsState()
     val ttsRate by viewModel.ttsRate.collectAsState()
     val ttsPitch by viewModel.ttsPitch.collectAsState()
     val ttsVolume by viewModel.ttsVolume.collectAsState()
     val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
+    val translateTargetLang by viewModel.translateTargetLang.collectAsState()
+
+    val look by viewModel.look.collectAsState()
+    val bookLook by viewModel.bookLook.collectAsState()
+    val autoVertical by viewModel.autoVertical.collectAsState()
+    val pdf by viewModel.pdf.collectAsState()
+    val zhFile by viewModel.zhFile.collectAsState()
+    val zhProgress by viewModel.zhProgress.collectAsState()
+    val zhAsk by viewModel.zhAsk.collectAsState()
+    val message by viewModel.message.collectAsState()
 
     val context = LocalContext.current
-    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    val activity = context as? android.app.Activity
+    val sysDark = isSystemInDarkTheme()
+    val night = look.isNight(sysDark)
 
     var showAnnotationDialog by remember { mutableStateOf(false) }
     var selectedText by remember { mutableStateOf("") }
     var selectedLocator by remember { mutableStateOf("") }
-    var showSidebar by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
-    var noteContent by remember { mutableStateOf("") }
     var showTranslateDialog by remember { mutableStateOf(false) }
     var translateResult by remember { mutableStateOf<com.booknext.app.data.remote.TranslationResult?>(null) }
     var translateLoading by remember { mutableStateOf(false) }
-    val translateEngine by viewModel.translateEngine.collectAsState()
-    val translateTargetLang by viewModel.translateTargetLang.collectAsState()
+    var showRest by remember { mutableStateOf(false) }
+    var restRound by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(bookId) {
         viewModel.loadBook(bookId)
         viewModel.loadAnnotations(bookId)
         viewModel.loadSessions(bookId)
-        (context as? android.app.Activity)?.let { viewModel.setActivity(it) }
+        activity?.let { viewModel.setActivity(it) }
+    }
+    LaunchedEffect(message) {
+        message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show(); viewModel.consumeMessage() }
     }
 
-    LaunchedEffect(keepScreenOnPref) {
-        val activity = context as? android.app.Activity
-        if (activity != null) {
-            if (keepScreenOnPref)
-                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else
-                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    // 屏幕常亮：设置里打开，或开了「沉浸」
+    LaunchedEffect(keepScreenOnPref, look.immersive) {
+        val w = activity?.window ?: return@LaunchedEffect
+        if (keepScreenOnPref || look.immersive) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    // 沉浸：隐藏状态栏和导航栏（从边缘滑动可临时呼出）；离开阅读页时恢复
+    DisposableEffect(look.immersive) {
+        val ctrl = activity?.window?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
+        if (ctrl != null) {
+            if (look.immersive) {
+                ctrl.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                ctrl.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else ctrl.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { ctrl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
+    // 状态栏图标颜色跟着正文背景深浅走
+    LaunchedEffect(night) {
+        val w = activity?.window ?: return@LaunchedEffect
+        androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = !night
+    }
+    // 夜读定时：时段内自动打开；只有定时打开的才会被定时关掉
+    LaunchedEffect(look.nightAuto, look.nightFrom, look.nightTo) {
+        if (!look.nightAuto) return@LaunchedEffect
+        while (true) {
+            val c = java.util.Calendar.getInstance()
+            val minute = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+            val inWin = Scenes.inNightWindow(minute, look.nightFrom, look.nightTo)
+            val l = viewModel.look.value
+            if (inWin && Scenes.NIGHT !in l.scenes) viewModel.updateLook { Scenes.toggle(it, Scenes.NIGHT, true).copy(nightByTimer = true) }
+            if (!inWin && Scenes.NIGHT in l.scenes && l.nightByTimer) viewModel.toggleScene(Scenes.NIGHT, false)
+            delay(60_000)
         }
     }
+    // 护眼：连续读够 N 分钟提醒休息
+    val eyeOn = Scenes.EYE in look.scenes
+    LaunchedEffect(eyeOn, look.eyeMinutes, restRound) {
+        if (!eyeOn) return@LaunchedEffect
+        delay(look.eyeMinutes * 60_000L)
+        showRest = true
+    }
 
-    // 状态栏/导航栏显示控制——离开阅读界面时恢复
-    val showStatusBar = readerOtherOptions.showStatusBar
-    val showNavBar = readerOtherOptions.showNavBar
-    DisposableEffect(showStatusBar, showNavBar) {
-        val activity = context as? android.app.Activity
-        if (activity != null && android.os.Build.VERSION.SDK_INT >= 30) {
-            val controller = activity.window.insetsController
-            if (controller != null) {
-                if (showStatusBar) controller.show(android.view.WindowInsets.Type.statusBars())
-                else controller.hide(android.view.WindowInsets.Type.statusBars())
-                if (showNavBar) controller.show(android.view.WindowInsets.Type.navigationBars())
-                else controller.hide(android.view.WindowInsets.Type.navigationBars())
-                if (!showStatusBar || !showNavBar) {
-                    controller.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                }
+    val s = state
+    val fmt = (s as? ReaderState.Ready)?.format?.lowercase() ?: ""
+    val reflowOn = fmt == "pdf" && pdf?.form == "reflow" && pdf?.reflow != null
+    val kind = when {
+        reflowOn -> "epub"
+        fmt == "pdf" -> "pdf"
+        fmt == "epub" -> "epub"
+        else -> "txt"
+    }
+    val vertical = kind == "epub" && (bookLook.vertical ?: (autoVertical && !reflowOn))
+    val accent = Color(BookAccent.accent(book?.coverColor, night))
+    val p = pdf
+    val pdfSwitch = if (fmt == "pdf" && p != null) PdfSwitch(
+        reflow = reflowOn,
+        enabled = p.kind?.canReflow != false,
+        reason = p.reason,
+        progress = p.progress,
+        onToggle = { viewModel.togglePdfForm() },
+    ) else null
+    val bridge = ReaderBridge(
+        bookId = bookId,
+        look = look,
+        systemDark = sysDark,
+        bookLook = bookLook,
+        updateLook = { f -> viewModel.updateLook(f) },
+        toggleScene = { sc, on -> viewModel.toggleScene(sc, on) },
+        updateBook = { f -> viewModel.updateBook(f) },
+        kind = kind,
+        vertical = vertical,
+        zhMode = ZhMode.of(bookLook.zh),
+        zhProgress = zhProgress,
+        pdfSwitch = pdfSwitch,
+        annotations = annotations,
+        onDeleteAnnotation = { viewModel.deleteAnnotation(it) },
+        accent = accent,
+        onPercent = { viewModel.savePercent(it) },
+        charsPerMinute = 400,
+        searchVariants = { viewModel.searchVariants(it) },
+    )
+
+    val bgHex = ReadThemes.hex(look.bg(sysDark))
+    val annotationsClick: () -> Unit = { if (selectedText.isNotEmpty()) showAnnotationDialog = true }
+    val onTranslateText: () -> Unit = {
+        if (selectedText.isEmpty()) Toast.makeText(context, "请先长按选择要翻译的文字", Toast.LENGTH_SHORT).show()
+        else { translateResult = null; translateLoading = true; showTranslateDialog = true }
+    }
+    val onDictionaryLookup: () -> Unit = {
+        if (selectedText.isEmpty()) Toast.makeText(context, "请先长按选择要查词的文字", Toast.LENGTH_SHORT).show()
+        else {
+            val intent = android.content.Intent(android.content.Intent.ACTION_PROCESS_TEXT).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_PROCESS_TEXT, selectedText)
+                putExtra(android.content.Intent.EXTRA_PROCESS_TEXT_READONLY, true)
             }
-        }
-        onDispose {
-            // 退出阅读器时恢复系统状态栏和导航栏
-            if (activity != null && android.os.Build.VERSION.SDK_INT >= 30) {
-                val ctrl = activity.window.insetsController
-                if (ctrl != null) {
-                    ctrl.show(android.view.WindowInsets.Type.statusBars())
-                    ctrl.show(android.view.WindowInsets.Type.navigationBars())
-                    ctrl.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_DEFAULT
-                }
-            }
+            if (context.packageManager.queryIntentActivities(intent, 0).isEmpty())
+                Toast.makeText(context, "没有找到词典应用", Toast.LENGTH_SHORT).show()
+            else context.startActivity(android.content.Intent.createChooser(intent, "选择词典"))
         }
     }
+    val onSetCover: (String, String) -> Unit = { id, path -> viewModel.setCoverFromScreenshot(id, path) }
+    val onTtsStateChange: (TtsState) -> Unit = { viewModel.setTtsState(it) }
+    val onDarkModeChange: (Boolean) -> Unit = { on -> viewModel.toggleScene(Scenes.NIGHT, on) }
 
-    if (showSidebar) {
-        AnnotationSidebar(
-            annotations = annotations,
-            onDelete = { viewModel.deleteAnnotation(it) },
-            onClose = { showSidebar = false },
-        )
-    } else {
-        when (val s = state) {
-            is ReaderState.Idle, is ReaderState.Downloading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        if (s is ReaderState.Downloading) {
-                            Text("正在缓存书籍…", style = MaterialTheme.typography.bodySmall)
+    CompositionLocalProvider(LocalReaderBridge provides bridge) {
+        Box(Modifier.fillMaxSize().background(Color(look.bg(sysDark)))) {
+            when (s) {
+                is ReaderState.Idle, is ReaderState.Downloading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent) }
+                }
+                is ReaderState.Error -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+                            Text(s.msg, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = { viewModel.loadBook(bookId) }) { Text("重试") }
+                            TextButton(onClick = onBack) { Text("返回书架") }
                         }
                     }
                 }
-            }
-
-            is ReaderState.Ready -> {
-                val title = book?.title ?: ""
-                val activity = context as? android.app.Activity
-                val onSaveSetting: (String, Any) -> Unit = { key, value ->
-                    when (key) {
-                        "showStatusBar" -> if (value is Boolean) viewModel.saveOtherOptions(readerOtherOptions.copy(showStatusBar = value))
-                        "showNavBar" -> if (value is Boolean) viewModel.saveOtherOptions(readerOtherOptions.copy(showNavBar = value))
-                        "showProgressBar" -> if (value is Boolean) viewModel.saveOtherOptions(readerOtherOptions.copy(showProgressBar = value))
-                        "keepScreenOn" -> if (value is Boolean) viewModel.saveOtherOptions(readerOtherOptions.copy(keepScreenOn = value))
-                        "screenOrientation" -> if (value is String) { viewModel.setScreenOrientation(value); applyOrientation(activity, value) }
+                is ReaderState.Ready -> {
+                    val title = book?.title ?: ""
+                    val epubFile = when {
+                        reflowOn -> zhFile ?: p!!.reflow!!
+                        else -> zhFile ?: s.file
                     }
-                }
-                val onDarkModeChange: (Boolean) -> Unit = { enabled ->
-                    viewModel.setDarkMode(enabled)
-                    viewModel.setBgColor(if (enabled) "#1E2428" else "")
-                }
-                val onTtsStateChange: (TtsState) -> Unit = { viewModel.setTtsState(it) }
-                val onTranslateText: () -> Unit = {
-                    if (selectedText.isEmpty()) {
-                        android.widget.Toast.makeText(context, "请先长按选择要翻译的文字", android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        translateResult = null
-                        translateLoading = true
-                        showTranslateDialog = true
-                    }
-                }
-                val onDictionaryLookup: () -> Unit = {
-                    if (selectedText.isEmpty()) {
-                        android.widget.Toast.makeText(context, "请先长按选择要查词的文字", android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        val intent = android.content.Intent(android.content.Intent.ACTION_PROCESS_TEXT).apply {
-                            type = "text/plain"
-                            putExtra(android.content.Intent.EXTRA_PROCESS_TEXT, selectedText)
-                            putExtra(android.content.Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                    when {
+                        kind == "epub" -> {
+                            val starts = p?.starts ?: emptyList()
+                            // PDF 电子书形态：书签存原版页码，显示时换成电子书里的位置
+                            val marks = if (reflowOn) bookmarks.map { ReflowLayout.sectionForPage(starts, it) }.distinct() else bookmarks
+                            key(epubFile.absolutePath, vertical) {
+                                EpubReaderScreen(
+                                    file = epubFile,
+                                    title = title,
+                                    initialPage = if (reflowOn) bookLook.altPos.coerceAtLeast(0) else progress.toIntOrNull() ?: 0,
+                                    fontSize = look.fontSize,
+                                    darkMode = night,
+                                    onBack = onBack,
+                                    onProgressChange = { if (reflowOn) viewModel.onReflowPosition(it) else viewModel.savePageProgress(it) },
+                                    onDarkModeChange = onDarkModeChange,
+                                    onFontSizeChange = { v -> viewModel.updateLook { it.copy(fontSize = v) } },
+                                    onOrientationChange = { viewModel.setScreenOrientation(it) },
+                                    onBrightnessChange = { viewModel.setBrightness(it) },
+                                    book = book,
+                                    sessions = sessions,
+                                    coverUrl = viewModel.coverUrl,
+                                    onToggleFavorite = { viewModel.toggleFavorite() },
+                                    currentVisualOptions = readerVisualOptions,
+                                    currentControlOptions = readerControlOptions,
+                                    currentOtherOptions = readerOtherOptions,
+                                    bookmarks = marks,
+                                    onAddBookmark = { idx -> viewModel.toggleBookmark(if (reflowOn) starts.getOrNull(idx) ?: idx else idx) },
+                                    onTtsRequest = { viewModel.startTts(it) },
+                                    isTtsPlaying = ttsPlaying,
+                                    stopTts = { viewModel.stopTts() },
+                                    ttsLoading = ttsLoading,
+                                    ttsState = ttsState,
+                                    onTtsStateChange = onTtsStateChange,
+                                    onOpenTtsSettings = { viewModel.openTtsSettings() },
+                                    onSetCoverFromScreenshot = onSetCover,
+                                    onTranslateText = onTranslateText,
+                                    onDictionaryLookup = onDictionaryLookup,
+                                    onAnnotationsClick = annotationsClick,
+                                    onNoteClick = { showNoteDialog = true },
+                                    onTextLongPress = { text -> selectedText = text; selectedLocator = "epub_sel" },
+                                    readerBgColor = bgHex,
+                                )
+                            }
                         }
-                        val apps = context.packageManager.queryIntentActivities(intent, 0)
-                        if (apps.isEmpty()) {
-                            android.widget.Toast.makeText(context, "未检测到词典应用", android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            context.startActivity(android.content.Intent.createChooser(intent, "选择词典"))
-                        }
-                    }
-                }
-                val onSetCoverFromScreenshot: (String, String) -> Unit = { bookId, filePath ->
-                    viewModel.setCoverFromScreenshot(bookId, filePath)
-                }
-                Box {
-                    when (s.format.lowercase()) {
-                        "epub" -> EpubReaderScreen(
+                        kind == "pdf" -> PdfReaderScreen(
                             file = s.file,
                             title = title,
                             initialPage = progress.toIntOrNull() ?: 0,
-                            fontSize = fontSize,
-                            darkMode = darkMode,
                             onBack = onBack,
                             onProgressChange = { viewModel.savePageProgress(it) },
                             onDarkModeChange = onDarkModeChange,
-                            onFontSizeChange = { viewModel.setFontSize(it) },
                             onOrientationChange = { viewModel.setScreenOrientation(it) },
                             onBrightnessChange = { viewModel.setBrightness(it) },
                             book = book,
                             sessions = sessions,
                             coverUrl = viewModel.coverUrl,
                             onToggleFavorite = { viewModel.toggleFavorite() },
-                            currentVisualOptions = readerVisualOptions,
-                            currentControlOptions = readerControlOptions,
-                            currentOtherOptions = readerOtherOptions,
-                            onSaveVisualOptions = { viewModel.saveVisualOptions(it) },
-                            onSaveControlOptions = { viewModel.saveControlOptions(it) },
-                            onSaveOtherOptions = { viewModel.saveOtherOptions(it) },
                             bookmarks = bookmarks,
                             onAddBookmark = { viewModel.toggleBookmark(it) },
                             onTtsRequest = { viewModel.startTts(it) },
-                            isTtsPlaying = ttsPlaying,
-                            stopTts = { viewModel.stopTts() },
-                            ttsLoading = ttsLoading,
-                            ttsState = ttsState,
-                            onTtsStateChange = onTtsStateChange,
-                            onOpenTtsSettings = { viewModel.openTtsSettings() },
-                            onSetCoverFromScreenshot = onSetCoverFromScreenshot,
-                            onSaveSetting = onSaveSetting,
-                            onSetTranslateEngine = { viewModel.setTranslateEngine(it) },
-                            onSetTranslateTargetLang = { viewModel.setTranslateTargetLang(it) },
-                            onTranslateText = onTranslateText,
-                            onDictionaryLookup = onDictionaryLookup,
-                            onAnnotationsClick = {
-                                if (selectedText.isNotEmpty()) showAnnotationDialog = true
-                                else showSidebar = true
-                            },
-                            onNoteClick = { showNoteDialog = true },
-                            onTextLongPress = { text ->
-                                selectedText = text
-                                selectedLocator = "epub_sel"
-                            },
-                            onSetReaderBgColor = { viewModel.setBgColor(it) },
-                            readerBgColor = readerBgColor,
-                            showStatusBar = readerOtherOptions.showStatusBar,
-                            showNavBar = readerOtherOptions.showNavBar,
-                            showProgressBar = readerOtherOptions.showProgressBar,
-                        )
-                        "txt", "mobi", "azw3" -> TxtReaderScreen(
-                            file = s.file,
-                            title = title,
-                            initialPage = progress.toIntOrNull() ?: 0,
-                            fontSize = fontSize,
-                            darkMode = darkMode,
-                            onBack = onBack,
-                            onProgressChange = { viewModel.savePageProgress(it) },
-                            onTtsRequest = { viewModel.startTts(it) },
-                            isTtsPlaying = ttsPlaying,
                             onTtsStop = { viewModel.stopTts() },
-                            onDarkModeChange = onDarkModeChange,
-                            onAnnotationsClick = {
-                                if (selectedText.isNotEmpty()) showAnnotationDialog = true
-                                else showSidebar = true
-                            },
-                            onNoteClick = { showNoteDialog = true },
-                            onTextLongPress = { text, loc, start, end ->
-                                selectedText = text
-                                selectedLocator = if (loc >= 0) "txt_line_${loc}_${start}_${end}" else "0"
-                            },
-                            readerBgColor = readerBgColor,
-                            showStatusBar = readerOtherOptions.showStatusBar,
-                            showNavBar = readerOtherOptions.showNavBar,
-                            showProgressBar = readerOtherOptions.showProgressBar,
-                            ttsState = ttsState,
-                            onTtsStateChange = onTtsStateChange,
-                            onOpenTtsSettings = { viewModel.openTtsSettings() },
-                            onSetCoverFromScreenshot = onSetCoverFromScreenshot,
-                            ttsLoading = ttsLoading,
-                        )
-                        "docx", "doc" -> TxtReaderScreen(
-                            file = s.file,
-                            title = title,
-                            initialPage = progress.toIntOrNull() ?: 0,
-                            fontSize = fontSize,
-                            darkMode = darkMode,
-                            onBack = onBack,
-                            onProgressChange = { viewModel.savePageProgress(it) },
-                            onTtsRequest = { viewModel.startTts(it) },
                             isTtsPlaying = ttsPlaying,
-                            onTtsStop = { viewModel.stopTts() },
-                            onAnnotationsClick = {
-                                if (selectedText.isNotEmpty()) showAnnotationDialog = true
-                                else showSidebar = true
-                            },
-                            onNoteClick = { showNoteDialog = true },
-                            onTextLongPress = { text, loc, start, end ->
-                                selectedText = text
-                                selectedLocator = if (loc >= 0) "txt_line_${loc}_${start}_${end}" else "0"
-                            },
-                            onDarkModeChange = onDarkModeChange,
-                            onFontSizeChange = { viewModel.setFontSize(it) },
-                            book = book,
-                            sessions = sessions,
-                            annotations = annotations,
-                            coverUrl = viewModel.coverUrl,
-                            onToggleFavorite = { viewModel.toggleFavorite() },
-                            onSaveVisualOptions = { viewModel.saveVisualOptions(it) },
-                            onSaveControlOptions = { viewModel.saveControlOptions(it) },
-                            onSaveOtherOptions = { viewModel.saveOtherOptions(it) },
-                            bookmarks = bookmarks,
-                            onAddBookmark = { viewModel.toggleBookmark(it) },
-                            nameReplacements = nameReplacements,
-                            onNameReplaceChange = { viewModel.setNameReplacements(it) },
-                            smartIndent = smartIndentPref,
-                            removeExtraBlank = removeExtraBlankPref,
-                            fontFamily = fontFamily,
-                            lineSpacing = lineSpacing,
-                            onOrientationChange = { viewModel.setScreenOrientation(it) },
-                            onBrightnessChange = { viewModel.setBrightness(it) },
-                            onSaveSetting = onSaveSetting,
-                            onSetTranslateEngine = { viewModel.setTranslateEngine(it) },
-                            onSetTranslateTargetLang = { viewModel.setTranslateTargetLang(it) },
-                            onTranslateText = onTranslateText,
-                            onDictionaryLookup = onDictionaryLookup,
-                            readerBgColor = readerBgColor,
-                            showStatusBar = readerOtherOptions.showStatusBar,
-                            showNavBar = readerOtherOptions.showNavBar,
-                            showProgressBar = readerOtherOptions.showProgressBar,
-                            ttsState = ttsState,
-                            onTtsStateChange = onTtsStateChange,
-                            onOpenTtsSettings = { viewModel.openTtsSettings() },
-                            onSetCoverFromScreenshot = onSetCoverFromScreenshot,
-                            ttsLoading = ttsLoading,
                         )
-                        "md" -> TxtReaderScreen(
+                        fmt == "html" || fmt == "htm" -> HtmlReaderScreen(
                             file = s.file,
                             title = title,
                             initialPage = progress.toIntOrNull() ?: 0,
-                            fontSize = fontSize,
-                            darkMode = darkMode,
+                            fontSize = look.fontSize.toFloat(),
+                            darkMode = night,
                             onBack = onBack,
                             onProgressChange = { viewModel.savePageProgress(it) },
                             onDarkModeChange = onDarkModeChange,
-                            onFontSizeChange = { viewModel.setFontSize(it) },
-                            book = book,
-                            sessions = sessions,
-                            coverUrl = viewModel.coverUrl,
-                            onToggleFavorite = { viewModel.toggleFavorite() },
-                            currentVisualOptions = readerVisualOptions,
-                            currentControlOptions = readerControlOptions,
-                            currentOtherOptions = readerOtherOptions,
-                            onSaveVisualOptions = { viewModel.saveVisualOptions(it) },
-                            onSaveControlOptions = { viewModel.saveControlOptions(it) },
-                            onSaveOtherOptions = { viewModel.saveOtherOptions(it) },
-                            bookmarks = bookmarks,
-                            onAddBookmark = { viewModel.toggleBookmark(it) },
-                            nameReplacements = nameReplacements,
-                            onNameReplaceChange = { viewModel.setNameReplacements(it) },
-                            smartIndent = smartIndentPref,
-                            removeExtraBlank = removeExtraBlankPref,
-                            fontFamily = fontFamily,
-                            lineSpacing = lineSpacing,
-                            onTranslateText = onTranslateText,
-                            onDictionaryLookup = onDictionaryLookup,
-                            readerBgColor = readerBgColor,
-                            showStatusBar = readerOtherOptions.showStatusBar,
-                            showNavBar = readerOtherOptions.showNavBar,
-                            showProgressBar = readerOtherOptions.showProgressBar,
-                            ttsState = ttsState,
-                            onTtsStateChange = onTtsStateChange,
-                            onOpenTtsSettings = { viewModel.openTtsSettings() },
-                            onSetCoverFromScreenshot = onSetCoverFromScreenshot,
-                            ttsLoading = ttsLoading,
-                        )
-                        "pdf" -> PdfReaderScreen(
-                            file = s.file,
-                            title = title,
-                            initialPage = progress.toIntOrNull() ?: 0,
-                            onBack = onBack,
-                            onProgressChange = { viewModel.savePageProgress(it) },
-                            onDarkModeChange = onDarkModeChange,
-                            onFontSizeChange = { viewModel.setFontSize(it) },
-                            onOrientationChange = { viewModel.setScreenOrientation(it) },
-                            onBrightnessChange = { viewModel.setBrightness(it) },
-                            book = book,
-                            sessions = sessions,
-                            coverUrl = viewModel.coverUrl,
-                            onToggleFavorite = { viewModel.toggleFavorite() },
-                            bookmarks = bookmarks,
-                            onAddBookmark = { viewModel.toggleBookmark(it) },
-                            currentVisualOptions = readerVisualOptions,
-                            currentControlOptions = readerControlOptions,
-                            currentOtherOptions = readerOtherOptions,
-                            onSaveVisualOptions = { viewModel.saveVisualOptions(it) },
-                            onSaveControlOptions = { viewModel.saveControlOptions(it) },
-                            onSaveOtherOptions = { viewModel.saveOtherOptions(it) },
-                        )
-                        "html", "htm" -> HtmlReaderScreen(
-                            file = s.file,
-                            title = title,
-                            initialPage = progress.toIntOrNull() ?: 0,
-                            fontSize = fontSize.toFloat(),
-                            darkMode = darkMode,
-                            onBack = onBack,
-                            onProgressChange = { viewModel.savePageProgress(it) },
-                            onDarkModeChange = onDarkModeChange,
-                            onFontSizeChange = { viewModel.setFontSize(it.toInt()) },
+                            onFontSizeChange = { v -> viewModel.updateLook { it.copy(fontSize = v.toInt()) } },
                             onOrientationChange = { viewModel.setScreenOrientation(it.toString()) },
                             onBrightnessChange = { viewModel.setBrightness(it) },
                             totalPages = 0,
@@ -416,70 +305,112 @@ fun ReaderScreen(
                             bookmarks = bookmarks,
                             onAddBookmark = { viewModel.toggleBookmark(it) },
                         )
-                        else -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("暂不支持 ${s.format} 格式")
-                            }
-                        }
-                    }
-                    // green: 蓝光遮罩 overlay
-                    if (blueLightEnabled) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(1f, 0.7f, 0.4f, (blueLightAmount * 0.2f).coerceIn(0f, 0.4f)))
+                        else -> TxtReaderScreen(
+                            file = s.file,
+                            title = title,
+                            initialPage = progress.toIntOrNull() ?: 0,
+                            fontSize = look.fontSize,
+                            darkMode = night,
+                            onBack = onBack,
+                            onProgressChange = { viewModel.savePageProgress(it) },
+                            onTtsRequest = { viewModel.startTts(it) },
+                            isTtsPlaying = ttsPlaying,
+                            onTtsStop = { viewModel.stopTts() },
+                            onAnnotationsClick = annotationsClick,
+                            onNoteClick = { showNoteDialog = true },
+                            onTextLongPress = { text, loc, start, end ->
+                                selectedText = text
+                                selectedLocator = if (loc >= 0) "txt_line_${loc}_${start}_${end}" else "0"
+                            },
+                            onDarkModeChange = onDarkModeChange,
+                            onFontSizeChange = { v -> viewModel.updateLook { it.copy(fontSize = v) } },
+                            book = book,
+                            sessions = sessions,
+                            annotations = annotations,
+                            coverUrl = viewModel.coverUrl,
+                            onToggleFavorite = { viewModel.toggleFavorite() },
+                            onSaveVisualOptions = { viewModel.saveVisualOptions(it) },
+                            onSaveControlOptions = { viewModel.saveControlOptions(it) },
+                            onSaveOtherOptions = { viewModel.saveOtherOptions(it) },
+                            bookmarks = bookmarks,
+                            onAddBookmark = { viewModel.toggleBookmark(it) },
+                            nameReplacements = nameReplacements,
+                            onNameReplaceChange = { viewModel.setNameReplacements(it) },
+                            smartIndent = smartIndentPref,
+                            removeExtraBlank = removeExtraBlankPref,
+                            fontFamily = Fonts.legacyName(look.effectiveFont(sysDark)),
+                            lineSpacing = look.effectiveLineSpacing(sysDark),
+                            onOrientationChange = { viewModel.setScreenOrientation(it) },
+                            onBrightnessChange = { viewModel.setBrightness(it) },
+                            onTranslateText = onTranslateText,
+                            onDictionaryLookup = onDictionaryLookup,
+                            readerBgColor = bgHex,
+                            showStatusBar = false,
+                            showNavBar = false,
+                            showProgressBar = true,
+                            ttsState = ttsState,
+                            onTtsStateChange = onTtsStateChange,
+                            onOpenTtsSettings = { viewModel.openTtsSettings() },
+                            onSetCoverFromScreenshot = onSetCover,
+                            ttsLoading = ttsLoading,
                         )
                     }
                 }
             }
-
-            is ReaderState.Error -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(32.dp),
-                    ) {
-                        Text(s.msg, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = { viewModel.loadBook(bookId) }) { Text("重试") }
+            // 调暗：半透明黑色遮罩（不改系统亮度，所有主题都能用）
+            if (look.dim > 0.01f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = look.dim.coerceIn(0f, 0.6f))))
+            // 繁简转换进度
+            zhProgress?.let { pr ->
+                Surface(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp), shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.65f), contentColor = Color.White) {
+                    Text("正在转换繁简 ${(pr * 100).toInt()}%，先显示原文", modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            // 繁体为主的书：提示一次
+            if (zhAsk) {
+                Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp), shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface) {
+                    Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("这本书是繁体，要转成简体吗？", modifier = Modifier.weight(1f))
+                        TextButton(onClick = { viewModel.dismissZhAsk(false) }) { Text("不用了", color = MaterialTheme.colorScheme.inverseOnSurface) }
+                        TextButton(onClick = { viewModel.dismissZhAsk(true) }) { Text("转换", color = MaterialTheme.colorScheme.inversePrimary) }
                     }
                 }
             }
         }
     }
 
+    if (showRest) {
+        AlertDialog(
+            onDismissRequest = { showRest = false; restRound++ },
+            title = { Text("休息一下眼睛") },
+            text = { Text("已经连续读了 ${look.eyeMinutes} 分钟。看看远处 20 秒，再接着读吧。") },
+            confirmButton = { TextButton(onClick = { showRest = false; restRound++ }) { Text("好的") } },
+        )
+    }
     if (showAnnotationDialog) {
         AnnotationDialog(
             bookId = bookId,
             selectedText = selectedText,
-            locatorJson = selectedLocator.toString(),
+            locatorJson = selectedLocator,
             onDismiss = { showAnnotationDialog = false },
-            onSave = { ann ->
-                viewModel.saveAnnotation(ann)
-                showAnnotationDialog = false
-            },
+            onSave = { ann -> viewModel.saveAnnotation(ann); showAnnotationDialog = false },
         )
     }
-
     if (showNoteDialog) {
         NoteDialog(
             bookId = bookId,
             selectedText = selectedText,
-            selectedLocator = selectedLocator.toString(),
-            onSave = { ann ->
-                viewModel.saveAnnotation(ann)
-                showNoteDialog = false
-                noteContent = ""
-            },
-            onDismiss = { showNoteDialog = false; noteContent = "" },
+            selectedLocator = selectedLocator,
+            onSave = { ann -> viewModel.saveAnnotation(ann); showNoteDialog = false },
+            onDismiss = { showNoteDialog = false },
         )
     }
-
     if (showTranslateDialog) {
         LaunchedEffect(showTranslateDialog) {
             if (translateLoading) {
-                val result = viewModel.translator.translate(selectedText, translateTargetLang)
-                translateResult = result
+                translateResult = viewModel.translator.translate(selectedText, translateTargetLang)
                 translateLoading = false
             }
         }
@@ -491,10 +422,7 @@ fun ReaderScreen(
             error = translateResult?.takeIf { !it.success }?.error,
             engineName = "Google",
             onDismiss = { showTranslateDialog = false },
-            onSwitchEngine = {
-                val next = "google" // 目前只接了谷歌翻译
-                viewModel.setTranslateEngine(next)
-            },
+            onSwitchEngine = { viewModel.setTranslateEngine("google") },
         )
     }
 }

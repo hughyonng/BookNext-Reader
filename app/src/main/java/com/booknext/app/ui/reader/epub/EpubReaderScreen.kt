@@ -5,6 +5,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -12,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,18 +20,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
 import com.booknext.app.LocalActivity
+import com.booknext.app.ReaderKeys
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.ReadingSessionEntity
+import com.booknext.app.ui.reader.EdgeInfo
+import com.booknext.app.ui.reader.FootnoteSheet
+import com.booknext.app.ui.reader.ImageViewer
+import com.booknext.app.ui.reader.LocalReaderBridge
 import com.booknext.app.ui.reader.ReaderToolbarOverlay
 import com.booknext.app.ui.reader.ReaderToolbarState
 import com.booknext.app.ui.reader.TocEntry
 import com.booknext.app.ui.reader.TtsState
+import com.booknext.app.ui.reader.look.Fonts
+import com.booknext.app.ui.reader.look.Look
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -40,18 +47,30 @@ import kotlinx.coroutines.withContext
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
+import org.readium.r2.navigator.preferences.ImageFilter
+import org.readium.r2.navigator.preferences.ReadingProgression
+import org.readium.r2.navigator.preferences.TextAlign
 import org.readium.r2.navigator.preferences.Theme
 import org.readium.r2.shared.publication.Locator
-import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.shared.util.mediatype.MediaType
-import org.readium.r2.streamer.PublicationOpener
-import org.readium.r2.streamer.parser.DefaultPublicationParser
 import java.io.File
 
 private var epubNavigatorRef: EpubNavigatorFragment? = null
 private var epubPublicationRef: org.readium.r2.shared.publication.Publication? = null
 private var epubSearchIndex: List<Pair<Int, String>>? = null
 private var epubPendingHighlight: String = ""
+
+/** 点击 / 手势设置：View 层的触摸回调里读这里（每次重组更新） */
+private class EpubTouch {
+    var paged = true
+    var tb = false
+    var rtl = false
+    var oneHand = false
+    var animated = true
+    var onToggle: () -> Unit = {}
+    var onBookmark: () -> Unit = {}
+    var onImage: (String) -> Unit = {}
+}
 
 private fun buildEpubSpannable(text: String, query: String): androidx.compose.ui.text.AnnotatedString {
     val builder = androidx.compose.ui.text.AnnotatedString.Builder(text)
@@ -62,11 +81,65 @@ private fun buildEpubSpannable(text: String, query: String): androidx.compose.ui
     while (true) {
         val idx = lower.indexOf(qLower, start)
         if (idx < 0) break
-        builder.addStyle(androidx.compose.ui.text.SpanStyle(color = androidx.compose.ui.graphics.Color.Red), idx, idx + qLower.length)
+        builder.addStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFFB3422E)), idx, idx + qLower.length)
         start = idx + qLower.length
     }
     return builder.toAnnotatedString()
 }
+
+/** 阅读外观 → Readium 偏好。夜间类主题用真正的深色背景和浅色文字（不再是半透明遮罩，修掉「灰底深色字」） */
+fun buildEpubPrefs(look: Look, sysDark: Boolean, vertical: Boolean): EpubPreferences {
+    val night = look.isNight(sysDark)
+    val font = Fonts.readium(look.effectiveFont(sysDark))
+    return EpubPreferences(
+        backgroundColor = org.readium.r2.navigator.preferences.Color(look.bg(sysDark)),
+        textColor = org.readium.r2.navigator.preferences.Color(look.fg(sysDark)),
+        theme = if (night) Theme.DARK else Theme.LIGHT,
+        imageFilter = if (night) ImageFilter.DARKEN else null,
+        fontSize = (look.fontSize / 16.0).coerceIn(0.6, 3.0),
+        fontFamily = font,
+        fontWeight = if (look.boldText) 1.3 else null,
+        lineHeight = look.effectiveLineSpacing(sysDark).toDouble(),
+        paragraphSpacing = look.paraSpacing.toDouble(),
+        paragraphIndent = if (look.indent) 2.0 else 0.0,
+        pageMargins = (look.margin / 6.0).coerceIn(0.3, 2.5),
+        letterSpacing = look.letterSpacing.toDouble().coerceIn(0.0, 1.0),
+        textAlign = if (look.justify) TextAlign.JUSTIFY else TextAlign.START,
+        // 竖排只支持翻页
+        scroll = !look.paged && !vertical,
+        verticalText = vertical,
+        readingProgression = if (vertical) ReadingProgression.RTL else ReadingProgression.LTR,
+        publisherStyles = false,
+    )
+}
+
+/** 找当前屏幕上露出面积最大的 WebView（翻页模式下每章各有一个） */
+private fun currentWebView(root: android.view.View): WebView? {
+    val all = ArrayList<WebView>()
+    fun walk(v: android.view.View) {
+        if (v is WebView) all += v
+        else if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+    }
+    walk(root)
+    val r = android.graphics.Rect()
+    return all.maxByOrNull { w -> if (w.isShown && w.getGlobalVisibleRect(r)) r.width() * r.height() else 0 }
+}
+
+/** 避头尾、标点挤压；竖排时引号换成「」『』、两位以内数字横排合并 */
+private fun typographyJs(vertical: Boolean): String = """
+(function(){
+ if(!document.getElementById('bn-typo')){var s=document.createElement('style');s.id='bn-typo';
+  s.textContent='html,body{line-break:strict;text-spacing-trim:trim-start;}.bn-tcy{text-combine-upright:all;-webkit-text-combine:horizontal;}';
+  (document.head||document.documentElement).appendChild(s);}
+ if(!$vertical||window.__bnVert)return; window.__bnVert=1;
+ var w=document.createTreeWalker(document.body,4,null,false),ns=[];while(w.nextNode())ns.push(w.currentNode);
+ ns.forEach(function(n){var p=n.parentNode;if(!p||/^(SCRIPT|STYLE)$/.test(p.nodeName))return;
+  var t=n.nodeValue,t2=t.replace(/\u201C/g,'\u300C').replace(/\u201D/g,'\u300D').replace(/\u2018/g,'\u300E').replace(/\u2019/g,'\u300F');
+  var re=/[0-9]+/g,m,last=0,f=null;
+  while((m=re.exec(t2))){if(m[0].length<=2){f=f||document.createDocumentFragment();f.appendChild(document.createTextNode(t2.slice(last,m.index)));var sp=document.createElement('span');sp.className='bn-tcy';sp.textContent=m[0];f.appendChild(sp);last=m.index+m[0].length;}}
+  if(f){f.appendChild(document.createTextNode(t2.slice(last)));p.replaceChild(f,n);}else if(t2!==t)n.nodeValue=t2;});
+})();
+"""
 
 @Composable
 fun EpubReaderScreen(
@@ -116,164 +189,190 @@ fun EpubReaderScreen(
     showNavBar: Boolean = false,
     showProgressBar: Boolean = false,
 ) {
-    var uiVisible by remember { mutableStateOf(true) }
+    val bridge = LocalReaderBridge.current
+    val look = bridge?.look ?: Look()
+    val sysDark = bridge?.systemDark ?: darkMode
+    val vertical = bridge?.vertical ?: false
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var uiVisible by remember { mutableStateOf(false) }
     var totalPages by remember { mutableIntStateOf(1) }
     var tocEntries by remember { mutableStateOf<List<TocEntry>>(emptyList()) }
     var epubTtsPlaying by remember { mutableStateOf(false) }
     var ttsChapterText by remember { mutableStateOf("") }
-    var ttsLoading by remember { mutableStateOf(false) }
-    // 同步 ViewModel 的 TTS 状态到本地状态
-    LaunchedEffect(isTtsPlaying) {
-        epubTtsPlaying = isTtsPlaying
-    }
-    // 浮层按钮状态
+    LaunchedEffect(isTtsPlaying) { epubTtsPlaying = isTtsPlaying }
     var showFloatingMenu by remember { mutableStateOf(false) }
     var floatingText by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    val epubCtx = androidx.compose.ui.platform.LocalContext.current
-    // 搜索状态
     var epubSearchQuery by remember { mutableStateOf("") }
     var epubSearchMatches by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
     var showEpubSearchResults by remember { mutableStateOf(false) }
     var showEpubBackToResults by remember { mutableStateOf(false) }
-    var epubHighlightQuery by remember { mutableStateOf("") }
-    var epubHighlightChapter by remember { mutableIntStateOf(-1) }
-    // 覆盖层颜色（夜间模式也走覆盖层，用暖深色替代纯黑）
-    val defaultDarkBg = "#1E2428"
-    val overlayColor = remember(readerBgColor, darkMode) {
-        val hex = when {
-            readerBgColor.isNotBlank() -> readerBgColor
-            darkMode -> defaultDarkBg
-            else -> null
+    var curChapter by remember { mutableIntStateOf(initialPage) }
+    var chapterProg by remember { mutableFloatStateOf(0f) }
+    var totalProg by remember { mutableFloatStateOf(0f) }
+    var footnote by remember { mutableStateOf<String?>(null) }
+    var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    val prefs = remember(look, sysDark, vertical) { buildEpubPrefs(look, sysDark, vertical) }
+    LaunchedEffect(prefs) { epubNavigatorRef?.submitPreferences(prefs) }
+
+    fun goChapter(idx: Int) {
+        val nav = epubNavigatorRef ?: return
+        val pub = epubPublicationRef ?: return
+        scope.launch(Dispatchers.Main) {
+            val link = pub.readingOrder.getOrNull(idx) ?: return@launch
+            val url = org.readium.r2.shared.util.Url(link.href.toString()) ?: return@launch
+            nav.go(Locator(href = url, mediaType = link.mediaType ?: MediaType.EPUB), animated = false)
         }
-        if (hex != null) try {
-            Color(android.graphics.Color.parseColor(hex)).copy(alpha = 0.30f)
-        } catch (_: Exception) { null } else null
     }
-    Box(Modifier.fillMaxSize()) {
-        key(darkMode, fontSize) {
-        EpubReaderWrapper(
-            file = file,
-            fontSize = fontSize,
-            darkMode = darkMode,
-            initialPage = initialPage,
-            onProgressChange = onProgressChange,
-            onToggleUI = { uiVisible = !uiVisible },
-    onTocEntries = { tocEntries = it },
-    onTotalPages = { totalPages = it },
-    onChapterText = { ttsChapterText = it },
-    lineSpacing = currentVisualOptions.lineSpacing,
-    fontFamilyValue = currentVisualOptions.fontFamily,
-    onTextLongPress = onTextLongPress,
-    onTranslateText = onTranslateText,
-    onDictionaryLookup = onDictionaryLookup,
-    onAnnotationsClick = onAnnotationsClick,
-    onNoteClick = onNoteClick,
-    onTtsRequest = onTtsRequest,
-    onSelectionChanged = { text ->
-        floatingText = text
-        showFloatingMenu = text.isNotEmpty()
-    },
-    modifier = Modifier.fillMaxSize(),
-        )
+
+    val touch = remember { EpubTouch() }
+    touch.paged = look.paged || vertical
+    touch.tb = look.tapMode == "tb"
+    touch.rtl = vertical
+    touch.oneHand = look.oneHand
+    touch.animated = look.pageAnim != "none"
+    touch.onToggle = { uiVisible = !uiVisible }
+    touch.onBookmark = {
+        onAddBookmark(curChapter)
+        Toast.makeText(ctx, if (curChapter in bookmarks) "已取消书签" else "已加书签", Toast.LENGTH_SHORT).show()
+    }
+    touch.onImage = { url ->
+        scope.launch(Dispatchers.IO) {
+            val pub = epubPublicationRef ?: return@launch
+            val href = url.substringAfter("/publication/", "").substringBefore('#').substringBefore('?')
+            val u = org.readium.r2.shared.util.Url(href) ?: return@launch
+            val bytes = try { pub.get(u)?.read()?.getOrNull() } catch (_: Exception) { null }
+            if (bytes != null) withContext(Dispatchers.Main) { imageBytes = bytes }
         }
-        // 背景色覆盖层（有自定义背景或夜间模式时叠加）
-        if (overlayColor != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(overlayColor),
+    }
+
+    // 音量键翻页（设置里打开才生效）
+    DisposableEffect(Unit) {
+        ReaderKeys.handler = { fwd ->
+            val nav = epubNavigatorRef
+            if (nav != null) { if (fwd) nav.goForward(animated = touch.animated) else nav.goBackward(animated = touch.animated) }
+            nav != null
+        }
+        onDispose { ReaderKeys.handler = null; epubNavigatorRef = null }
+    }
+
+    // 自动翻页：翻页模式按秒翻，滚动模式慢慢往下滚
+    LaunchedEffect(look.autoPage, look.paged, look.autoSeconds, vertical) {
+        if (!look.autoPage) return@LaunchedEffect
+        val paged = look.paged || vertical
+        while (true) {
+            if (paged) {
+                delay(look.autoSeconds * 1000L)
+                if (!uiVisible) epubNavigatorRef?.goForward(animated = touch.animated)
+            } else {
+                delay(50)
+                if (uiVisible) continue
+                val root = epubNavigatorRef?.view ?: continue
+                val wv = currentWebView(root) ?: continue
+                val step = (wv.height / (look.autoSeconds * 20f)).toInt().coerceAtLeast(1)
+                wv.evaluateJavascript("(function(){var e=document.scrollingElement;var b=e.scrollTop;window.scrollBy(0,$step);return e.scrollTop==b;})()") { atEnd ->
+                    if (atEnd == "true") epubNavigatorRef?.goForward(animated = false)
+                }
+            }
+        }
+    }
+
+    val chapterTitle = remember(tocEntries, curChapter) { tocEntries.lastOrNull { it.index <= curChapter }?.title ?: title }
+    val progressLine = remember(curChapter, chapterProg, totalProg, totalPages, bridge?.charsPerMinute) {
+        val chars = epubSearchIndex?.firstOrNull { it.first == curChapter }?.second?.length ?: 0
+        val cpm = (bridge?.charsPerMinute ?: 400).coerceAtLeast(100)
+        val left = ((1f - chapterProg) * chars / cpm).toInt()
+        buildString {
+            append("第 ${curChapter + 1}/$totalPages 节")
+            if (chars > 0) append(" · 本章还剩约 ${left.coerceAtLeast(1)} 分钟")
+            append(" · 全书 ${(totalProg * 100).toInt()}%")
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color(look.bg(sysDark)))) {
+        key(file.absolutePath) {
+            EpubReaderWrapper(
+                file = file,
+                initialPage = initialPage,
+                initialPrefs = prefs,
+                touch = touch,
+                vertical = vertical,
+                onPosition = { ch, prog, total ->
+                    curChapter = ch; chapterProg = prog; totalProg = total
+                    onProgressChange(ch)
+                    bridge?.onPercent?.invoke(total)
+                },
+                onTocEntries = { tocEntries = it },
+                onTotalPages = { totalPages = it },
+                onChapterText = { ttsChapterText = it },
+                onTextLongPress = onTextLongPress,
+                onSelectionChanged = { text -> floatingText = text; showFloatingMenu = text.isNotEmpty() },
+                onFootnote = { footnote = it },
+                modifier = Modifier.fillMaxSize(),
             )
+        }
+        if (look.edgeInfo && !uiVisible && (look.paged || vertical)) {
+            EdgeInfo(chapterTitle, "${(totalProg * 100).toInt()}%", Color(look.fg(sysDark)).copy(alpha = 0.4f))
         }
         ReaderToolbarOverlay(
             state = ReaderToolbarState(
                 title = title,
-                currentPage = initialPage,
+                currentPage = curChapter,
                 totalPages = totalPages,
-                darkMode = darkMode,
-                fontSize = fontSize,
+                darkMode = look.isNight(sysDark),
+                fontSize = look.fontSize,
                 tocEntries = tocEntries,
                 bookmarks = bookmarks,
                 isTtsPlaying = epubTtsPlaying,
                 isTtsLoading = ttsLoading,
                 showStatusBar = showStatusBar,
                 showNavBar = showNavBar,
-                showProgressBar = showProgressBar,
+                showProgressBar = true,
+                chapterTitle = chapterTitle,
+                progressLine = progressLine,
+                pageLabel = "节",
             ),
             visible = uiVisible,
+            onVisibleChange = { uiVisible = it },
             onBack = onBack,
             onDarkModeChange = onDarkModeChange,
             onFontSizeChange = onFontSizeChange,
             onBrightnessChange = onBrightnessChange,
             onOrientationChange = onOrientationChange,
-            onPageChange = onProgressChange,
+            onPageChange = { goChapter(it) },
             onTtsStart = {
                 epubTtsPlaying = true
-                android.util.Log.d("BookNext", "EPUB TTS start, text='${ttsChapterText.take(100)}' length=${ttsChapterText.length}")
-                if (ttsChapterText.isNotBlank()) {
-                    onTtsRequest(ttsChapterText)
-                } else {
-                    // fallback: extract text from current page
-                    onTtsRequest("EPUB朗读测试：当前页面文本提取中，请翻页后重试。")
-                    android.util.Log.d("BookNext", "EPUB TTS fallback - no text extracted")
-                }
+                if (ttsChapterText.isNotBlank()) onTtsRequest(ttsChapterText)
+                else Toast.makeText(ctx, "正在准备朗读，请稍候再试", Toast.LENGTH_SHORT).show()
             },
             onTtsStop = { epubTtsPlaying = false; stopTts() },
             ttsState = ttsState,
             onTtsStateChange = onTtsStateChange,
             onOpenTtsSettings = onOpenTtsSettings,
             onSetCoverFromScreenshot = onSetCoverFromScreenshot,
-            onTocJump = { idx ->
-                val nav = epubNavigatorRef
-                val pub = epubPublicationRef
-                if (nav != null && pub != null) {
-                    scope.launch(Dispatchers.Main) {
-                        val link = pub.readingOrder.getOrNull(idx) ?: return@launch
-                        val hrefStr = link.href.toString()
-                        val url = org.readium.r2.shared.util.Url(hrefStr) ?: return@launch
-                        val locator = Locator(
-                            href = url,
-                            mediaType = link.mediaType ?: MediaType.EPUB,
-                        )
-                        nav.go(locator, animated = false)
-                    }
-                }
-            },
-            onAddBookmark = { onAddBookmark(initialPage) },
+            onTocJump = { goChapter(it) },
+            onAddBookmark = { onAddBookmark(curChapter) },
             onSearch = { query, _ ->
                 if (query.isNotBlank()) {
+                    val variants = bridge?.searchVariants?.invoke(query) ?: listOf(query)
                     epubSearchQuery = query
-                    epubHighlightQuery = query
-                    val index = epubSearchIndex
-                    if (index != null) {
-                        epubSearchMatches = index.mapNotNull { (chIdx, text) ->
-                            if (text.contains(query, ignoreCase = true)) chIdx to text else null
-                        }
-                    } else {
-                        epubSearchMatches = emptyList()
+                    epubSearchMatches = (epubSearchIndex ?: emptyList()).mapNotNull { (chIdx, text) ->
+                        if (variants.any { v -> text.contains(v, ignoreCase = true) }) chIdx to text else null
                     }
                     showEpubSearchResults = true
                     showEpubBackToResults = false
                 }
             },
-            onSearchRequest = {
-                if (epubSearchMatches.isNotEmpty()) {
-                    showEpubSearchResults = true
-                }
-            },
-            onReplaceAll = { _, _ ->
-                Toast.makeText(epubCtx, "EPUB暂不支持替换功能", Toast.LENGTH_SHORT).show()
-            },
+            onSearchRequest = { if (epubSearchMatches.isNotEmpty()) showEpubSearchResults = true },
+            onReplaceAll = { _, _ -> Toast.makeText(ctx, "EPUB 不支持替换", Toast.LENGTH_SHORT).show() },
             book = book,
             sessions = sessions,
             coverUrl = coverUrl,
             onToggleFavorite = onToggleFavorite,
             currentVisualOptions = currentVisualOptions,
-            currentControlOptions = currentControlOptions,
-            currentOtherOptions = currentOtherOptions,
             onSaveVisualOptions = onSaveVisualOptions,
-            onSaveControlOptions = onSaveControlOptions,
-            onSaveOtherOptions = onSaveOtherOptions,
             onSaveSetting = onSaveSetting,
             onSetTranslateEngine = onSetTranslateEngine,
             onSetTranslateTargetLang = onSetTranslateTargetLang,
@@ -282,238 +381,173 @@ fun EpubReaderScreen(
             onSetReaderBgColor = onSetReaderBgColor,
             readerBgColor = readerBgColor,
         )
-        // 搜索结果覆盖层
+        // 搜索结果
         if (showEpubSearchResults) {
-            val srBg = if (darkMode) Color(0xFF1A1814) else Color(0xFFF9F7F4)
-            val srFg = if (darkMode) Color(0xFFE0D8CC) else Color(0xFF1A1A1A)
-            Surface(
-                color = srBg,
-                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
-            ) {
-                Column(Modifier.fillMaxSize()) {
+            val srBg = Color(look.bg(sysDark))
+            val srFg = Color(look.fg(sysDark))
+            val variants = bridge?.searchVariants?.invoke(epubSearchQuery) ?: listOf(epubSearchQuery)
+            Surface(color = srBg, modifier = Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("搜索: $epubSearchQuery", color = srFg, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text("共 ${epubSearchMatches.size} 个结果", color = srFg.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(end = 8.dp))
-                        TextButton(onClick = {
-                            showEpubSearchResults = false
-                            showEpubBackToResults = false
-                            epubSearchQuery = ""
-                            epubSearchMatches = emptyList()
-                            epubPendingHighlight = ""
-                        }) { Text("清除", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall) }
-                        IconButton(onClick = { showEpubSearchResults = false; showEpubBackToResults = true }) { Icon(Icons.Default.Close, "关闭", tint = srFg) }
+                        Text("搜索：$epubSearchQuery", color = srFg, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text("${epubSearchMatches.size} 个章节", color = srFg.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { showEpubSearchResults = false }) { Text("关闭") }
                     }
-                    HorizontalDivider(color = srFg.copy(alpha = 0.2f))
+                    HorizontalDivider()
                     if (epubSearchMatches.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("正在索引中，请稍后重试…", color = srFg.copy(alpha = 0.6f))
-                        }
-                    } else {
-                        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                            items(epubSearchMatches.size) { idx ->
-                                val (chIdx, fullText) = epubSearchMatches[idx]
-                                // 找到匹配位置周围的一段文字
-                                val lower = fullText.lowercase()
-                                val ql = epubSearchQuery.lowercase()
-                                val matchPos = lower.indexOf(ql)
-                                val displayText = if (matchPos >= 0) {
-                                    val start = (matchPos - 40).coerceAtLeast(0)
-                                    val end = (matchPos + ql.length + 40).coerceAtMost(fullText.length)
-                                    val prefix = if (start > 0) "…" else ""
-                                    val suffix = if (end < fullText.length) "…" else ""
-                                    prefix + fullText.substring(start, end).trim() + suffix
-                                } else fullText.take(150)
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        showEpubSearchResults = false
-                                        epubHighlightChapter = chIdx
-                                        epubPendingHighlight = epubSearchQuery
-                                        showEpubBackToResults = true
-                                        val nav = epubNavigatorRef
-                                        val pubRef = epubPublicationRef
-                                        if (nav != null && pubRef != null) {
-                                            val link = pubRef.readingOrder.getOrNull(chIdx) ?: return@launch
-                                            val hrefStr = link.href.toString()
-                                            val url = org.readium.r2.shared.util.Url(hrefStr) ?: return@launch
-                                            nav.go(Locator(href = url, mediaType = link.mediaType ?: MediaType.EPUB), animated = false)
-                                        }
-                                    }
-                                }, modifier = Modifier.fillMaxWidth()) {
-                                    Column(Modifier.fillMaxWidth()) {
-                                        Text("第 ${chIdx + 1} 章", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                        Text(buildEpubSpannable(displayText, epubSearchQuery), style = MaterialTheme.typography.bodyMedium, color = srFg, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                                    }
-                                }
-                                if (idx < epubSearchMatches.size - 1) HorizontalDivider(color = srFg.copy(alpha = 0.1f))
+                        Text("没有找到（已同时搜索简体和繁体写法）", color = srFg.copy(alpha = 0.6f), modifier = Modifier.padding(24.dp))
+                    }
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        items(epubSearchMatches) { (chIdx, text) ->
+                            val v = variants.firstOrNull { text.contains(it, ignoreCase = true) } ?: epubSearchQuery
+                            val pos = text.indexOf(v, ignoreCase = true).coerceAtLeast(0)
+                            val snippet = text.substring((pos - 30).coerceAtLeast(0), (pos + v.length + 60).coerceAtMost(text.length))
+                            Column(Modifier.fillMaxWidth().clickable {
+                                epubPendingHighlight = v
+                                showEpubSearchResults = false
+                                showEpubBackToResults = true
+                                goChapter(chIdx)
+                            }.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                Text("第 ${chIdx + 1} 节", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text(buildEpubSpannable(snippet, v), style = MaterialTheme.typography.bodyMedium, color = srFg, maxLines = 3)
                             }
+                            HorizontalDivider(color = srFg.copy(alpha = 0.1f))
                         }
                     }
                 }
             }
         }
-        // 返回搜索结果 FAB
-        if (showEpubBackToResults) {
+        if (showEpubBackToResults && !showEpubSearchResults) {
             FloatingActionButton(
                 onClick = { showEpubBackToResults = false; showEpubSearchResults = true },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 100.dp),
-                containerColor = MaterialTheme.colorScheme.primary,
-            ) {
-                Icon(Icons.Default.Search, "返回搜索结果", tint = MaterialTheme.colorScheme.onPrimary)
-            }
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 120.dp),
+            ) { Icon(Icons.Default.Search, "返回搜索结果") }
         }
-        // 浮动菜单（可拖拽）
+        // 选中文字后的浮动菜单（可拖动）
         if (showFloatingMenu) {
             var offsetX by remember { mutableFloatStateOf(40f) }
-            var offsetY by remember { mutableFloatStateOf(120f) }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures { pos ->
-                            // 点击空白区域关闭菜单
-                            showFloatingMenu = false
-                        }
-                    }
-            ) {
+            var offsetY by remember { mutableFloatStateOf(160f) }
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { showFloatingMenu = false } }) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    shadowElevation = 8.dp,
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
-                    modifier = Modifier
-                        .offset { IntOffset(offsetX.toInt(), offsetY.toInt()) }
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                offsetX += dragAmount.x
-                                offsetY += dragAmount.y
-                            }
-                        },
+                    shape = RoundedCornerShape(12.dp), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.offset { IntOffset(offsetX.toInt(), offsetY.toInt()) }
+                        .pointerInput(Unit) { detectDragGestures { change, drag -> change.consume(); offsetX += drag.x; offsetY += drag.y } },
                 ) {
-                    Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.padding(horizontal = 4.dp)) {
                         TextButton(onClick = {
                             showFloatingMenu = false
-                            onTextLongPress(floatingText)
-                            onAnnotationsClick()
-                        }) { Text("高亮") }
-                        TextButton(onClick = {
-                            showFloatingMenu = false
-                            onTextLongPress(floatingText)
-                            onNoteClick()
-                        }) { Text("笔记") }
-                        TextButton(onClick = {
-                            showFloatingMenu = false
-                            onTextLongPress(floatingText)
-                            onTranslateText()
-                        }) { Text("翻译") }
-                        TextButton(onClick = {
-                            showFloatingMenu = false
-                            onTextLongPress(floatingText)
-                            onDictionaryLookup()
-                        }) { Text("词典") }
-                        TextButton(onClick = {
-                            showFloatingMenu = false
-                            onTtsRequest(floatingText)
-                        }) { Text("朗读") }
-                        TextButton(onClick = { showFloatingMenu = false }) { Text("✕") }
+                            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", floatingText))
+                            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                        }) { Text("复制") }
+                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onAnnotationsClick() }) { Text("划线") }
+                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onNoteClick() }) { Text("想法") }
+                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onTranslateText() }) { Text("翻译") }
+                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onDictionaryLookup() }) { Text("词典") }
+                        TextButton(onClick = { showFloatingMenu = false; onTtsRequest(floatingText) }) { Text("朗读") }
                     }
                 }
             }
         }
     }
+    footnote?.let { FootnoteSheet(it) { footnote = null } }
+    imageBytes?.let { ImageViewer(it) { imageBytes = null } }
 }
 
 @Composable
-fun EpubReaderWrapper(
+private fun EpubReaderWrapper(
     file: File,
-    fontSize: Int,
-    darkMode: Boolean,
-    lineSpacing: Float = 1.8f,
-    fontFamilyValue: String = "serif",
     initialPage: Int,
-    onProgressChange: (Int) -> Unit,
-    onToggleUI: () -> Unit = {},
-    onTocEntries: (List<TocEntry>) -> Unit = {},
-    onTotalPages: (Int) -> Unit = {},
-    onChapterText: (String) -> Unit = {},
-    onTextLongPress: (String) -> Unit = {},
-    onTranslateText: () -> Unit = {},
-    onDictionaryLookup: () -> Unit = {},
-    onAnnotationsClick: () -> Unit = {},
-    onNoteClick: () -> Unit = {},
-    onTtsRequest: (String) -> Unit = {},
-    onSelectionChanged: (String) -> Unit = {},
-    readerBgColor: String = "",
+    initialPrefs: EpubPreferences,
+    touch: EpubTouch,
+    vertical: Boolean,
+    onPosition: (chapter: Int, progression: Float, total: Float) -> Unit,
+    onTocEntries: (List<TocEntry>) -> Unit,
+    onTotalPages: (Int) -> Unit,
+    onChapterText: (String) -> Unit,
+    onTextLongPress: (String) -> Unit,
+    onSelectionChanged: (String) -> Unit,
+    onFootnote: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
-
     if (error != null) {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Text(error!!, color = MaterialTheme.colorScheme.error)
-        }
+        Box(modifier, contentAlignment = Alignment.Center) { Text(error!!, color = MaterialTheme.colorScheme.error) }
         return
     }
-
     AndroidView(
-        modifier = modifier.navigationBarsPadding(),
+        modifier = modifier,
         factory = { ctx ->
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
             val container = object : FrameLayout(ctx) {
+                var downX = 0f
                 var downY = 0f
                 var downTime = 0L
+                var lastTapTime = 0L
+                var pendingSingle: Runnable? = null
                 override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                     if (event.action == android.view.MotionEvent.ACTION_DOWN) {
-                        downY = event.y
-                        downTime = event.eventTime
+                        downX = event.x; downY = event.y; downTime = event.eventTime
                     }
                     if (event.action == android.view.MotionEvent.ACTION_UP) {
                         val w = width.toFloat()
-                        val x = event.x
-                        val dy = kotlin.math.abs(event.y - downY)
+                        val h = height.toFloat()
+                        val dx = event.x - downX
+                        val dy = event.y - downY
                         val dt = event.eventTime - downTime
-                        if (x >= w * 0.25f && x <= w * 0.75f && dy < 8f && dt < 300L) {
-                            onToggleUI()
+                        val nav = epubNavigatorRef
+                        val isTap = kotlin.math.abs(dx) < 12f && kotlin.math.abs(dy) < 12f && dt < 300L
+                        if (touch.paged && downY < h * 0.25f && dy > h * 0.12f && kotlin.math.abs(dx) < w * 0.1f) {
+                            // 正文顶部往下拉：加 / 取消书签
+                            touch.onBookmark()
+                        } else if (touch.oneHand && !isTap && dy > h * 0.15f && kotlin.math.abs(dx) < w * 0.15f) {
+                            nav?.goBackward(animated = touch.animated)
+                        } else if (isTap) {
+                            val wv = currentWebView(this)
+                            val hit = wv?.hitTestResult
+                            if (hit != null && (hit.type == WebView.HitTestResult.IMAGE_TYPE || hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) && !hit.extra.isNullOrBlank()) {
+                                touch.onImage(hit.extra!!)
+                            } else if (touch.oneHand) {
+                                // 单手：单击下一页，双击呼出菜单
+                                val p = pendingSingle
+                                if (p != null && event.eventTime - lastTapTime < 280L) {
+                                    handler.removeCallbacks(p); pendingSingle = null; touch.onToggle()
+                                } else {
+                                    val r = Runnable { pendingSingle = null; epubNavigatorRef?.goForward(animated = touch.animated) }
+                                    pendingSingle = r; handler.postDelayed(r, 280L)
+                                }
+                                lastTapTime = event.eventTime
+                            } else if (touch.paged && nav != null) {
+                                val first = if (touch.tb) event.y < h * 0.3f else event.x < w * 0.3f
+                                val last = if (touch.tb) event.y > h * 0.7f else event.x > w * 0.7f
+                                // 竖排从右往左：左边是下一页
+                                val back = if (touch.rtl && !touch.tb) last else first
+                                val fwd = if (touch.rtl && !touch.tb) first else last
+                                when {
+                                    back -> nav.goBackward(animated = touch.animated)
+                                    fwd -> nav.goForward(animated = touch.animated)
+                                    else -> touch.onToggle()
+                                }
+                            } else if (event.x >= w * 0.25f && event.x <= w * 0.75f) {
+                                touch.onToggle()
+                            }
                         }
                     }
                     return super.dispatchTouchEvent(event)
                 }
             }.apply { id = android.view.View.generateViewId() }
-
             scope.launch {
                 try {
-                    openEpubPublication(
-                        scope = scope,
-                        activity = activity,
-                        file = file,
-                        container = container,
-                        fontSize = fontSize,
-                        darkMode = darkMode,
-                        lineSpacing = lineSpacing,
-                        fontFamilyValue = fontFamilyValue,
-                        initialPage = initialPage,
-                    onProgressChange = onProgressChange,
-                    onTocEntries = onTocEntries,
-                    onTotalPages = onTotalPages,
-                    onChapterText = onChapterText,
-                    onTextLongPress = onTextLongPress,
-                    onTranslateText = onTranslateText,
-                    onDictionaryLookup = onDictionaryLookup,
-                    onAnnotationsClick = onAnnotationsClick,
-                    onNoteClick = onNoteClick,
-                    onTtsRequest = onTtsRequest,
-                    onSelectionChanged = onSelectionChanged,
-                    readerBgColor = readerBgColor,
-                    onError = { msg -> error = msg },
-                    )
+                    openEpubPublication(scope, activity, file, container, initialPrefs, initialPage, vertical, onPosition,
+                        onTocEntries, onTotalPages, onChapterText, onTextLongPress, onSelectionChanged, onFootnote) { error = it }
                 } catch (e: Exception) {
                     error = "加载失败：${e.message}"
                 }
             }
-
             container
-        }
+        },
     )
 }
 
@@ -522,99 +556,61 @@ private suspend fun openEpubPublication(
     activity: FragmentActivity,
     file: File,
     container: FrameLayout,
-    fontSize: Int,
-    darkMode: Boolean,
-    lineSpacing: Float,
-    fontFamilyValue: String,
+    prefs: EpubPreferences,
     initialPage: Int,
-    onProgressChange: (Int) -> Unit,
-    onTocEntries: (List<TocEntry>) -> Unit = {},
-    onTotalPages: (Int) -> Unit = {},
-    onChapterText: (String) -> Unit = {},
-    onTextLongPress: (String) -> Unit = {},
-    onTranslateText: () -> Unit = {},
-    onDictionaryLookup: () -> Unit = {},
-    onAnnotationsClick: () -> Unit = {},
-    onNoteClick: () -> Unit = {},
-    onTtsRequest: (String) -> Unit = {},
-    onSelectionChanged: (String) -> Unit = {},
-    readerBgColor: String = "",
+    vertical: Boolean,
+    onPosition: (Int, Float, Float) -> Unit,
+    onTocEntries: (List<TocEntry>) -> Unit,
+    onTotalPages: (Int) -> Unit,
+    onChapterText: (String) -> Unit,
+    onTextLongPress: (String) -> Unit,
+    onSelectionChanged: (String) -> Unit,
+    onFootnote: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
     val httpClient = org.readium.r2.shared.util.http.DefaultHttpClient()
-    val assetRetriever = org.readium.r2.shared.util.asset.AssetRetriever(
-        contentResolver = activity.contentResolver,
-        httpClient = httpClient,
-    )
+    val assetRetriever = org.readium.r2.shared.util.asset.AssetRetriever(contentResolver = activity.contentResolver, httpClient = httpClient)
     val publicationOpener = org.readium.r2.streamer.PublicationOpener(
         publicationParser = org.readium.r2.streamer.parser.DefaultPublicationParser(
-            context = activity,
-            httpClient = httpClient,
-            assetRetriever = assetRetriever,
-            pdfFactory = null,
+            context = activity, httpClient = httpClient, assetRetriever = assetRetriever, pdfFactory = null,
         )
     )
-
-    val publication = publicationOpener.open(
-        asset = assetRetriever.retrieve(file, org.readium.r2.shared.util.format.FormatHints()).fold(
-            onSuccess = { it },
-            onFailure = { err ->
-                onError("文件读取失败：${err.message}")
-                return
-            }
-        ),
-        allowUserInteraction = false,
-    ).fold(
-        onSuccess = { it },
-        onFailure = { err ->
-            onError("EPUB 解析失败：${err.message}")
-            return
-        }
-    )
+    val asset = assetRetriever.retrieve(file, org.readium.r2.shared.util.format.FormatHints()).fold(
+        onSuccess = { it }, onFailure = { err -> onError("文件读取失败：${err.message}"); return })
+    val publication = publicationOpener.open(asset = asset, allowUserInteraction = false).fold(
+        onSuccess = { it }, onFailure = { err -> onError("EPUB 解析失败：${err.message}"); return })
     epubPublicationRef = publication
 
-    val prefs = EpubPreferences(
-        fontSize = (fontSize / 16.0).coerceAtLeast(0.5),
-        lineHeight = if (lineSpacing != 1.8f) lineSpacing.toDouble() else null,
-        fontFamily = when (fontFamilyValue) {
-            "sans-serif" -> org.readium.r2.navigator.preferences.FontFamily.SANS_SERIF
-            "sans-serif-light", "sans-serif-medium" -> org.readium.r2.navigator.preferences.FontFamily.SANS_SERIF
-            "monospace" -> org.readium.r2.navigator.preferences.FontFamily.MONOSPACE
-            "cursive" -> org.readium.r2.navigator.preferences.FontFamily.SERIF
-            else -> org.readium.r2.navigator.preferences.FontFamily.SERIF
-        },
-        theme = Theme.LIGHT, // 始终用 LIGHT，暗色由 Compose 覆盖层控制
-        scroll = true,
-        publisherStyles = false,
-    )
-
-    val locator: Locator? = publication.readingOrder
-        .getOrNull(initialPage)
-        ?.let { link ->
-            val hrefString = link.href.toString()
-            Locator(
-                href = org.readium.r2.shared.util.Url(hrefString)!!,
-                mediaType = link.mediaType ?: org.readium.r2.shared.util.mediatype.MediaType.EPUB,
-            )
-        }
-
-    // Extract table of contents
+    val locator: Locator? = publication.readingOrder.getOrNull(initialPage)?.let { link ->
+        Locator(href = org.readium.r2.shared.util.Url(link.href.toString())!!, mediaType = link.mediaType ?: MediaType.EPUB)
+    }
     fun flattenToc(links: List<org.readium.r2.shared.publication.Link>): List<TocEntry> {
         val result = mutableListOf<TocEntry>()
         for (link in links) {
-            val title = link.title?.toString()?.trim()?.takeIf { it.isNotBlank() }
-            if (title != null) {
-                val href = link.href.toString().split('#')[0] // 去掉锚点
+            val t = link.title?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            if (t != null) {
+                val href = link.href.toString().split('#')[0]
                 val idx = publication.readingOrder.indexOfFirst { it.href.toString().split('#')[0] == href }.coerceAtLeast(0)
-                result.add(TocEntry(title = title, index = idx))
+                result.add(TocEntry(title = t, index = idx))
             }
             result.addAll(flattenToc(link.children))
         }
         return result
     }
-    val tocList = flattenToc(publication.tableOfContents)
-    withContext(Dispatchers.Main) { onTocEntries(tocList) }
-    withContext(Dispatchers.Main) { onTotalPages(publication.readingOrder.size) }
+    withContext(Dispatchers.Main) {
+        onTocEntries(flattenToc(publication.tableOfContents))
+        onTotalPages(publication.readingOrder.size)
+    }
+
+    fun inject() {
+        container.postDelayed({
+            fun all(v: android.view.View, out: MutableList<WebView>) {
+                if (v is WebView) out += v else if (v is android.view.ViewGroup) for (i in 0 until v.childCount) all(v.getChildAt(i), out)
+            }
+            val list = ArrayList<WebView>(); all(container, list)
+            list.forEach { it.evaluateJavascript(typographyJs(vertical), null) }
+        }, 250)
+    }
 
     val navigatorFactory = EpubNavigatorFactory(publication = publication)
     val fragmentFactory = navigatorFactory.createFragmentFactory(
@@ -622,122 +618,85 @@ private suspend fun openEpubPublication(
         initialPreferences = prefs,
         listener = object : EpubNavigatorFragment.Listener {
             override fun onExternalLinkActivated(url: org.readium.r2.shared.util.AbsoluteUrl) {}
+            override fun shouldFollowInternalLink(
+                link: org.readium.r2.shared.publication.Link,
+                context: org.readium.r2.navigator.HyperlinkNavigator.LinkContext?,
+            ): Boolean {
+                // 注释链接：半屏卡片显示内容，不跳走
+                if (context is org.readium.r2.navigator.HyperlinkNavigator.FootnoteContext) {
+                    onFootnote(context.noteContent)
+                    return false
+                }
+                return true
+            }
         },
         paginationListener = object : EpubNavigatorFragment.PaginationListener {
             override fun onPageChanged(pageIndex: Int, totalPages: Int, locator: Locator) {
-                val chapterIndex = publication.readingOrder.indexOfFirst {
-                    it.href.toString() == locator.href.toString()
-                }.coerceAtLeast(0)
-                onProgressChange(chapterIndex)
-                // 搜索高亮+滚动（每次章节切换后执行）
+                val chapterIndex = publication.readingOrder.indexOfFirst { it.href.toString() == locator.href.toString() }.coerceAtLeast(0)
+                onPosition(chapterIndex, (locator.locations.progression ?: 0.0).toFloat(), (locator.locations.totalProgression ?: 0.0).toFloat())
+                inject()
                 val hq = epubPendingHighlight
                 if (hq.isNotEmpty()) {
+                    epubPendingHighlight = ""
                     scope.launch(Dispatchers.Main) {
-                        // 延迟200ms等WebView渲染完成后执行
-                        delay(200)
-                        fun findWebView(v: android.view.View): WebView? {
-                            if (v is WebView) return v
-                            if (v is android.view.ViewGroup) {
-                                for (i in 0 until v.childCount) {
-                                    findWebView(v.getChildAt(i))?.let { return it }
-                                }
-                            }
-                            return null
-                        }
-                        val wv = findWebView(container) ?: return@launch
-                        val q = hq.replace("'", "\\'")
+                        delay(300)
+                        val wv = currentWebView(container) ?: return@launch
+                        val q = hq.replace("\\", "\\\\").replace("'", "\\'")
                         wv.evaluateJavascript(
-                            "(function(){var q='" + q + "';if(!q)return;var walk=document.createTreeWalker(document.body,4,null,false);var nodes=[];while(walk.nextNode()){var n=walk.currentNode;if(n.nodeValue.toLowerCase().indexOf(q.toLowerCase())>=0)nodes.push(n);}var firstMatch=null;for(var i=nodes.length-1;i>=0;i--){var n=nodes[i];var p=n.parentNode;var t=n.nodeValue;var idx=t.toLowerCase().indexOf(q.toLowerCase());if(idx<0)continue;var before=document.createTextNode(t.substring(0,idx));var mark=document.createElement('span');mark.style.background='#FFEB3B';mark.style.color='red';mark.textContent=t.substring(idx,idx+q.length);var after=document.createTextNode(t.substring(idx+q.length));p.insertBefore(before,n);p.insertBefore(mark,n);p.insertBefore(after,n);p.removeChild(n);firstMatch=mark;}if(firstMatch)firstMatch.scrollIntoView({behavior:'auto',block:'center'});})();",
+                            "(function(){var q='" + q + "';var walk=document.createTreeWalker(document.body,4,null,false);while(walk.nextNode()){var n=walk.currentNode;var i=n.nodeValue.toLowerCase().indexOf(q.toLowerCase());if(i>=0){var r=document.createRange();r.setStart(n,i);r.setEnd(n,i+q.length);var m=document.createElement('mark');r.surroundContents(m);m.scrollIntoView({block:'center'});break;}}})();",
                             null,
                         )
                     }
                 }
-                // Extract text for TTS
                 scope.launch(Dispatchers.IO) {
-                    val link = publication.readingOrder.getOrNull(chapterIndex) ?: run {
-                        android.util.Log.w("BookNext", "TTS: no link at index $chapterIndex"); return@launch
-                    }
-                    val resource = publication.get(link)
-                    android.util.Log.d("BookNext", "TTS: resource=$resource for link=${link.href}")
-                    val bytes = resource?.read()?.getOrNull()
-                    android.util.Log.d("BookNext", "TTS: bytes=${bytes?.size}")
-                    if (bytes != null) {
-                        val html = bytes.toString(Charsets.UTF_8)
-                        val text = html.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-                        android.util.Log.d("BookNext", "TTS: text length=${text.length}")
-                        if (text.length > 10) {
-                            val safe = text.take(3000)
-                            withContext(Dispatchers.Main) { onChapterText(safe) }
-                        }
-                    }
+                    val link = publication.readingOrder.getOrNull(chapterIndex) ?: return@launch
+                    val bytes = publication.get(link)?.read()?.getOrNull() ?: return@launch
+                    val text = bytes.toString(Charsets.UTF_8).replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                    if (text.length > 10) withContext(Dispatchers.Main) { onChapterText(text.take(3000)) }
                 }
             }
-            override fun onPageLoaded() {}
+            override fun onPageLoaded() { inject() }
         },
     )
 
     withContext(Dispatchers.Main) {
         activity.supportFragmentManager.fragmentFactory = fragmentFactory
-        activity.supportFragmentManager
-            .beginTransaction()
-            .setReorderingAllowed(true)
-            .replace(container.id, EpubNavigatorFragment::class.java, Bundle())
-            .commitAllowingStateLoss()
-        // 保存 navigator 引用用于目录跳转
+        activity.supportFragmentManager.beginTransaction().setReorderingAllowed(true)
+            .replace(container.id, EpubNavigatorFragment::class.java, Bundle()).commitAllowingStateLoss()
         activity.supportFragmentManager.executePendingTransactions()
-        epubNavigatorRef = activity.supportFragmentManager
-            .findFragmentById(container.id) as? EpubNavigatorFragment
-        // 后台构建搜索索引
+        epubNavigatorRef = activity.supportFragmentManager.findFragmentById(container.id) as? EpubNavigatorFragment
+        // 后台建搜索索引（也用来估算本章剩余时间）
         scope.launch(Dispatchers.IO) {
             val index = mutableListOf<Pair<Int, String>>()
             for (chIdx in publication.readingOrder.indices) {
                 val link = publication.readingOrder.getOrNull(chIdx) ?: continue
                 try {
-                    val resource = publication.get(link)
-                    val bytes = resource?.read()?.getOrNull() ?: continue
-                    val html = bytes.toString(Charsets.UTF_8)
-                    val text = html.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-                    if (text.length > 30) {
-                        index.add(chIdx to text)
-                    }
+                    val bytes = publication.get(link)?.read()?.getOrNull() ?: continue
+                    val text = bytes.toString(Charsets.UTF_8).replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                    if (text.length > 30) index.add(chIdx to text)
                 } catch (_: Exception) {}
             }
             epubSearchIndex = index
-            android.util.Log.d("BookNext", "Search index built: ${index.size} chapters")
         }
-        // 找 WebView 注入文字选择检测
-        container.postDelayed({
-            fun findWebView(v: android.view.View): WebView? {
-                if (v is WebView) return v
-                if (v is android.view.ViewGroup) {
-                    for (i in 0 until v.childCount) {
-                        findWebView(v.getChildAt(i))?.let { return it }
+        // 轮询选中的文字（显示浮动菜单）
+        val pollHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var lastSel = ""
+        var attached = false
+        val poll = object : Runnable {
+            override fun run() {
+                // 离开阅读页（View 被拿掉）后停止轮询
+                if (container.isAttachedToWindow) attached = true else if (attached) return
+                currentWebView(container)?.evaluateJavascript("(function(){return window.getSelection().toString();})()") { sel ->
+                    val text = if (!sel.isNullOrEmpty() && sel != "\"\"" && sel != "null") sel.removeSurrounding("\"").replace("\\n", "\n") else ""
+                    if (text != lastSel) {
+                        lastSel = text
+                        onSelectionChanged(text)
+                        if (text.isNotEmpty()) onTextLongPress(text)
                     }
                 }
-                return null
+                pollHandler.postDelayed(this, 350)
             }
-            val wv = findWebView(container) ?: return@postDelayed
-            android.util.Log.d("BookNext", "EPUB WebView found, class=${wv.javaClass.name}")
-            // 轮询检测选择
-            val pollHandler = android.os.Handler(android.os.Looper.getMainLooper())
-            var lastSel = ""
-            val pollRunnable = object : Runnable {
-                override fun run() {
-                    // 文字选择检测
-                    wv.evaluateJavascript("(function(){return window.getSelection().toString();})()") { sel ->
-                        val text = if (!sel.isNullOrEmpty() && sel != "\"\"") sel.removeSurrounding("\"") else ""
-                        if (text != lastSel) {
-                            lastSel = text
-                            scope.launch(Dispatchers.Main) {
-                                onSelectionChanged(text)
-                                if (text.isNotEmpty()) onTextLongPress(text)
-                            }
-                        }
-                    }
-                    pollHandler.postDelayed(this, 300)
-                }
-            }
-            pollHandler.post(pollRunnable)
-        }, 500)
+        }
+        pollHandler.postDelayed(poll, 600)
     }
 }

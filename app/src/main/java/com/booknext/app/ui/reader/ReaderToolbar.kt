@@ -1,23 +1,31 @@
 package com.booknext.app.ui.reader
 
-import androidx.activity.compose.BackHandler
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,19 +33,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.ReadingSessionEntity
+import com.booknext.app.ui.common.InkDark
+import com.booknext.app.ui.common.InkLight
+import com.booknext.app.ui.common.tnum
 import com.booknext.app.ui.reader.options.VisualOptions
-import com.booknext.app.ui.reader.options.VisualOptionsSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -58,9 +66,21 @@ data class ReaderToolbarState(
     val bookmarks: List<Int> = emptyList(),
     val showStatusBar: Boolean = false,
     val showNavBar: Boolean = false,
-    val showProgressBar: Boolean = false,
+    val showProgressBar: Boolean = true,
+    /** 顶栏显示的当前章节名（没有就显示书名） */
+    val chapterTitle: String? = null,
+    /** 底栏一行进度：「第 3 章 · 本章还剩约 12 分钟 · 全书 37%」 */
+    val progressLine: String? = null,
+    /** 进度条单位：页 / 章 / 节 */
+    val pageLabel: String = "页",
 )
 
+/**
+ * 阅读页工具栏（EPUB / TXT / PDF 共用，设计文档 §一 方案 C）：
+ * 顶栏：返回、章节名、[PDF 电子书/原版]、书签、搜索
+ * 底栏：一行进度、可拖动预览的进度条（松手才跳，跳走后可「回到第 N 页」）、4 个按钮 目录 · 听书 · Aa · 笔记
+ * 面板都从底部升到半屏，后面的正文实时可见。
+ */
 @Composable
 fun ReaderToolbarOverlay(
     state: ReaderToolbarState,
@@ -75,6 +95,7 @@ fun ReaderToolbarOverlay(
     onTtsStop: () -> Unit,
     onTocJump: (Int) -> Unit,
     onAddBookmark: () -> Unit,
+    onVisibleChange: (Boolean) -> Unit = {},
     onAutoScroll: (mode: String, speed: Float) -> Unit = { _, _ -> },
     onSearch: (query: String, nthMatch: Int) -> Unit = { _, _ -> },
     onSearchRequest: () -> Unit = {},
@@ -106,493 +127,372 @@ fun ReaderToolbarOverlay(
     onTtsStateChange: (TtsState) -> Unit = {},
     onOpenTtsSettings: () -> Unit = {},
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
+    /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
+    pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val captureScope = rememberCoroutineScope()
+    val bridge = LocalReaderBridge.current
+    val night = bridge?.look?.isNight(bridge.systemDark) ?: state.darkMode
+    val accent = bridge?.accent ?: MaterialTheme.colorScheme.primary
+    val base = if (night) InkDark else InkLight
+    val scheme = base.copy(primary = accent, onPrimary = if (night) Color(0xFF1A1A1A) else Color.White)
+    val barBg = bridge?.let { Color(it.look.bg(it.systemDark)) } ?: base.surface
+    val barFg = bridge?.let { Color(it.look.fg(it.systemDark)) } ?: base.onSurface
 
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val defaultDarkToolbar = Color(android.graphics.Color.parseColor("#1E2428")).copy(alpha = 0.92f)
-    val toolbarBg = remember(readerBgColor, state.darkMode, surfaceColor) {
-        if (readerBgColor.isNotBlank()) {
+    var panel by remember { mutableStateOf<String?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showTtsSettings by remember { mutableStateOf(false) }
+    BackHandler(enabled = panel != null || showSearch) { panel = null; showSearch = false }
+    BackHandler(enabled = panel == null && !showSearch && visible) { onVisibleChange(false) }
+
+    val captureScope = rememberCoroutineScope()
+    fun setCover() {
+        val b = book ?: return
+        panel = null
+        onVisibleChange(false)
+        captureScope.launch(Dispatchers.IO) {
+            delay(400)
             try {
-                Color(android.graphics.Color.parseColor(readerBgColor)).copy(alpha = 0.92f)
-            } catch (_: Exception) {
-                if (state.darkMode) defaultDarkToolbar else surfaceColor
+                val act = activity ?: return@launch
+                val decor = act.window.decorView
+                if (decor.width <= 0 || decor.height <= 0) return@launch
+                val full = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { decor.draw(android.graphics.Canvas(full)) }
+                val targetH = (decor.width / 0.72f).toInt().coerceAtMost(full.height)
+                val fin = Bitmap.createBitmap(full, 0, ((full.height - targetH) / 2).coerceAtLeast(0), decor.width, targetH)
+                val dir = File(context.filesDir, "covers").apply { mkdirs() }
+                val f = File(dir, "${b.bookId}.jpg")
+                FileOutputStream(f).use { fin.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                onSetCoverFromScreenshot(b.bookId, f.absolutePath)
+                kotlinx.coroutines.withContext(Dispatchers.Main) { android.widget.Toast.makeText(context, "已设为封面", android.widget.Toast.LENGTH_SHORT).show() }
+            } catch (e: Exception) {
+                android.util.Log.w("ReaderToolbar", "截图设为封面失败: ${e.message}")
             }
-        } else if (state.darkMode) {
-            defaultDarkToolbar
-        } else {
-            surfaceColor
         }
     }
 
-    var showToc by remember { mutableStateOf(false) }
-    var showBookmarks by remember { mutableStateOf(false) }
-    var showBrightnessPanel by remember { mutableStateOf(false) }
-    var showFontPanel by remember { mutableStateOf(false) }
-    var showTtsPanel by remember { mutableStateOf(false) }
-    var showSearchBar by remember { mutableStateOf(false) }
-    var showMoreActions by remember { mutableStateOf(false) }
-    var showVisualOptions by remember { mutableStateOf(false) }
-    var showControlOptions by remember { mutableStateOf(false) }
-    var showOtherOptions by remember { mutableStateOf(false) }
-    var showNameReplace by remember { mutableStateOf(false) }
-    var showShare by remember { mutableStateOf(false) }
-    var showTranslateSettings by remember { mutableStateOf(false) }
-    var showBgColor by remember { mutableStateOf(false) }
-    var showReadingSettings by remember { mutableStateOf(false) }
-    var showTtsSettings by remember { mutableStateOf(false) }
+    MaterialTheme(colorScheme = scheme) {
+        Box(modifier = modifier.fillMaxSize()) {
+            // 左边缘上下滑：调亮度
+            EdgeBrightness(Modifier.align(Alignment.CenterStart), onBrightnessChange)
 
-    var searchQuery by remember { mutableStateOf("") }
-
-    // 面板开着时按返回键先关面板，不要直接退出阅读器
-    val anyPanelOpen = showVisualOptions || showControlOptions || showOtherOptions || showNameReplace ||
-        showSearchBar || showTtsPanel || showFontPanel || showBrightnessPanel
-    BackHandler(enabled = anyPanelOpen) {
-        showVisualOptions = false; showControlOptions = false; showOtherOptions = false; showNameReplace = false
-        showSearchBar = false; showTtsPanel = false; showFontPanel = false; showBrightnessPanel = false
-    }
-
-    Box(modifier = modifier.fillMaxSize()) {
-
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically { -it } + fadeIn(),
-            exit = slideOutVertically { -it } + fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            Surface(
-                tonalElevation = 4.dp,
-                color = toolbarBg,
+            // ── 顶栏 ──
+            AnimatedVisibility(
+                visible = visible && panel == null,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(top = if (state.showStatusBar) 0.dp else 8.dp)
-                        .height(72.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    Text(
-                        text = state.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    )
-                    Text(
-                        text = "${state.currentPage + 1} / ${state.totalPages}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(end = 4.dp),
-                    )
-                    Box {
-                        IconButton(onClick = { showMoreActions = !showMoreActions }) {
-                            Icon(Icons.Default.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface)
+                Surface(color = barBg.copy(alpha = 0.97f), contentColor = barFg) {
+                    Row(
+                        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回书架") }
+                        Text(
+                            state.chapterTitle?.takeIf { it.isNotBlank() } ?: state.title,
+                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                        )
+                        bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
+                        val marked = state.currentPage in state.bookmarks
+                        IconButton(onClick = onAddBookmark) {
+                            Icon(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                contentDescription = if (marked) "取消书签" else "加书签", tint = if (marked) accent else barFg)
                         }
-                        DropdownMenu(
-                            expanded = showMoreActions,
-                            onDismissRequest = { showMoreActions = false },
-                        ) {
-                            listOf(
-                                "字体设置" to "Font",
-                                "目录" to "Toc",
-                                "书签" to "Bookmarks",
-                                "搜索" to "Search",
-                                "背景" to "BgColor",
-                                "阅读设置" to "ReadingSettings",
-                                "词典" to "Dictionary",
-                                "翻译设置" to "TranslateSettings",
-                                "设为封面" to "SetCover",
-                            ).forEach { (label, action) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        showMoreActions = false
-                                        when (action) {
-                                            "Font" -> showVisualOptions = true
-                                            "Toc" -> showToc = true
-                                            "Bookmarks" -> showBookmarks = true
-                                            "Search" -> { showSearchBar = true; onSearchRequest() }
-                                            "BgColor" -> showBgColor = true
-                                            "ReadingSettings" -> showReadingSettings = true
-                                            "Dictionary" -> onDictionaryLookup()
-                                            "TranslateSettings" -> showTranslateSettings = true
-                                            "SetCover" -> {
-                                                val b = book ?: return@DropdownMenuItem
-                                                val ctx = context
-                                                captureScope.launch(Dispatchers.IO) {
-                                                    try {
-                                                        val act = ctx as? Activity ?: return@launch
-                                                        val decor = act.window.decorView
-                                                        val w = decor.width
-                                                        val h = decor.height
-                                                        if (w <= 0 || h <= 0) return@launch
-                                                        val fullBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                                        val canvas = android.graphics.Canvas(fullBitmap)
-                                                        decor.draw(canvas)
-                                                        val rect = android.graphics.Rect()
-                                                        decor.getWindowVisibleDisplayFrame(rect)
-                                                        val top = rect.top
-                                                        val cropHeight = rect.height()
-                                                        val visibleBitmap = if (top > 0 || cropHeight < h) {
-                                                            Bitmap.createBitmap(fullBitmap, 0, top, w, cropHeight)
-                                                        } else { fullBitmap }
-                                                        if (visibleBitmap !== fullBitmap) fullBitmap.recycle()
-                                                        val coverRatio = 0.72f
-                                                        val targetH = (w / coverRatio).toInt().coerceAtMost(visibleBitmap.height)
-                                                        val finalBitmap = if (targetH < visibleBitmap.height) {
-                                                            Bitmap.createBitmap(visibleBitmap, 0, 0, w, targetH)
-                                                        } else { visibleBitmap }
-                                                        if (finalBitmap !== visibleBitmap) visibleBitmap.recycle()
-                                                        val dir = File(ctx.filesDir, "covers")
-                                                        dir.mkdirs()
-                                                        val coverFile = File(dir, "${b.bookId}.jpg")
-                                                        FileOutputStream(coverFile).use { out ->
-                                                            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                                                        }
-                                                        finalBitmap.recycle()
-                                                        onSetCoverFromScreenshot(b.bookId, coverFile.absolutePath)
-                                                        (ctx as? Activity)?.runOnUiThread {
-                                                            android.widget.Toast.makeText(ctx, "已设为封面", android.widget.Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    } catch (e: Exception) {
-                                                        android.util.Log.w("ReaderToolbar", "截图设为封面失败: ${e.message}")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                        IconButton(onClick = { showSearch = true; onSearchRequest() }) { Icon(Icons.Default.Search, contentDescription = "搜索") }
+                    }
+                }
+            }
+
+            // ── 底栏 ──
+            AnimatedVisibility(
+                visible = visible && panel == null,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Surface(color = barBg.copy(alpha = 0.97f), contentColor = barFg) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp)) {
+                        ProgressArea(state, accent, barFg, onPageChange)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            BarButton(Icons.AutoMirrored.Filled.FormatListBulleted, "目录") { panel = "toc" }
+                            BarButton(Icons.Default.Headphones, if (state.isTtsPlaying) "听书中" else "听书", if (state.isTtsPlaying) accent else barFg) {
+                                if (!state.isTtsPlaying) onTtsStart()
+                                panel = "tts"
+                            }
+                            BarButton(Icons.Default.TextFields, "Aa") { panel = "aa" }
+                            BarButton(Icons.Default.EditNote, "笔记") { panel = "notes" }
+                        }
+                    }
+                }
+            }
+
+            // ── 半屏面板 ──
+            AnimatedVisibility(
+                visible = panel != null,
+                enter = slideInVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                // 点面板外面关闭
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { panel = null } })
+                    HalfSheet(Modifier.align(Alignment.BottomCenter), onClose = { panel = null }) {
+                        when (panel) {
+                            "toc" -> TocSheet(state, accent, pdfThumbs, onJump = { onTocJump(it); panel = null },
+                                onBookmarkJump = { onPageChange(it); panel = null }, onSetCover = { setCover() })
+                            "tts" -> Column(Modifier.padding(bottom = 8.dp)) {
+                                Text("听书", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                                TtsControlPanel(
+                                    isTtsPlaying = state.isTtsPlaying,
+                                    onStop = { onTtsStop(); panel = null },
+                                    onTogglePlay = { if (state.isTtsPlaying) onTtsStop() else onTtsStart() },
+                                    onSettings = { showTtsSettings = true },
+                                    isLoading = state.isTtsLoading,
+                                    ttsState = ttsState,
+                                    onTtsStateChange = onTtsStateChange,
                                 )
+                            }
+                            "aa" -> AaPanel(onOrientationChange = { key -> onOrientationChange(key); applyOrientation(activity, key) })
+                            "notes" -> NotesSheet(state, bridge, onBookmarkJump = { onPageChange(it); panel = null })
+                        }
+                    }
+                }
+            }
+
+            if (showTtsSettings) {
+                TtsSettingsDialog(ttsState = ttsState, onTtsStateChange = onTtsStateChange, onOpenTtsSettings = onOpenTtsSettings,
+                    onDismiss = { showTtsSettings = false })
+            }
+            if (showSearch) {
+                FindReplaceDialog(
+                    onSearch = { q, nth -> onSearch(q, nth); showSearch = false },
+                    onReplaceAll = { from, to -> onReplaceAll(from, to) },
+                    onDismiss = { showSearch = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfSwitchChip(s: PdfSwitch) {
+    val label = when {
+        s.progress != null -> "转换中 ${(s.progress * 100).toInt()}%"
+        s.reflow -> "原版"
+        else -> "电子书"
+    }
+    val ctx = LocalContext.current
+    FilledTonalButton(
+        onClick = {
+            if (s.enabled) s.onToggle()
+            else android.widget.Toast.makeText(ctx, s.reason ?: "这本 PDF 不能转成电子书", android.widget.Toast.LENGTH_LONG).show()
+        },
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = Modifier.height(36.dp),
+        colors = if (s.enabled) ButtonDefaults.filledTonalButtonColors() else ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)),
+    ) {
+        Icon(if (s.reflow) Icons.Default.PictureAsPdf else Icons.Default.AutoStories, null, Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun ProgressArea(state: ReaderToolbarState, accent: Color, fg: Color, onPageChange: (Int) -> Unit) {
+    val total = state.totalPages.coerceAtLeast(1)
+    var drag by remember { mutableStateOf<Float?>(null) }
+    var backTo by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(backTo) { if (backTo != null) { delay(12_000); backTo = null } }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val shown = drag?.toInt()
+            val line = if (shown != null) {
+                val toc = state.tocEntries.lastOrNull { it.index <= shown }?.title
+                "第 ${shown + 1} / $total ${state.pageLabel}" + (toc?.let { " · $it" } ?: "")
+            } else state.progressLine ?: "第 ${state.currentPage + 1} / $total ${state.pageLabel}"
+            Text(line, style = MaterialTheme.typography.labelMedium.tnum(), color = if (shown != null) accent else fg.copy(alpha = 0.75f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            val b = backTo
+            if (b != null && drag == null) {
+                TextButton(onClick = { onPageChange(b); backTo = null }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("回到第 ${b + 1} ${state.pageLabel}", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+        if (total > 1) {
+            Slider(
+                value = (drag ?: state.currentPage.toFloat()).coerceIn(0f, (total - 1).toFloat()),
+                onValueChange = { drag = it },
+                onValueChangeFinished = {
+                    val target = drag?.toInt()
+                    if (target != null && target != state.currentPage) { backTo = state.currentPage; onPageChange(target) }
+                    drag = null
+                },
+                valueRange = 0f..(total - 1).toFloat(),
+                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = accent.copy(alpha = 0.2f)),
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BarButton(icon: ImageVector, label: String, tint: Color = LocalContentColor.current, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).widthIn(min = 64.dp).heightIn(min = 52.dp).padding(4.dp),
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
+    }
+}
+
+/** 半屏面板：最高 60% 屏幕，顶部有拖动条 */
+@Composable
+fun HalfSheet(modifier: Modifier = Modifier, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val maxH = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
+    Surface(
+        modifier = modifier.fillMaxWidth().heightIn(max = maxH).pointerInput(Unit) { detectTapGestures { } },
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp,
+        shadowElevation = 12.dp,
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(Unit) {
+                detectVerticalDragGestures { _, dy -> if (dy > 18f) onClose() }
+            }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outline))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun EdgeBrightness(modifier: Modifier, onBrightnessChange: (Float) -> Unit) {
+    val activity = LocalContext.current as? Activity
+    var level by remember { mutableFloatStateOf(-1f) }
+    var showing by remember { mutableStateOf(false) }
+    LaunchedEffect(showing, level) { if (showing) { delay(1200); showing = false } }
+    Box(modifier.fillMaxHeight(0.7f).width(22.dp).pointerInput(Unit) {
+        detectVerticalDragGestures(onDragEnd = { onBrightnessChange(level) }) { change, dy ->
+            change.consume()
+            val cur = if (level < 0f) (activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f) else level
+            level = (cur - dy / size.height).coerceIn(0.02f, 1f)
+            applyBrightness(activity, level)
+            showing = true
+        }
+    })
+    if (showing) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color.Black.copy(alpha = 0.6f), contentColor = Color.White) {
+                Text("亮度 ${(level * 100).toInt()}%", modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TocSheet(
+    state: ReaderToolbarState,
+    accent: Color,
+    pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)?,
+    onJump: (Int) -> Unit,
+    onBookmarkJump: (Int) -> Unit,
+    onSetCover: () -> Unit,
+) {
+    var tab by remember { mutableIntStateOf(0) }
+    val tabs = buildList { add("目录"); if (pdfThumbs != null) add("缩略图"); add("书签") }
+    Column {
+        TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
+            tabs.forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) }) }
+        }
+        when (tabs[tab]) {
+            "目录" -> {
+                if (state.tocEntries.isEmpty()) {
+                    Text("这本书没有目录", modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    val cur = state.tocEntries.indexOfLast { it.index <= state.currentPage }.coerceAtLeast(0)
+                    val ls = rememberLazyListState(initialFirstVisibleItemIndex = (cur - 3).coerceAtLeast(0))
+                    LazyColumn(state = ls, modifier = Modifier.weight(1f, fill = false)) {
+                        itemsIndexed(state.tocEntries) { i, e ->
+                            Row(Modifier.fillMaxWidth().clickable { onJump(e.index) }.heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 12.dp)) {
+                                Text(e.title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    color = if (i == cur) accent else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                                Text("${e.index + 1}", style = MaterialTheme.typography.labelMedium.tnum(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+            "缩略图" -> pdfThumbs?.invoke(onBookmarkJump)
+            else -> {
+                if (state.bookmarks.isEmpty()) {
+                    Text("还没有书签：点顶栏的书签按钮，或在正文顶部往下拉", modifier = Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        itemsIndexed(state.bookmarks.sorted()) { _, p ->
+                            val toc = state.tocEntries.lastOrNull { it.index <= p }?.title
+                            Row(Modifier.fillMaxWidth().clickable { onBookmarkJump(p) }.heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Bookmark, null, tint = accent)
+                                Spacer(Modifier.width(12.dp))
+                                Text("第 ${p + 1} ${state.pageLabel}" + (toc?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyLarge)
                             }
                         }
                     }
                 }
             }
         }
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+            TextButton(onClick = onSetCover) { Icon(Icons.Default.Image, null); Spacer(Modifier.width(6.dp)); Text("把当前页设为封面") }
+        }
+    }
+}
 
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Surface(
-                tonalElevation = 4.dp,
-                color = toolbarBg,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(top = 8.dp, bottom = 8.dp),
-                ) {
-                    if (state.showProgressBar) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "${state.currentPage + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Slider(
-                            value = state.currentPage.toFloat(),
-                            onValueChange = { onPageChange(it.toInt()) },
-                            valueRange = 0f..(state.totalPages - 1).toFloat().coerceAtLeast(1f),
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                        )
-                        Text(
-                            "${state.totalPages}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
+@Composable
+private fun NotesSheet(state: ReaderToolbarState, bridge: ReaderBridge?, onBookmarkJump: (Int) -> Unit) {
+    val anns = bridge?.annotations ?: emptyList()
+    val night = bridge?.look?.isNight(bridge.systemDark) ?: false
+    Column {
+        Text("笔记", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        if (anns.isEmpty() && state.bookmarks.isEmpty()) {
+            Text("长按文字可以划线、写想法；书签在顶栏或正文顶部下拉添加。", modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            itemsIndexed(anns.sortedByDescending { it.createdAt }) { _, a ->
+                val st = HighlightStyles.of(a)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+                    Box(Modifier.width(4.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(2.dp))
+                        .background(Color(st.color).copy(alpha = if (st.underline) 1f else HighlightStyles.alpha(night) + 0.4f)))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(a.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        if (a.note.isNotBlank()) Text("想法：${a.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        Text(st.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        ToolbarIconButton(
-                            icon = if (state.darkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            label = if (state.darkMode) "日间" else "夜间",
-                            onClick = { onDarkModeChange(!state.darkMode) },
-                            onLongClick = {},
-                        )
-                        ToolbarIconButton(
-                            icon = Icons.Default.Brightness6,
-                            label = "亮度",
-                            onClick = {
-                                showBrightnessPanel = !showBrightnessPanel
-                                showFontPanel = false
-                                showTtsPanel = false
-                            },
-                            onLongClick = {},
-                        )
-                        ToolbarIconButton(
-                            icon = Icons.Default.Translate,
-                            label = "翻译",
-                            tint = MaterialTheme.colorScheme.primary,
-                            onClick = { onTranslateText() },
-                            onLongClick = {},
-                        )
-                        ToolbarIconButton(
-                            icon = Icons.Default.FormatSize,
-                            label = "字号",
-                            onClick = {
-                                showFontPanel = !showFontPanel
-                                showBrightnessPanel = false
-                                showTtsPanel = false
-                            },
-                            onLongClick = {},
-                        )
-                        ToolbarIconButton(
-                            icon = Icons.Default.RecordVoiceOver,
-                            label = "朗读",
-                            tint = if (state.isTtsPlaying) MaterialTheme.colorScheme.primary
-                                   else MaterialTheme.colorScheme.onSurface,
-                            onClick = {
-                                if (state.isTtsPlaying) {
-                                    showTtsPanel = !showTtsPanel
-                                } else {
-                                    onTtsStart()
-                                    showTtsPanel = true
-                                    showFontPanel = false
-                                    showBrightnessPanel = false
-                                }
-                            },
-                            onLongClick = {},
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showBrightnessPanel) {
-                        BrightnessPanel(
-                            brightness = state.brightness,
-                            onBrightnessChange = { v ->
-                                onBrightnessChange(v)
-                                applyBrightness(activity, v)
-                            },
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showFontPanel) {
-                        FontPanel(
-                            fontSize = state.fontSize,
-                            onFontSizeChange = onFontSizeChange,
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showTtsPanel) {
-                        TtsControlPanel(
-                            isTtsPlaying = state.isTtsPlaying,
-                            onStop = { onTtsStop(); showTtsPanel = false },
-                            onTogglePlay = { if (state.isTtsPlaying) onTtsStop() else onTtsStart() },
-                            onSettings = { showTtsSettings = true },
-                            isLoading = state.isTtsLoading,
-                            ttsState = ttsState,
-                            onTtsStateChange = onTtsStateChange,
-                        )
+                    IconButton(onClick = { bridge?.onDeleteAnnotation?.invoke(a.id) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除这条笔记") }
+                }
+            }
+            if (state.bookmarks.isNotEmpty()) {
+                itemsIndexed(state.bookmarks.sorted()) { _, p ->
+                    Row(Modifier.fillMaxWidth().clickable { onBookmarkJump(p) }.heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Bookmark, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Text("书签 · 第 ${p + 1} ${state.pageLabel}", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
-        }
-
-        if (showTtsSettings) {
-            TtsSettingsDialog(
-                ttsState = ttsState,
-                onTtsStateChange = onTtsStateChange,
-                onOpenTtsSettings = onOpenTtsSettings,
-                onDismiss = { showTtsSettings = false },
-            )
-        }
-
-        if (showToc) {
-            TocPanel(
-                entries = state.tocEntries,
-                currentPage = state.currentPage,
-                onJump = { idx -> onTocJump(idx); showToc = false },
-                onDismiss = { showToc = false },
-            )
-        }
-
-        if (showBookmarks) {
-            BookmarkPanel(
-                bookmarks = state.bookmarks,
-                onJump = { pg -> onPageChange(pg); showBookmarks = false },
-                onAdd = { onAddBookmark(); showBookmarks = false },
-                onDismiss = { showBookmarks = false },
-            )
-        }
-
-        if (showVisualOptions) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.surface,
-            ) {
-                VisualOptionsSheet(
-                    options = currentVisualOptions,
-                    onOptionsChange = { onSaveVisualOptions(it); showVisualOptions = false },
-                    onDismiss = { showVisualOptions = false },
-                )
-            }
-        }
-
-        if (showTranslateSettings) {
-            Dialog(
-                onDismissRequest = { showTranslateSettings = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false),
-            ) {
-                TranslateSettingsPanel(
-                    currentEngine = "google",
-                    currentTargetLang = "zh-CN",
-                    onSetEngine = onSetTranslateEngine,
-                    onSetTargetLang = onSetTranslateTargetLang,
-                    onDismiss = { showTranslateSettings = false },
-                )
-            }
-        }
-
-        if (showBgColor) {
-            BgColorDialog(
-                onSelect = { hex -> onSetReaderBgColor(hex); showBgColor = false },
-                onReset = { onSetReaderBgColor(""); showBgColor = false },
-                onDismiss = { showBgColor = false },
-            )
-        }
-
-        if (showReadingSettings) {
-            ReadingSettingsDialog(
-                showStatusBar = state.showStatusBar,
-                showNavBar = state.showNavBar,
-                showProgressBar = state.showProgressBar,
-                onToggleStatusBar = { onSaveSetting("showStatusBar", !state.showStatusBar) },
-                onToggleNavBar = { onSaveSetting("showNavBar", !state.showNavBar) },
-                onToggleProgressBar = { onSaveSetting("showProgressBar", !state.showProgressBar) },
-                onDismiss = { showReadingSettings = false },
-            )
-        }
-
-        if (showSearchBar) {
-            FindReplaceDialog(
-                onSearch = { query, nth -> onSearch(query, nth) },
-                onReplaceAll = { from, to -> onReplaceAll(from, to) },
-                onDismiss = { showSearchBar = false },
-            )
-        }
-    }
-}
-
-@Composable
-private fun ToolbarIconButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-    ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
-        Text(label, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun BrightnessPanel(
-    brightness: Float,
-    onBrightnessChange: (Float) -> Unit,
-) {
-    var followSystem by remember { mutableStateOf(brightness < 0f) }
-    var eyeProtect by remember { mutableStateOf(false) }
-    var localBrightness by remember(brightness) {
-        mutableStateOf(if (brightness < 0f) 0.5f else brightness.coerceIn(0.01f, 1f))
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.BrightnessLow, null, modifier = Modifier.size(18.dp))
-            Slider(
-                value = if (followSystem) 0.5f else localBrightness,
-                onValueChange = { if (!followSystem) { localBrightness = it; onBrightnessChange(it) } },
-                valueRange = 0.01f..1f,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                enabled = !followSystem,
-            )
-            Icon(Icons.Default.BrightnessHigh, null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(12.dp))
-            Text("随系统", style = MaterialTheme.typography.labelSmall)
-            Switch(
-                checked = followSystem,
-                onCheckedChange = {
-                    followSystem = it
-                    if (it) onBrightnessChange(-1f)
-                },
-                modifier = Modifier.padding(start = 4.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text("护眼", style = MaterialTheme.typography.labelSmall)
-            Switch(
-                checked = eyeProtect,
-                onCheckedChange = { eyeProtect = it },
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun FontPanel(
-    fontSize: Int,
-    onFontSizeChange: (Int) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        FilledTonalIconButton(
-            onClick = { onFontSizeChange((fontSize - 1).coerceAtLeast(11)) },
-            modifier = Modifier.size(40.dp),
-        ) {
-            Text("-", fontSize = 20.sp)
-        }
-        Text(
-            text = "${fontSize}sp",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(min = 64.dp),
-            textAlign = TextAlign.Center,
-        )
-        FilledTonalIconButton(
-            onClick = { onFontSizeChange((fontSize + 1).coerceAtMost(28)) },
-            modifier = Modifier.size(40.dp),
-        ) {
-            Text("+", fontSize = 20.sp)
         }
     }
 }

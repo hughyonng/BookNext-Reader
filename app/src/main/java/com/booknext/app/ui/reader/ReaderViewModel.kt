@@ -46,7 +46,228 @@ class ReaderViewModel @Inject constructor(
     private val readerPrefs: ReaderPrefs,
     private val uiPrefs: UiPrefs,
     val translator: TranslatorService,
+    private val lookStore: com.booknext.app.ui.reader.look.LookStore,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) : ViewModel() {
+
+    // ── 阅读外观（设计文档 §六、§二） ─────────────────────
+    val look: StateFlow<com.booknext.app.ui.reader.look.Look> = lookStore.look
+    private val _bookLook = MutableStateFlow(com.booknext.app.ui.reader.look.BookLook())
+    val bookLook: StateFlow<com.booknext.app.ui.reader.look.BookLook> = _bookLook
+    /** 自动判断的竖排（这本书还没手动选过时用） */
+    private val _autoVertical = MutableStateFlow(false)
+    val autoVertical: StateFlow<Boolean> = _autoVertical
+
+    fun updateLook(f: (com.booknext.app.ui.reader.look.Look) -> com.booknext.app.ui.reader.look.Look) = lookStore.update(block = f)
+    fun toggleScene(s: String, on: Boolean) = lookStore.update { com.booknext.app.ui.reader.look.Scenes.toggle(it, s, on) }
+    fun updateBook(f: (com.booknext.app.ui.reader.look.BookLook) -> com.booknext.app.ui.reader.look.BookLook) {
+        val id = _book.value?.bookId ?: return
+        val before = _bookLook.value
+        _bookLook.value = lookStore.updateBook(id, f)
+        if (before.zh != _bookLook.value.zh || before.zhPhrases != _bookLook.value.zhPhrases) refreshZh()
+    }
+
+    // ── PDF：原版 / 电子书（重排）两种形态（设计文档 §四） ──
+    data class PdfInfo(
+        val kind: com.booknext.app.pdf.reflow.PdfKind? = null,
+        val reason: String? = null,
+        /** original / reflow */
+        val form: String = "original",
+        val reflow: File? = null,
+        val starts: List<Int> = emptyList(),
+        val progress: Float? = null,
+        val error: String? = null,
+    )
+    private val _pdf = MutableStateFlow<PdfInfo?>(null)
+    val pdf: StateFlow<PdfInfo?> = _pdf
+    private var reflowJob: Job? = null
+
+    private fun startPdf(file: File) {
+        val b = _book.value ?: return
+        val bl = _bookLook.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val kind = bl.pdfKind?.let { k -> runCatching { com.booknext.app.pdf.reflow.PdfKind.valueOf(k) }.getOrNull() }
+                ?: com.booknext.app.pdf.PdfReflow.classify(file).kind.also { k ->
+                    _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(pdfKind = k.name) }
+                }
+            val form = _bookLook.value.pdfForm ?: if (kind == com.booknext.app.pdf.reflow.PdfKind.TEXT) "reflow" else "original"
+            val cached = com.booknext.app.pdf.PdfReflow.cached(appContext, b.bookId)
+            _pdf.value = PdfInfo(kind = kind, reason = reasonOf(kind), form = if (cached != null) form else "original",
+                reflow = cached?.first, starts = cached?.second ?: emptyList())
+            if (form == "reflow" && kind.canReflow && cached == null) buildReflow(file, switchWhenDone = true)
+            if (_pdf.value?.form == "reflow") refreshZh()
+        }
+    }
+
+    private fun reasonOf(k: com.booknext.app.pdf.reflow.PdfKind): String? = when (k) {
+        com.booknext.app.pdf.reflow.PdfKind.SCAN -> "这是扫描版 PDF（页面是图片，没有文字层），只能看原版"
+        com.booknext.app.pdf.reflow.PdfKind.GARBLED -> "这本 PDF 的文字层是乱码，转成电子书会看不懂，只能看原版"
+        else -> null
+    }
+
+    private fun buildReflow(file: File, switchWhenDone: Boolean) {
+        val b = _book.value ?: return
+        if (reflowJob?.isActive == true) return
+        reflowJob = viewModelScope.launch(Dispatchers.IO) {
+            _pdf.value = (_pdf.value ?: PdfInfo()).copy(progress = 0f, error = null)
+            try {
+                val (epub, starts) = com.booknext.app.pdf.PdfReflow.build(appContext, file, b.bookId, b.title, b.author) { p ->
+                    _pdf.value = _pdf.value?.copy(progress = p)
+                }
+                val wantReflow = (_bookLook.value.pdfForm ?: "reflow") == "reflow"
+                val cur = _pdf.value ?: PdfInfo()
+                if (switchWhenDone && wantReflow) {
+                    val page = _progress.value.toIntOrNull() ?: 0
+                    _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(altPos = com.booknext.app.pdf.reflow.ReflowLayout.sectionForPage(starts, page)) }
+                    _pdf.value = cur.copy(form = "reflow", reflow = epub, starts = starts, progress = null)
+                    _message.value = "已转换为电子书，可以点顶栏「原版」切回去"
+                    refreshZh()
+                } else {
+                    _pdf.value = cur.copy(reflow = epub, starts = starts, progress = null)
+                }
+            } catch (e: Throwable) {
+                android.util.Log.w("BookNext", "PDF 重排失败", e)
+                _pdf.value = _pdf.value?.copy(progress = null, error = e.message, form = "original")
+                _message.value = "转换电子书失败：${e.message ?: e.javaClass.simpleName}，先显示原版"
+            }
+        }
+    }
+
+    /** 顶栏「电子书 / 原版」：停在同一段附近（按页对齐） */
+    fun togglePdfForm() {
+        val info = _pdf.value ?: return
+        val b = _book.value ?: return
+        val file = (state.value as? ReaderState.Ready)?.file ?: return
+        if (info.form == "reflow") {
+            val page = info.starts.getOrNull(_bookLook.value.altPos.coerceAtLeast(0)) ?: (_progress.value.toIntOrNull() ?: 0)
+            savePageProgress(page)
+            _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(pdfForm = "original") }
+            _pdf.value = info.copy(form = "original")
+        } else {
+            if (info.kind?.canReflow == false) return
+            _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(pdfForm = "reflow") }
+            if (info.reflow != null) {
+                val page = _progress.value.toIntOrNull() ?: 0
+                _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(altPos = com.booknext.app.pdf.reflow.ReflowLayout.sectionForPage(info.starts, page)) }
+                _pdf.value = info.copy(form = "reflow")
+                refreshZh()
+            } else buildReflow(file, switchWhenDone = true)
+        }
+    }
+
+    /** 电子书形态里读到第 [idx] 个文件：记下来，并把原版页码同步过去（书架进度、切回原版都用它） */
+    fun onReflowPosition(idx: Int) {
+        val b = _book.value ?: return
+        val info = _pdf.value ?: return
+        if (_bookLook.value.altPos != idx) _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(altPos = idx) }
+        info.starts.getOrNull(idx)?.let { savePageProgress(it) }
+    }
+
+    // ── 繁简转换（设计文档 §九） ───────────────────────────
+    private val _zhFile = MutableStateFlow<File?>(null)
+    /** 转换后的 EPUB；null = 显示原文（或还在转换） */
+    val zhFile: StateFlow<File?> = _zhFile
+    private val _zhProgress = MutableStateFlow<Float?>(null)
+    val zhProgress: StateFlow<Float?> = _zhProgress
+    private val _zhAsk = MutableStateFlow(false)
+    /** 繁体为主的书：提示一次要不要转简体 */
+    val zhAsk: StateFlow<Boolean> = _zhAsk
+    private var zhJob: Job? = null
+
+    fun dismissZhAsk(convert: Boolean) {
+        _zhAsk.value = false
+        updateBook { it.copy(zhAsked = true, zh = if (convert) com.booknext.app.util.zh.ZhMode.TO_SIMP.key else it.zh) }
+    }
+
+    /** 当前要显示的 EPUB（原书或 PDF 重排结果），繁简转换以它为源 */
+    private fun zhSource(): Pair<File, String>? {
+        val s = state.value as? ReaderState.Ready ?: return null
+        val p = _pdf.value
+        return when {
+            s.format.equals("pdf", true) && p?.form == "reflow" && p.reflow != null -> p.reflow to "r${com.booknext.app.pdf.PdfReflow.VERSION}"
+            s.format.equals("epub", true) -> s.file to "o"
+            else -> null
+        }
+    }
+
+    fun refreshZh() {
+        val b = _book.value ?: return
+        val mode = com.booknext.app.util.zh.ZhMode.of(_bookLook.value.zh)
+        zhJob?.cancel()
+        val src = zhSource()
+        if (mode == com.booknext.app.util.zh.ZhMode.NONE || src == null) { _zhFile.value = null; _zhProgress.value = null; return }
+        val phr = if (_bookLook.value.zhPhrases) "p" else "n"
+        val out = File(appContext.filesDir, "zh/${b.bookId}_${src.second}_${mode.key}${phr}_d${com.booknext.app.util.zh.Zh.DICT_VERSION}.epub")
+        if (out.exists() && out.length() > 0) { _zhFile.value = out; _zhProgress.value = null; return }
+        _zhFile.value = null
+        zhJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                _zhProgress.value = 0f
+                val conv = zhLoader(appContext).converter(mode, _bookLook.value.zhPhrases) ?: return@launch
+                com.booknext.app.util.zh.Zh.convertEpub(src.first, out, conv) { _zhProgress.value = it }
+                _zhFile.value = out
+            } catch (e: Exception) {
+                out.delete()
+                _message.value = "繁简转换失败：${e.message}"
+            } finally {
+                _zhProgress.value = null
+            }
+        }
+    }
+
+    fun searchVariants(q: String): List<String> = try { zhLoader(appContext).variants(q) } catch (_: Exception) { listOf(q) }
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message
+    fun consumeMessage() { _message.value = null }
+
+    private var lastPercent = -1f
+    fun savePercent(p: Float) {
+        val id = _book.value?.bookId ?: return
+        if (kotlin.math.abs(p - lastPercent) < 0.005f) return
+        lastPercent = p
+        viewModelScope.launch(Dispatchers.IO) { bookRepository.updatePercent(id, p.coerceIn(0f, 1f)) }
+    }
+
+    /** 竖排、繁体自动判断（只读 EPUB 里的 OPF / CSS / 前几章文字） */
+    private fun probeEpub(file: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                java.util.zip.ZipFile(file).use { z ->
+                    val names = z.entries().toList().map { it.name }
+                    fun read(n: String, max: Int = 200_000): String = z.getInputStream(z.getEntry(n)).use { ins ->
+                        val buf = ByteArray(max); var off = 0
+                        while (off < max) { val r = ins.read(buf, off, max - off); if (r <= 0) break; off += r }
+                        String(buf, 0, off, Charsets.UTF_8)
+                    }
+                    val opf = names.firstOrNull { it.endsWith(".opf", true) }?.let { read(it) } ?: ""
+                    val rtl = Regex("page-progression-direction\\s*=\\s*[\"']rtl", RegexOption.IGNORE_CASE).containsMatchIn(opf)
+                    val vcss = names.filter { it.endsWith(".css", true) }.take(10).any { n ->
+                        read(n).contains(Regex("writing-mode\\s*:\\s*vertical-rl|-epub-writing-mode\\s*:\\s*vertical-rl", RegexOption.IGNORE_CASE))
+                    }
+                    val lang = Regex("<dc:language[^>]*>([^<]+)<", RegexOption.IGNORE_CASE).find(opf)?.groupValues?.get(1)?.trim()?.lowercase() ?: ""
+                    val cjkVert = lang in setOf("zh-hant", "zh-tw", "zh-hk", "ja", "ja-jp") && vcss
+                    _autoVertical.value = rtl || vcss || cjkVert
+                    if (!_bookLook.value.zhAsked && _bookLook.value.zh == "none") {
+                        val sample = names.filter { it.endsWith(".xhtml", true) || it.endsWith(".html", true) || it.endsWith(".htm", true) }
+                            .filterNot { it.contains("nav", true) || it.contains("toc", true) }.take(4)
+                            .joinToString(" ") { read(it, 40_000).replace(Regex("<[^>]+>"), " ") }.take(6000)
+                        if (zhLoader(appContext).traditionalRatio(sample) > 0.2f) _zhAsk.value = true
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("BookNext", "EPUB 探测失败: ${e.message}")
+            }
+        }
+    }
+
+    companion object {
+        @Volatile private var loader: com.booknext.app.util.zh.Zh.Loader? = null
+        fun zhLoader(ctx: android.content.Context): com.booknext.app.util.zh.Zh.Loader =
+            loader ?: synchronized(this) {
+                loader ?: com.booknext.app.util.zh.Zh.Loader { name -> ctx.assets.open("opencc/$name") }.also { loader = it }
+            }
+    }
 
     private val _state = MutableStateFlow<ReaderState>(ReaderState.Idle)
     val state: StateFlow<ReaderState> = _state
@@ -182,9 +403,16 @@ class ReaderViewModel @Inject constructor(
                 _book.value = prepared.book
                 _progress.value = prepared.book.progress
                 _bookmarks.value = uiPrefs.observeBookmarks(bookId).first()
+                _bookLook.value = lookStore.book(bookId)
                 sessionStartMs = System.currentTimeMillis()
                 sessionStartProgress = prepared.book.readingPercent
                 _state.value = ReaderState.Ready(prepared.file, prepared.format)
+                when (prepared.format.lowercase()) {
+                    "pdf" -> startPdf(prepared.file)
+                    "epub" -> { probeEpub(prepared.file); refreshZh() }
+                }
+                // 预先在后台加载繁简词库，搜索时同时匹配简繁写法不用等
+                launch { runCatching { zhLoader(appContext).variants("书") } }
             } catch (e: Exception) {
                 _state.value = ReaderState.Error(e.message ?: "加载失败")
             }

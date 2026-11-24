@@ -10,7 +10,12 @@ import com.booknext.app.util.BookFormat
 import com.booknext.app.util.BookName
 import com.booknext.app.util.MobiBook
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -19,6 +24,9 @@ import java.security.MessageDigest
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** 打开某本书的请求（nonce 让同一本书连着打开两次也能生效） */
+data class OpenBookRequest(val bookId: String, val nonce: Long = System.nanoTime())
 
 /**
  * 把一本书导入本地书库：
@@ -44,6 +52,59 @@ class BookImporter @Inject constructor(
     }
 
     private val booksDir: File get() = File(context.filesDir, "local_books").apply { mkdirs() }
+
+    // ── 「用其他应用打开」的后台队列 ────────────────────────────────
+    // 导入放在 App 级别的协程里跑，不跟界面走：导入途中转屏、界面重建都不会中断，
+    // 新界面起来后照样能拿到「打开这本书」的请求。
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy
+
+    private val _openRequest = MutableStateFlow<OpenBookRequest?>(null)
+    val openRequest: StateFlow<OpenBookRequest?> = _openRequest
+    fun consumeOpenRequest() { _openRequest.value = null }
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message
+    fun consumeMessage() { _message.value = null }
+
+    /** 外部打开的书：导入后只有一本就直接打开，多本只提示数量 */
+    fun enqueue(uris: List<Uri>, debugFile: File?, title: String?, author: String?) {
+        val single = uris.size + (if (debugFile != null) 1 else 0) == 1
+        android.util.Log.i("BookImporter", "收到打开请求：${uris.size} 个文件，测试文件=${debugFile?.name}")
+        _busy.value = true
+        scope.launch {
+            val results = mutableListOf<Result>()
+            try {
+                if (debugFile != null) {
+                    results += if (debugFile.exists()) importFile(debugFile, title, author)
+                    else Result.Failed("测试文件不存在：${debugFile.name}")
+                }
+                for (u in uris) {
+                    results += importUri(u, if (single) title else null, if (single) author else null)
+                }
+            } finally {
+                _busy.value = false
+            }
+            results.forEach { android.util.Log.i("BookImporter", "导入结果：$it") }
+            val opened = results.mapNotNull { it.bookId }
+            val failed = results.filterIsInstance<Result.Failed>()
+            if (single) {
+                when (val r = results.firstOrNull()) {
+                    is Result.Existing -> _message.value = "这本书已在书架上，接着上次的进度读"
+                    is Result.Failed -> _message.value = r.message
+                    else -> Unit
+                }
+                opened.firstOrNull()?.let { _openRequest.value = OpenBookRequest(it) }
+            } else {
+                _message.value = buildString {
+                    append("已加入书架 ${opened.size} 本")
+                    if (failed.isNotEmpty()) append("，${failed.size} 本失败：${failed.first().message}")
+                }
+            }
+        }
+    }
 
     suspend fun importUri(uri: Uri, title: String? = null, author: String? = null): Result =
         withContext(Dispatchers.IO) {

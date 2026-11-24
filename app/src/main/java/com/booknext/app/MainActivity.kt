@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import com.booknext.app.data.importer.BookImporter
+import com.booknext.app.data.importer.OpenBookRequest
 import com.booknext.app.data.repository.BookRepository
 import androidx.compose.ui.graphics.Color
 import androidx.fragment.app.FragmentActivity
@@ -49,9 +50,6 @@ sealed class Overlay {
     data object Bookmarks : Overlay()
 }
 
-/** 打开某本书的请求（nonce 让同一本书连着打开两次也能生效） */
-data class OpenBookRequest(val bookId: String, val nonce: Long = System.nanoTime())
-
 /** BookNext Cloud「用 BookNext 打开」时可以顺带传书名和作者，书名和书库里保持一致 */
 const val EXTRA_TITLE = "com.booknext.extra.TITLE"
 const val EXTRA_AUTHOR = "com.booknext.extra.AUTHOR"
@@ -66,9 +64,6 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var uiPrefs: UiPrefs
     @Inject lateinit var bookImporter: BookImporter
     @Inject lateinit var bookRepository: BookRepository
-
-    private val openRequest = mutableStateOf<OpenBookRequest?>(null)
-    private val importing = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,6 +92,15 @@ class MainActivity : FragmentActivity() {
             val blueLight by uiPrefs.blueLight.collectAsState(initial = false)
             val blueLightAmount by uiPrefs.blueLightAmount.collectAsState(initial = 0.3f)
             val scope = rememberCoroutineScope()
+            val importBusy by bookImporter.busy.collectAsState()
+            val openRequest by bookImporter.openRequest.collectAsState()
+            val importMessage by bookImporter.message.collectAsState()
+            LaunchedEffect(importMessage) {
+                importMessage?.let {
+                    toast(it)
+                    bookImporter.consumeMessage()
+                }
+            }
 
             BookNextTheme(
                 themeId = themeId,
@@ -114,10 +118,10 @@ class MainActivity : FragmentActivity() {
                             },
                             blueLight = blueLight,
                             blueLightAmount = blueLightAmount,
-                            openRequest = openRequest.value,
-                            onOpenRequestHandled = { openRequest.value = null },
+                            openRequest = openRequest,
+                            onOpenRequestHandled = { bookImporter.consumeOpenRequest() },
                         )
-                        if (importing.value) ImportingOverlay()
+                        if (importBusy) ImportingOverlay()
                     }
                 }
             }
@@ -141,39 +145,8 @@ class MainActivity : FragmentActivity() {
         // 只给测试版用：虚拟手机测试把示例书放在 files/debug_import/ 里，用文件名触发导入
         val debugName = if (BuildConfig.DEBUG) intent.getStringExtra("debug_import_name") else null
         if (uris.isEmpty() && debugName.isNullOrBlank()) return
-        val hintTitle = intent.getStringExtra(EXTRA_TITLE)
-        val hintAuthor = intent.getStringExtra(EXTRA_AUTHOR)
-        val single = uris.size + (if (debugName.isNullOrBlank()) 0 else 1) == 1
-
-        importing.value = true
-        lifecycleScope.launch {
-            val results = mutableListOf<BookImporter.Result>()
-            if (!debugName.isNullOrBlank()) {
-                val f = File(File(filesDir, "debug_import"), File(debugName).name)
-                results += if (f.exists()) bookImporter.importFile(f, hintTitle, hintAuthor)
-                else BookImporter.Result.Failed("测试文件不存在：${f.name}")
-            }
-            for (u in uris) {
-                results += bookImporter.importUri(u, if (single) hintTitle else null, if (single) hintAuthor else null)
-            }
-            importing.value = false
-
-            val opened = results.mapNotNull { it.bookId }
-            val failed = results.filterIsInstance<BookImporter.Result.Failed>()
-            if (single) {
-                when (val r = results.firstOrNull()) {
-                    is BookImporter.Result.Existing -> toast("这本书已在书架上，接着上次的进度读")
-                    is BookImporter.Result.Failed -> toast(r.message)
-                    else -> Unit
-                }
-                opened.firstOrNull()?.let { openRequest.value = OpenBookRequest(it) }
-            } else {
-                toast(buildString {
-                    append("已加入书架 ${opened.size} 本")
-                    if (failed.isNotEmpty()) append("，${failed.size} 本失败：${failed.first().message}")
-                })
-            }
-        }
+        val debugFile = debugName?.takeIf { it.isNotBlank() }?.let { File(File(filesDir, "debug_import"), File(it).name) }
+        bookImporter.enqueue(uris, debugFile, intent.getStringExtra(EXTRA_TITLE), intent.getStringExtra(EXTRA_AUTHOR))
     }
 
     private fun toast(msg: String) {
@@ -240,10 +213,13 @@ fun MainDrawerScaffold(
 
     when (val overlay = currentOverlay) {
         is Overlay.Reader -> {
-            com.booknext.app.ui.reader.ReaderScreen(
-                bookId = overlay.bookId,
-                onBack = { popOverlay() },
-            )
+            // 换书时整个阅读器重新创建，不沿用上一本书的界面状态
+            key(overlay.bookId) {
+                com.booknext.app.ui.reader.ReaderScreen(
+                    bookId = overlay.bookId,
+                    onBack = { popOverlay() },
+                )
+            }
             return
         }
         is Overlay.Settings -> {

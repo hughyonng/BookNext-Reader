@@ -218,6 +218,8 @@ OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密
 
 # ---------------------------------------------------------------- 0. 模拟器准备
 adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+# 阅读器会进入全屏，系统第一次会弹「Viewing full screen」提示，挡住返回键：直接标记为已确认
+adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
 time.sleep(20)
 
 # ---------------------------------------------------------------- 1. 正式版（混淆）：能启动到书架（只有打了正式版时才测）
@@ -293,8 +295,8 @@ time.sleep(3)
 # ---------------------------------------------------------------- 3. P2：导入与阅读
 DEBUG_DIR = f"/data/data/{PKG}/files/debug_import"
 ERR_WORDS = ["失败", "找不到这本书", "不支持", "暂不", "无法打开", "DRM", "出错"]
-SAMPLES = [("10-导入EPUB", "sample.epub"), ("11-导入PDF", "pdfsample.pdf"),
-           ("12-导入TXT", "txtsample.txt"), ("13-导入MOBI", "sample.mobi")]
+SAMPLES = [("10-导入EPUB", "sample.epub", "测试电子书"), ("11-导入PDF", "pdfsample.pdf", "pdfsample"),
+           ("12-导入TXT", "txtsample.txt", "txtsample"), ("13-导入MOBI", "sample.mobi", "测试MOBI")]
 
 
 def put_sample(name):
@@ -311,10 +313,12 @@ def back_to_shelf():
     return find(text="我的书架") is not None
 
 
-def import_and_read(step, name):
+def import_and_read(step, name, title):
     put_sample(name)
     adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", "--es", "debug_import_name", name)
-    time.sleep(10)
+    # 等阅读器顶栏出现这本书的书名（最多 25 秒）；第一次打开 MOBI 要先转换，稍慢
+    got = wait_for(text=title, contains=True, timeout=25)
+    time.sleep(3)
     dismiss_system_dialogs()
     c = crash_log()
     shot(step)
@@ -332,19 +336,22 @@ def import_and_read(step, name):
     if find(text="我的书架"):
         failures.append(f"{step}：导入后没有进入阅读器")
         return False
+    if got is None:
+        failures.append(f"{step}：阅读器里没有显示「{title}」（可能还停在上一本书）")
+        return False
     notes.append(f"{step}：通过")
     return True
 
 
-for step, name in SAMPLES:
-    import_and_read(step, name)
+for step, name, title in SAMPLES:
+    import_and_read(step, name, title)
     if not back_to_shelf():
         warnings.append(f"{step}：返回后没有回到书架")
         adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
         time.sleep(3)
 
 # 同一本再导入一次：不应该多出一本
-import_and_read("14-再次导入EPUB", "sample.epub")
+import_and_read("14-再次导入EPUB", "sample.epub", "测试电子书")
 back_to_shelf()
 
 # 列表视图核对书名（网格视图只显示封面）

@@ -1,0 +1,16 @@
+*.apk
+*.aab
+*.p12
+*.jks
+*.keystore
+apk/
+build/
+.gradle/
+.kotlin/
+.idea/
+*.iml
+local.properties
+build_err.txt
+build_log*.txt
+code.lnk
+captures/

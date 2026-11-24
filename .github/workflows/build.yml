@@ -1,0 +1,152 @@
+# BookNext（阅读器）自动打包与测试：推送到 main 后在 GitHub 的服务器上
+#   1. build：单元测试 + 打包测试版；需要时再打正式版（开了混淆，光混淆就要 10 分钟左右）
+#   2. emulator：在虚拟手机（Android 14 模拟器）上安装、启动、点开各个页面并截图，任何一步闪退都判失败
+# 平时推送只打测试版（约 8～10 分钟）。要正式版（装到手机上用）时二选一：
+#   - Actions 页面 → Build APK → Run workflow（默认勾选「打正式版」）
+#   - 提交说明里带 [release]
+# 只改了 Markdown、文本或安装脚本时不运行。
+# 版本号 versionCode = 运行编号 + 100（大于旧 2.1 的 2，覆盖安装不会报「版本降级」）。
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '**.bat'
+      - '**.txt'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: '同时打正式版（混淆，较慢）'
+        type: boolean
+        default: true
+
+env:
+  RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) || contains(github.event.head_commit.message, '[release]') }}
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装 Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 计算版本号
+        run: echo "VC=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_ENV"
+
+      - name: 单元测试
+        run: gradle testDebugUnitTest -PversionCode=$VC --no-daemon --stacktrace
+
+      - name: 打包测试版
+        run: gradle assembleDebug -PversionCode=$VC --no-daemon --stacktrace
+
+      - name: 打包正式版（混淆）
+        if: env.RELEASE == 'true'
+        run: gradle assembleRelease -PversionCode=$VC --no-daemon --stacktrace
+
+      - name: 混淆缺少的规则（打包失败时看这里）
+        if: failure() && env.RELEASE == 'true'
+        run: cat app/build/outputs/mapping/release/missing_rules.txt 2>/dev/null || echo "没有 missing_rules.txt"
+
+      - name: 保存测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: 整理安装包
+        run: |
+          mkdir -p debug
+          cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" debug/BookNext-debug.apk
+          if [ "$RELEASE" = "true" ]; then
+            mkdir -p out
+            cp "$(ls app/build/outputs/apk/release/*.apk | head -1)" out/BookNext.apk
+            echo "versionCode=$VC" > out/version.txt
+          fi
+          ls -l debug out 2>/dev/null || true
+
+      - name: 上传正式版 APK
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BookNext-apk
+          path: out/
+          retention-days: 30
+
+      - name: 上传测试版 APK（虚拟手机用）
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk
+          path: debug/
+          retention-days: 3
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载正式版 APK
+        if: env.RELEASE == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: BookNext-apk
+          path: out
+
+      - name: 下载测试版 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: debug-apk
+          path: debug
+
+      - name: 启用硬件加速（KVM）
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 在虚拟手机上安装、启动并点开各个页面
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
+          script: python3 .github/scripts/smoke.py
+
+      - name: 保存截图和日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screens
+          path: smoke-out/
+          retention-days: 14
+          if-no-files-found: ignore

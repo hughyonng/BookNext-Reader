@@ -9,6 +9,12 @@ plugins {
 // 版本号：GitHub Actions 打包时传 -PversionCode=<运行编号 + 100>；本机打包默认 2
 val ciVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
 
+// 正式签名：GitHub 上由仓库加密变量提供（见 .github/workflows/build.yml）；本机没有时退回调试签名。
+// 证书备份在 G:\code\.secrets\booknext-reader-release.p12（口令在同目录的 .txt），丢了就不能覆盖安装新版本。
+val ksFile: String? = System.getenv("ANDROID_KS_FILE")?.takeIf { it.isNotBlank() }
+val ksPass: String? = System.getenv("ANDROID_KS_PASS")
+val ksAlias: String? = System.getenv("ANDROID_KEY_ALIAS")
+
 android {
     namespace = "com.booknext.app"
     compileSdk = 35
@@ -22,6 +28,19 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            if (ksFile != null) {
+                storeFile = file(ksFile)
+                storeType = "pkcs12"
+                keyAlias = ksAlias
+                // PKCS12 证书库里，私钥和证书库共用同一个口令
+                storePassword /* 证书库口令 */ = ksPass
+                keyPassword /* 私钥口令 */ = ksPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -30,8 +49,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // 暂时用调试签名，保证正式版能装到虚拟手机上验证混淆；正式签名证书在 P4 阶段加
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (ksFile != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
 

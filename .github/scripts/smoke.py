@@ -214,6 +214,25 @@ def drawer_go(label):
     return True
 
 
+def view_via_media(step, name, title, mime="application/epub+zip"):
+    """真正走「用其他应用打开」：把书放进手机的「下载」目录，拿到 content:// 地址后用 VIEW 打开。
+    虚拟手机上这条路不一定走得通（shell 能不能读媒体库因系统而异），走不通只记警告；闪退照样判失败。"""
+    remote = f"/sdcard/Download/{name}"
+    adb("push", f"samples/{name}", remote)
+    time.sleep(3)
+    out = adb("shell", f"content query --uri content://media/external/downloads --projection _id:_display_name --where \"_display_name='{name}'\"")
+    m = re.search(r"_id=(\d+)", out)
+    if not m:
+        warnings.append(f"{step}：媒体库里查不到 {name}（{out.strip()[:80]}），跳过")
+        return
+    uri = f"content://media/external/downloads/{m.group(1)}"
+    adb("logcat", "-c")
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", mime, "-d", uri,
+        "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
+    got = wait_for(text=title, contains=True, timeout=30)
+    check(step, got is not None)
+
+
 SHELF = ["我的书架"]
 OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密钥"]
 
@@ -231,6 +250,10 @@ if os.path.exists("out/BookNext.apk"):
     check("00-正式版-启动", wait_any(SHELF, timeout=45) is not None, fatal=True)
     if failures:
         finish()
+    # 混淆后的正式版也要能真正打开书（Readium / 文件导入有没有被混淆坏）
+    view_via_media("00b-正式版-用其他应用打开EPUB", "sample.epub", "测试电子书")
+    back()
+    view_via_media("00c-正式版-用其他应用打开MOBI", "sample.mobi", "测试MOBI", "application/x-mobipocket-ebook")
     adb("uninstall", PKG)
 else:
     notes.append("00-正式版：这次没打正式版，跳过")
@@ -473,5 +496,9 @@ if m:
         notes.append("15-书架列表：4 本书都在，没有重复")
 else:
     warnings.append("15-书架列表：找不到布局按钮")
+
+# 真实的「用其他应用打开」（content://）
+back_to_shelf()
+view_via_media("16-用其他应用打开TXT", "txtsample.txt", "txtsample", "text/plain")
 
 finish()

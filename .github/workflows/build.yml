@@ -60,9 +60,31 @@ jobs:
       - name: 打包测试版
         run: gradle assembleDebug -PversionCode=$VC --no-daemon --stacktrace
 
-      - name: 打包正式版（混淆）
+      - name: 准备签名证书
         if: env.RELEASE == 'true'
+        env:
+          KS_B64: ${{ secrets.ANDROID_KS_B64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then echo "::error::仓库里缺少 ANDROID_KS_B64"; exit 1; fi
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "ANDROID_KS_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: 打包正式版（混淆、正式签名）
+        if: env.RELEASE == 'true'
+        env:
+          ANDROID_KS_PASS: ${{ secrets.ANDROID_KS_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: gradle assembleRelease -PversionCode=$VC --no-daemon --stacktrace
+
+      - name: 校验正式版签名
+        if: env.RELEASE == 'true'
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/verify.txt" 2>&1 || { cat "$RUNNER_TEMP/verify.txt"; exit 1; }
+          grep -iE "verified using v2|certificate SHA-256" "$RUNNER_TEMP/verify.txt"
+          # 必须是正式证书（G:\code\.secrets\booknext-reader-release.p12），防止误用调试签名发出去
+          grep -qi "6c5c26cda60cf26728e670affbd13287e557db81ed5a9db8b3abb9bc25cfca2e" "$RUNNER_TEMP/verify.txt" || { echo "::error::签名证书不对"; exit 1; }
 
       - name: 混淆缺少的规则（打包失败时看这里）
         if: failure() && env.RELEASE == 'true'

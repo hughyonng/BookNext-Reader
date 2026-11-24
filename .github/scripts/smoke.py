@@ -146,8 +146,10 @@ def check(name, ok, fatal=False):
     shot(name)
     if c:
         failures.append(f"{name}：App 闪退")
-        with open(f"{OUT}/crash.txt", "w") as f:
-            f.write(c)
+        with open(f"{OUT}/crash.txt", "a") as f:
+            f.write(f"===== {name}\n{c}\n")
+        # 记下来以后清掉，免得后面每一步都把同一次闪退再算一遍
+        adb("logcat", "-b", "crash", "-c")
         return False
     if not ok:
         (failures if fatal else warnings).append(f"{name}：没有找到预期的界面")
@@ -219,13 +221,22 @@ def view_via_media(step, name, title, mime="application/epub+zip"):
     虚拟手机上这条路不一定走得通（shell 能不能读媒体库因系统而异），走不通只记警告；闪退照样判失败。"""
     remote = f"/sdcard/Download/{name}"
     adb("push", f"samples/{name}", remote)
-    time.sleep(3)
-    out = adb("shell", f"content query --uri content://media/external/downloads --projection _id:_display_name --where \"_display_name='{name}'\"")
-    m = re.search(r"_id=(\d+)", out)
-    if not m:
+    # 让媒体库收录这个文件（不同系统版本做法不同，都试一下）
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote}")
+    uri, out = None, ""
+    for _ in range(5):
+        time.sleep(3)
+        for coll in ("downloads", "file"):
+            out = adb("shell", f"content query --uri content://media/external/{coll} --projection _id --where \"_display_name='{name}'\"")
+            m = re.search(r"_id=(\d+)", out)
+            if m:
+                uri = f"content://media/external/{coll}/{m.group(1)}"
+                break
+        if uri:
+            break
+    if not uri:
         warnings.append(f"{step}：媒体库里查不到 {name}（{out.strip()[:80]}），跳过")
         return
-    uri = f"content://media/external/downloads/{m.group(1)}"
     adb("logcat", "-c")
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", mime, "-d", uri,
         "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
@@ -369,8 +380,9 @@ def import_and_read(step, name, title):
     shot(step)
     if c:
         failures.append(f"{step}：App 闪退")
-        with open(f"{OUT}/crash.txt", "w") as f:
-            f.write(c)
+        with open(f"{OUT}/crash.txt", "a") as f:
+            f.write(f"===== {step}\n{c}\n")
+        adb("logcat", "-b", "crash", "-c")
         return False
     root = dump()
     texts = [n.get("text", "") for n in root.iter("node")] if root is not None else []

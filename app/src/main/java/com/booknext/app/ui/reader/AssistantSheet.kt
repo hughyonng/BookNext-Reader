@@ -418,7 +418,9 @@ fun AssistantSheet(vm: AssistantViewModel, onDismiss: () -> Unit, onOpenAiSettin
     val toast by vm.toast.collectAsState()
     val ctx = LocalContext.current
     LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    // 直接打开「解读」（内容多，含三步配置）时一开始就全高；从翻译切过去时再拉高
+    val startFull = remember { tab == "explain" }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = startFull)
     // 解读页（尤其是三步配置）内容多：切过去时自动拉高面板
     LaunchedEffect(tab) { if (tab == "explain") runCatching { sheet.expand() } }
     ModalBottomSheet(onDismissRequest = { vm.close(); onDismiss() }, sheetState = sheet) {

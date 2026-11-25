@@ -927,6 +927,40 @@ def save_dump(name):
     open(f"{OUT}/{name}.xml", "w").write(x)
 
 
+def last_selection_center():
+    """App 日志里最后一次「选中文字」的位置（相对正文区域）换成屏幕坐标：长按会吸附到最近的字，点划线要点在字上"""
+    log = adb("logcat", "-d", "-s", "BookNext:I")
+    m = None
+    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)", log):
+        pass
+    top = None
+    for t in re.finditer(r"容器=\d+,(\d+)", log):
+        top = int(t.group(1))
+    if not m:
+        return None
+    l, t_, r, b = (float(v) for v in m.groups())
+    return (int((l + r) / 2), int((t_ + b) / 2) + (top if top is not None else 0))
+
+
+def sheet_bounds():
+    n = find_node(desc="阅读助手")
+    if n is None:
+        return None
+    return tuple(map(int, re.findall(r"\d+", n.get("bounds"))))
+
+
+def sheet_swipe_up():
+    """只在面板里面往上拖（拖到面板外面的灰色区域会把面板关掉）"""
+    b = sheet_bounds()
+    if not b:
+        return
+    x1, y1, x2, y2 = b
+    y_from = min(y2 - 60, int(H * 0.85))
+    y_to = max(y1 + 120, y_from - int(H * 0.3))
+    if y_from - y_to > 80:
+        swipe(W // 2, y_from, W // 2, y_to)
+
+
 def long_press(p, ms=1500):
     adb("shell", "input", "swipe", str(p[0]), str(p[1]), str(p[0]), str(p[1]), str(ms))
     time.sleep(2)
@@ -1029,8 +1063,9 @@ if ok:
     # 点已有的划线：同一个菜单，带勾和删除
     hide_toolbar()
     save_dump("84a-点划线前")
-    print("84 点划线位置", pt)
-    tap(pt, 2.5)
+    hp = last_selection_center() or pt
+    print("84 点划线位置", hp, "（长按位置", pt, "）")
+    tap(hp, 2.5)
     d = wait_for(desc="删除划线", timeout=5)
     save_dump("84b-点划线后")
     shot("84-点已有划线")
@@ -1122,13 +1157,14 @@ if select_text(body_point()):
         for val in [FAKE_BASE, "fake-model", fake_ai.KEY]:
             # 找第一个还空着的输入框；被键盘挡住或在下面就在面板上半部往上拖一下
             target = None
+            empties = []
             for _ in range(4):
                 empties = sorted([center(n) for n in nodes() if "EditText" in n.get("class", "")
                                   and n.get("text", "") in ("", "sk-…", "接口地址", "模型")], key=lambda c: c[1])
                 if empties and empties[0][1] < H * 0.55:
                     target = empties[0]
                     break
-                swipe(W // 2, int(H * 0.45), W // 2, int(H * 0.2))
+                sheet_swipe_up()
             if target is None and empties:
                 target = empties[0]
             if target:
@@ -1144,7 +1180,7 @@ if select_text(body_point()):
             p = find(text="3. 连接")
             if p and p[1] < H * 0.55:
                 break
-            swipe(W // 2, int(H * 0.45), W // 2, int(H * 0.2))
+            sheet_swipe_up()
             p = find(text="3. 连接")
         tap(p, 1)
         # 边生成边显示：先看到前半段、还没看到【完】

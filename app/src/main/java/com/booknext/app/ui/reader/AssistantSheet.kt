@@ -178,6 +178,7 @@ class AssistantViewModel @Inject constructor(
         val target = Prompts.autoTarget(text, chosen)
         val cfg = config.value
         val wantAi = settings.engine == "ai"
+        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，引擎=${settings.engine}，AI 可用=${cfg.usable}")
         _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = if (wantAi && cfg.usable) "ai" else "google", loading = true)
         trJob = viewModelScope.launch {
             if (wantAi && cfg.usable) {
@@ -275,6 +276,7 @@ class AssistantViewModel @Inject constructor(
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
         val cfg = config.value
+        android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，模型 ${cfg.model}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null
         fun upd(t: ExplainTurn.() -> ExplainTurn) { _turns.value = _turns.value.mapIndexed { i, x -> if (i == idx) x.t() else x } }
@@ -330,8 +332,10 @@ class AssistantViewModel @Inject constructor(
         if (s.key.isNotBlank()) settings.saveKey(s.key)
         val cfg = settings.config.value
         _setup.value = s.copy(testing = true, message = null)
+        android.util.Log.i("BookNext", "三步配置提交：服务=${cfg.provider.id} 地址=${cfg.baseUrl} 模型=${cfg.model} 有Key=${cfg.hasKey}")
         viewModelScope.launch {
             val r = client.test(AiClient.Target(cfg.baseUrl, settings.key(), cfg.model))
+            android.util.Log.i("BookNext", "三步配置结果：${r.ok} ${r.message}")
             settings.setConnected(r.ok)
             _setup.value = _setup.value.copy(testing = false, ok = r.ok, message = r.message)
             if (r.ok) {

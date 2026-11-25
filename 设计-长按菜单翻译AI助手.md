@@ -187,6 +187,21 @@ API Key   [••••••••••••••••  👁  粘贴]      
   - 截图：两行菜单（浅色、深色）、翻译、查词、解读、三步配置、AI 助手设置、金句卡片 3 种版式。
 - 真实的 AI 服务由用户在真机上填 Key 后验证。
 
+
+## 七、实施情况（2026-11-25）
+| 设计 | 做法 / 文件 | 和设计的差别 |
+|---|---|---|
+| 一、长按只留一个菜单 | EPUB（含 PDF 电子书形态、TXT/MOBI 转成的电子书）：`EpubNavigatorFragment.Configuration(selectionActionModeCallback = NoSystemMenu)`（Readium 3.1.2，空菜单）；TXT 兜底阅读页：TextView 的 `customSelectionActionModeCallback` 清空菜单。共用 `ui/reader/SelectionMenu.kt` | 设置里的排序用「上移 / 下移」箭头，不是拖动 |
+| 划线三种样式 + 4 色 | Readium decorations 画在正文里：背景高亮、下划线用自带样式，波浪线是自定义 `WavyStyle` + HTML 模板（SVG 波浪背景）；存 `AnnotationEntity.type` = highlight / underline / wavy，`locatorJson` = Readium Locator | 点已有划线：自己用 JS 判断点中的是哪条（Readium 自带的点击回调在我们的触摸层下不触发） |
+| 选中本段、从这里朗读 | 注入 JS 扩大选区（XHTML 标签名是小写，判断不区分大小写）；朗读从选区所在句子读到本章末，`TtsController` 按句分段排队，可暂停 / 继续，`MiniTtsBar` | — |
+| 二、阅读助手面板 | `ui/reader/AssistantSheet.kt` + `AssistantViewModel`：查词 / 翻译按长度自动切换，译成（自动 + 9 种，记住），AI 不可用自动退回谷歌（`TranslatorService`）并提示，引擎切换，用其他应用（`ACTION_PROCESS_TEXT`，Manifest `<queries>`，长按固定），复制 / 重新翻译 / 存为想法；解读：流式、换问法 4 个、追问、复制 / 重新生成 / 存为想法（笔记页标「AI 解读」）；结果缓存在 Room 表 `ai_cache` | 三步配置里，选「Ollama / 自定义服务」时多出「接口地址」「模型」两栏（不填没法用） |
+| 不剧透 | `Prompts.contextBefore` 只取选区之前最多 1500 字（尽量从句首开始），不发选区之后的内容；单元测试覆盖 | — |
+| 三、AI 助手设置 | `ui/settings/AiAssistantScreen.kt`；8 个预设 `ai/AiProvider.kt`（地址和默认模型按官方文档核对）；Key 用 Android Keystore AES-GCM 加密（`ai/AiSettings.kt` 的 `KeyCrypto`），每个服务各记各的；`GET /models` 列模型；`AiErrors` 中文错误；高级：地址、翻译模型、详细程度、自定义要求、清缓存 | 明文 http：安卓的网络安全配置不能按网段放行，所以由代码把关（`AiNet` 只允许局域网 / 本机地址用 http） |
+| 备份排除 | AI 设置和 Key 在 SharedPreferences `ai_assistant` / `ai_keys`，系统自动备份规则只列了数据库和阅读设置，备份 zip 只导出书目、笔记和阅读外观 | — |
+| 四、金句卡片 | `ui/reader/QuoteCard.kt`：Canvas 画 3 种版式（简洁 / 书页 / 封面），封面色底，可加想法，MediaStore 保存到「图片/BookNext」、系统分享，同时存划线（设置 → 阅读 → 长按菜单里可关），超过 300 字提示 | — |
+| 数据库 | Room v5：`MIGRATION_4_5` 新建 `ai_cache`、`annotations` 加 `source` 列，原有数据全保留 | — |
+| 六、测试 | 单元测试：`AiTest.kt`、`SelectionMenuTest.kt`；虚拟手机：`smoke.py` 第 8 节（80～106 项）+ `fake_ai.py` 假服务 | 见 `开发进度.md` |
+
 ## 后续计划（用户 2026-11-25 13:46 定）
 本轮（长按菜单、阅读助手面板、AI 助手、金句卡片、从这里朗读）全部做完、测完、上线之后，按下面顺序做，本轮不插入：
 1. **离线翻译**：腾讯混元 Hy-MT2-1.8B 的 1.25bit / 2bit GGUF 模型；App 不内置模型，在 App 里下载后即可使用；需要接入 llama.cpp 原生代码（NDK）。

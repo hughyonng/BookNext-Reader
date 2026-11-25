@@ -386,6 +386,7 @@ fun EpubReaderScreen(
     touch.hasMarks = (bridge?.annotations ?: emptyList()).any { it.locatorJson.startsWith("{") }
     touch.onMarkTap = { id, rect ->
         val a = (bridge?.annotations ?: emptyList()).firstOrNull { it.id == id }
+        android.util.Log.i("BookNext", "点中划线 $id，找到=${a != null}，位置=$rect")
         if (a != null) { sel = null; tapped = a to rect }
     }
     // 划线显示在正文里（Readium decorations）；划线列表变了或换了文件就重新提交
@@ -769,6 +770,7 @@ private fun EpubReaderWrapper(
                         val dt = event.eventTime - downTime
                         val nav = epubNavigatorRef
                         val isTap = kotlin.math.abs(dx) < 12f && kotlin.math.abs(dy) < 12f && dt < 300L
+                        if (isTap) android.util.Log.i("BookNext", "轻点 x=${event.x.toInt()} y=${event.y.toInt()} 宽=${w.toInt()} 高=${h.toInt()} 有划线=${touch.hasMarks}")
                         if (touch.paged && downY < h * 0.25f && dy > h * 0.12f && kotlin.math.abs(dx) < w * 0.1f) {
                             // 正文顶部往下拉：加 / 取消书签
                             touch.onBookmark()
@@ -814,11 +816,12 @@ private fun EpubReaderWrapper(
                                 val dpr = wv.resources.displayMetrics.density
                                 val cx = (ex + cl[0] - wl[0]) / dpr
                                 val cy = (ey + cl[1] - wl[1]) / dpr
+                                android.util.Log.i("BookNext", "点划线判断：容器=${cl[0]},${cl[1]} 网页=${wl[0]},${wl[1]} dpr=$dpr → $cx,$cy")
                                 wv.evaluateJavascript(markHitJs(cx, cy)) { raw ->
                                     val j = parseJsJson(raw)
                                     val id = MiniJson.str(j?.get("id"))
                                     if (id == null) {
-                                        android.util.Log.i("BookNext", "点划线判断：" + (MiniJson.str(j?.get("dbg")) ?: raw))
+                                        android.util.Log.i("BookNext", "点划线判断：没点中 " + (MiniJson.str(j?.get("dbg")) ?: raw))
                                         doTap()
                                     }
                                     else {
@@ -1019,6 +1022,7 @@ private suspend fun openEpubPublication(
                                 val selection = runCatching { nav.currentSelection() }.getOrNull()
                                 val j = parseJsJson(runCatching { evalInPage(selCtxJs(0)) }.getOrNull())
                                 if (my != seq) return@launch
+                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字")
                                 onSelection(SelInfo(
                                     text = text.trim(),
                                     locatorJson = selection?.locator?.toJSON()?.toString() ?: "",

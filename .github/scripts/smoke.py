@@ -920,6 +920,13 @@ FAKE_BASE = "http://127.0.0.1:8765/v1"
 SYSTEM_MENU = ["Select all", "全选", "Share", "分享", "Web search", "网页搜索", "Paste", "粘贴"]
 
 
+def save_dump(name):
+    """把当前界面树原样存到 smoke-out/<name>.xml，查问题用"""
+    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    x = adb("shell", "cat", "/sdcard/ui.xml")
+    open(f"{OUT}/{name}.xml", "w").write(x)
+
+
 def long_press(p, ms=1500):
     adb("shell", "input", "swipe", str(p[0]), str(p[1]), str(p[0]), str(p[1]), str(ms))
     time.sleep(2)
@@ -992,6 +999,7 @@ def no_system_menu():
 go_home()
 open_book("80-打开EPUB-长按测试", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
 pt = body_point()
+print("80 长按位置", pt, "屏幕", W, H)
 ok = select_text(pt)
 check("81-长按菜单-只有一个（EPUB）", ok and no_system_menu(),
       "长按后没出现我们的长按菜单" if not ok else "界面上还有系统的选字菜单（%s）" % [w for w in SYSTEM_MENU if has_any([w], contains=False)])
@@ -1020,8 +1028,11 @@ if ok:
     toolbar_tool("83c-笔记面板里有划线", "笔记", ["黄 · 重点"])
     # 点已有的划线：同一个菜单，带勾和删除
     hide_toolbar()
+    save_dump("84a-点划线前")
+    print("84 点划线位置", pt)
     tap(pt, 2.5)
     d = wait_for(desc="删除划线", timeout=5)
+    save_dump("84b-点划线后")
     shot("84-点已有划线")
     if d:
         check("84-点已有划线出现删除", has_any(["（当前）"]), "当前颜色没有带勾")
@@ -1106,6 +1117,7 @@ if select_text(body_point()):
     if setup:
         tap_text("更多", wait=1.5)
         tap_text("自定义服务", wait=1.5)
+        save_dump("92a-三步配置-选了自定义服务")
         filled = 0
         for val in [FAKE_BASE, "fake-model", fake_ai.KEY]:
             # 找第一个还空着的输入框；被键盘挡住或在下面就在面板上半部往上拖一下
@@ -1125,6 +1137,8 @@ if select_text(body_point()):
         if filled < 3:
             warnings.append(f"92-三步配置：只填进了 {filled} 个输入框")
         shot("92b-三步配置-已填写")
+        save_dump("92b-三步配置-已填写")
+        print("92 假服务请求次数", dict(fake_ai.COUNTS))
         p = None
         for _ in range(4):
             p = find(text="3. 连接")
@@ -1146,6 +1160,8 @@ if select_text(body_point()):
                 break
             time.sleep(0.4)
         done = wait_any(["【完】"], timeout=20)
+        print("93 假服务请求次数", dict(fake_ai.COUNTS))
+        save_dump("93-解读")
         shot("93b-AI解读-完成")
         check("93-AI解读-边生成边显示", partial and done is not None, "没看到逐段出现的解读（partial=%s, done=%s）" % (partial, done is not None))
         if done:

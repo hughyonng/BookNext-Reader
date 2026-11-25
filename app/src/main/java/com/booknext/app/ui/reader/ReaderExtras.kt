@@ -74,6 +74,8 @@ class ReaderBridge(
     val charsPerMinute: Int,
     /** 搜索词的简繁两种写法 */
     val searchVariants: (String) -> List<String>,
+    /** 长按菜单的动作（见 SelectionMenu.kt） */
+    val selection: SelectionHandlers? = null,
 )
 
 val LocalReaderBridge = compositionLocalOf<ReaderBridge?> { null }

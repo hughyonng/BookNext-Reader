@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  联网规则：
+  - 系统只信任系统自带的证书（不信任用户自己装的证书）。
+  - 明文 http：安卓的网络安全配置不能按网段（192.168.x.x 等）放行，所以这里不在系统层面拦截，
+    改由 App 代码把关：AI 助手只允许局域网 / 本机地址用 http://（给电脑上的 Ollama 用，见 ai/AiClient.kt 的 AiNet），
+    其余地址一律要求 https://；翻译、在线更新等内置地址本来就全是 https。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

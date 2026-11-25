@@ -161,6 +161,10 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Overlay) -> Unit = {}, vm: AppSe
             SwitchRow("音量键翻页", "只在阅读页里有效", look.volumeKeys) { v -> vm.update { it.copy(volumeKeys = v) } }
             SwitchRow("正文边缘信息", "上下边距里淡色显示章节、时间、电量、进度", look.edgeInfo) { v -> vm.update { it.copy(edgeInfo = v) } }
             MeRow(Icons.Default.TouchApp, "点击区域", if (look.tapMode == "tb") "上 / 中 / 下" else "左 / 中 / 右") { onOpen(Overlay.TapZones) }
+            MeRow(Icons.Default.Menu, "长按菜单", "调整功能顺序、隐藏不用的") { onOpen(Overlay.SelectionMenu) }
+        }
+        Group("AI 助手") {
+            MeRow(Icons.Default.AutoAwesome, "AI 助手", "连接你自己的 AI 服务：翻译、查词、AI 解读") { onOpen(Overlay.AiAssistant) }
         }
         Group("朗读") {
             MeRow(Icons.Default.RecordVoiceOver, "系统朗读引擎设置", "BookNext 使用手机自带的文字转语音") {
@@ -281,7 +285,7 @@ fun LicensesScreen(onBack: () -> Unit) {
     )
     Page("关于与开源许可", onBack) {
         Text("BookNext ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
-        Text("纯本地阅读器：书都存在手机上，不联网也能用（翻译和检查更新除外）。", style = MaterialTheme.typography.bodyMedium,
+        Text("纯本地阅读器：书都存在手机上，不联网也能用（翻译、AI 助手和检查更新除外）。", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val ctx = LocalContext.current
         OutlinedButton(onClick = { com.booknext.app.update.Updater.check(ctx, manual = true) }) { Text("检查更新") }

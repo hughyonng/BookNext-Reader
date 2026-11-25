@@ -154,7 +154,7 @@ private fun NoteRow(n: AnnotationEntity, onClick: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             if (n.selectedText.isNotBlank()) Text(n.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-            if (n.note.isNotBlank()) Text("想法：" + n.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (n.note.isNotBlank()) Text(HighlightStyles.noteLabel(n) + "：" + n.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Text("${style.label} · ${dateFmt.format(Date(n.createdAt))}", style = MaterialTheme.typography.labelSmall.tnum(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 12 及以上的自动备份 / 换机迁移：只含数据库和设置，不含书文件 -->
+<!-- 不备份、不迁移：AI 助手的设置和 API Key（ai_assistant.xml / ai_keys.xml） -->
 <data-extraction-rules>
     <cloud-backup>
         <include domain="database" path="booknext.db" />

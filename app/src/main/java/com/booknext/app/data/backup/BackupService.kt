@@ -31,6 +31,8 @@ import javax.inject.Singleton
  * 备份与恢复（设计文档 §七-6）：一个 zip，里面是
  *   manifest.json（格式版本）、data.json（书目 / 进度 / 书签 / 划线 / 想法 / 分类 / 统计）、
  *   look.json（阅读设置）、fonts/（导入的字体）、books/ 和 covers/（可选：书文件和封面）
+ * 不包含 AI 助手的设置和 API Key（SharedPreferences ai_assistant / ai_keys，Key 用本机 Keystore 加密，换机也解不开），
+ * 也不包含 AI 结果缓存表 ai_cache。
  */
 @Singleton
 class BackupService @Inject constructor(
@@ -169,7 +171,7 @@ class BackupService @Inject constructor(
             sb.append('\n')
             for (a in list.sortedBy { it.createdAt }) {
                 if (a.selectedText.isNotBlank()) sb.append("> ").append(a.selectedText.replace("\n", "\n> ")).append("\n\n")
-                if (a.note.isNotBlank()) sb.append("想法：").append(a.note).append("\n\n")
+                if (a.note.isNotBlank()) sb.append(HighlightStyles.noteLabel(a)).append("：").append(a.note).append("\n\n")
                 sb.append("— ").append(HighlightStyles.of(a).label).append(" · ").append(fmt.format(Date(a.createdAt))).append("\n\n")
                 n++
             }
@@ -201,12 +203,13 @@ class BackupService @Inject constructor(
 
     private fun annJson(a: AnnotationEntity) = JSONObject().apply {
         put("id", a.id); put("bookId", a.bookId); put("locatorJson", a.locatorJson); put("type", a.type); put("color", a.color)
-        put("note", a.note); put("selectedText", a.selectedText); put("createdAt", a.createdAt)
+        put("note", a.note); put("selectedText", a.selectedText); put("createdAt", a.createdAt); put("source", a.source)
     }
 
     private fun annFrom(o: JSONObject) = AnnotationEntity(
         id = o.getString("id"), bookId = o.getString("bookId"), locatorJson = o.optString("locatorJson"), type = o.optString("type"),
         color = o.optInt("color"), note = o.optString("note"), selectedText = o.optString("selectedText"), createdAt = o.optLong("createdAt"),
+        source = o.optString("source"),
     )
 
     private fun sesJson(s: ReadingSessionEntity) = JSONObject().apply {

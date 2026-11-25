@@ -1,0 +1,161 @@
+package com.booknext.app.ai
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** 当前生效的 AI 设置（不含 Key 明文） */
+data class AiConfig(
+    val provider: AiProvider = AiProviders.SILICONFLOW,
+    val baseUrl: String = provider.baseUrl,
+    val model: String = provider.defaultModel,
+    /** 翻译单独用的模型；空 = 跟随上面的模型 */
+    val translateModel: String = "",
+    val hasKey: Boolean = false,
+    /** 上次「连接并测试」成功 */
+    val connected: Boolean = false,
+    /** concise / medium / detailed */
+    val detail: String = "medium",
+    val customPrompt: String = "",
+) {
+    /** 能不能直接用（不保证一定能连上） */
+    val usable: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || !provider.needsKey)
+    val effectiveTranslateModel: String get() = translateModel.ifBlank { model }
+}
+
+/**
+ * AI 助手设置（设计文档第三节）。
+ * - 普通设置存 SharedPreferences「ai_assistant」；每个服务各记各的地址、模型，来回切换不丢。
+ * - API Key 用 Android Keystore 里的 AES 密钥（不可导出）加密后存「ai_keys」，只在本机。
+ * - 两个文件都**不在**系统自动备份（backup_rules.xml / data_extraction_rules.xml 只列了数据库和阅读设置）
+ *   和备份 zip（BackupService 只导出书目、笔记、阅读外观）里。
+ */
+@Singleton
+class AiSettings @Inject constructor(@ApplicationContext private val ctx: Context) {
+    private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val keys = ctx.getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE)
+
+    private val _config = MutableStateFlow(load())
+    val config: StateFlow<AiConfig> = _config
+
+    private fun load(): AiConfig {
+        val p = AiProviders.byId(prefs.getString("provider", null)) ?: AiProviders.SILICONFLOW
+        return configFor(p)
+    }
+
+    /** 某个服务记住的设置（切换卡片时用） */
+    fun configFor(p: AiProvider): AiConfig = AiConfig(
+        provider = p,
+        baseUrl = prefs.getString("p.${p.id}.base", null) ?: p.baseUrl,
+        model = prefs.getString("p.${p.id}.model", null) ?: p.defaultModel,
+        translateModel = prefs.getString("p.${p.id}.tmodel", "") ?: "",
+        hasKey = keys.contains("k.${p.id}"),
+        connected = prefs.getBoolean("p.${p.id}.ok", false),
+        detail = prefs.getString("detail", "medium") ?: "medium",
+        customPrompt = prefs.getString("custom", "") ?: "",
+    )
+
+    fun selectProvider(p: AiProvider) {
+        prefs.edit().putString("provider", p.id).apply()
+        _config.value = configFor(p)
+    }
+
+    fun save(baseUrl: String, model: String, translateModel: String) {
+        val id = _config.value.provider.id
+        val changed = baseUrl.trim() != _config.value.baseUrl || model.trim() != _config.value.model
+        prefs.edit().putString("p.$id.base", baseUrl.trim()).putString("p.$id.model", model.trim())
+            .putString("p.$id.tmodel", translateModel.trim())
+            .apply { if (changed) putBoolean("p.$id.ok", false) }.apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    fun setDetail(v: String) { prefs.edit().putString("detail", v).apply(); _config.value = _config.value.copy(detail = v) }
+    fun setCustomPrompt(v: String) { prefs.edit().putString("custom", v).apply(); _config.value = _config.value.copy(customPrompt = v) }
+
+    fun setConnected(ok: Boolean) {
+        val id = _config.value.provider.id
+        prefs.edit().putBoolean("p.$id.ok", ok).apply()
+        _config.value = _config.value.copy(connected = ok)
+    }
+
+    // ── API Key（加密） ──
+    fun saveKey(key: String) {
+        val id = _config.value.provider.id
+        val k = key.trim()
+        if (k.isEmpty()) keys.edit().remove("k.$id").apply()
+        else keys.edit().putString("k.$id", KeyCrypto.encrypt(k)).apply()
+        prefs.edit().putBoolean("p.$id.ok", false).apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    /** 读出明文 Key；解不开（换机、密钥被系统清掉）时当作没有 Key */
+    fun key(providerId: String = _config.value.provider.id): String =
+        keys.getString("k.$providerId", null)?.let { runCatching { KeyCrypto.decrypt(it) }.getOrNull() } ?: ""
+
+    // ── 阅读助手面板的选项 ──
+    /** 译成：auto 或语言代码 */
+    var targetLang: String
+        get() = prefs.getString("target", "auto") ?: "auto"
+        set(v) { prefs.edit().putString("target", v).apply() }
+
+    /** 翻译引擎：ai / google */
+    var engine: String
+        get() = prefs.getString("engine", "ai") ?: "ai"
+        set(v) { prefs.edit().putString("engine", v).apply() }
+
+    /** 「用其他应用」里固定到前面的 App（组件名） */
+    var pinnedApps: List<String>
+        get() = (prefs.getString("pinned", "") ?: "").split('|').filter { it.isNotBlank() }
+        set(v) { prefs.edit().putString("pinned", v.distinct().joinToString("|")).apply() }
+
+    companion object {
+        const val PREFS = "ai_assistant"
+        const val KEY_PREFS = "ai_keys"
+    }
+}
+
+/** Android Keystore 里的 AES-GCM 密钥：只在这台手机上能解开 */
+object KeyCrypto {
+    private const val ALIAS = "booknext_ai_keys"
+    private const val TRANSFORM = "AES/GCM/NoPadding"
+
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    fun encrypt(plain: String): String {
+        val c = Cipher.getInstance(TRANSFORM)
+        c.init(Cipher.ENCRYPT_MODE, secretKey())
+        val iv = c.iv
+        val out = c.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(out, Base64.NO_WRAP)
+    }
+
+    fun decrypt(stored: String): String {
+        val (ivB, dataB) = stored.split(':', limit = 2).let { it[0] to it[1] }
+        val c = Cipher.getInstance(TRANSFORM)
+        c.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(ivB, Base64.NO_WRAP)))
+        return String(c.doFinal(Base64.decode(dataB, Base64.NO_WRAP)), Charsets.UTF_8)
+    }
+}

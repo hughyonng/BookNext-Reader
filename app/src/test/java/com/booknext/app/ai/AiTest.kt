@@ -1,0 +1,223 @@
+package com.booknext.app.ai
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AiProvidersTest {
+    @Test fun presetsComplete() {
+        val ids = AiProviders.ALL.map { it.id }
+        assertEquals(listOf("siliconflow", "deepseek", "zhipu", "qwen", "kimi", "doubao", "ollama", "custom"), ids)
+        assertEquals(ids.size, ids.toSet().size)
+        for (p in AiProviders.ALL) {
+            if (p.id == "custom") continue
+            assertTrue(p.name, p.baseUrl.startsWith("https://") || p.id == "ollama")
+            assertTrue(p.name, p.keyUrl.startsWith("https://"))
+            if (p.id != "doubao") assertTrue(p.name, p.defaultModel.isNotBlank())
+            assertFalse(p.name, p.baseUrl.endsWith("/"))
+        }
+        assertEquals(4, AiProviders.ALL.count { it.common })
+        assertFalse(AiProviders.OLLAMA.needsKey)
+        assertEquals("接入点", AiProviders.DOUBAO.modelLabel)
+        assertEquals("https://api.siliconflow.cn/v1", AiProviders.SILICONFLOW.baseUrl)
+        assertEquals("glm-4-flash", AiProviders.ZHIPU.defaultModel)
+        assertEquals(AiProviders.KIMI, AiProviders.byId("kimi"))
+        assertNull(AiProviders.byId("nope"))
+    }
+}
+
+class PromptsTest {
+    @Test fun lookupBoundary() {
+        assertTrue(Prompts.isLookup("书"))
+        assertTrue(Prompts.isLookup("春风"))
+        assertTrue(Prompts.isLookup("春风得意"))
+        assertFalse(Prompts.isLookup("春风得意马"))
+        assertFalse(Prompts.isLookup("好。"))
+        assertTrue(Prompts.isLookup("serendipity"))
+        assertTrue(Prompts.isLookup("take it easy"))
+        assertFalse(Prompts.isLookup("take it easy now"))
+        assertFalse(Prompts.isLookup("Hello world!"))
+        assertFalse(Prompts.isLookup("   "))
+        assertTrue(Prompts.isLookup("  ephemeral  "))
+    }
+
+    @Test fun autoTarget() {
+        assertEquals("en", Prompts.autoTarget("今天天气很好", "auto"))
+        assertEquals("zh-CN", Prompts.autoTarget("It is a fine day", "auto"))
+        assertEquals("zh-CN", Prompts.autoTarget("こんにちは世界", "auto"))
+        assertEquals("ja", Prompts.autoTarget("今天天气很好", "ja"))
+        assertEquals(9, Prompts.LANGS.size)
+    }
+
+    @Test fun contextBeforeKeepsOnlyTail() {
+        val before = "开头。" + "甲".repeat(3000) + "。最后一句话"
+        val c = Prompts.contextBefore(before, 1500)
+        assertTrue(c.length <= 1500)
+        assertTrue(c.endsWith("最后一句话"))
+        assertFalse(c.contains("开头"))
+        assertEquals("短短的前文", Prompts.contextBefore("  短短的前文  "))
+    }
+
+    @Test fun explainDoesNotLeakLaterText() {
+        val ctx = Prompts.BookCtx(title = "红楼梦", author = "曹雪芹", chapter = "第一回",
+            before = "前" .repeat(2000) + "这里是选区前面", paragraph = "整段：满纸荒唐言，一把辛酸泪。")
+        val msgs = Prompts.explainMessages("满纸荒唐言", ctx, "medium", "多讲历史背景")
+        assertEquals(2, msgs.size)
+        val user = msgs[1].content
+        assertTrue(user.contains("《红楼梦》"))
+        assertTrue(user.contains("曹雪芹"))
+        assertTrue(user.contains("第一回"))
+        assertTrue(user.contains("这里是选区前面"))
+        assertTrue(user.contains("【选中的文字】\n满纸荒唐言"))
+        assertTrue(user.contains("300 字"))
+        assertTrue(msgs[0].content.contains("多讲历史背景"))
+        assertTrue(msgs[0].content.contains("不要透露"))
+        // 前文最多约 1500 字
+        val pre = user.substringAfter("【前文（读到这里为止）】\n").substringBefore("\n")
+        assertTrue(pre.length <= 1500)
+    }
+
+    @Test fun translateAndLookupPrompts() {
+        val t = Prompts.translateMessages("Hello", "zh-CN")
+        assertTrue(t[0].content.contains("简体中文"))
+        assertEquals("Hello", t[1].content)
+        val l = Prompts.lookupMessages("ephemeral", "Life is ephemeral.", "zh-CN")
+        assertTrue(l[1].content.contains("词：ephemeral"))
+        assertTrue(l[1].content.contains("所在句子：Life is ephemeral."))
+        assertEquals(4, Prompts.REASKS.size)
+        val f = Prompts.followUp(t, "  再说一遍 ")
+        assertEquals("再说一遍", f.last().content)
+        assertEquals("user", f.last().role)
+    }
+}
+
+class SseParserTest {
+    private fun line(content: String) = "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":${MiniJson.quote(content)}},\"finish_reason\":null}]}"
+
+    @Test fun normalStream() {
+        val p = SseParser()
+        val out = StringBuilder()
+        val lines = listOf(": keep-alive", "", line("你"), "", line("好"), "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", "data: [DONE]")
+        var done = false
+        for (l in lines) when (val c = p.feed(l)) {
+            is AiChunk.Text -> out.append(c.text)
+            AiChunk.Done -> done = true
+            else -> {}
+        }
+        assertEquals("你好", out.toString())
+        assertTrue(done)
+        assertEquals(AiChunk.Done, p.close())
+    }
+
+    @Test fun interruptedMidway() {
+        val p = SseParser()
+        assertEquals(AiChunk.Text("半"), p.feed(line("半")))
+        val end = p.close()
+        assertTrue(end is AiChunk.Failed)
+        assertTrue((end as AiChunk.Failed).partial)
+        assertTrue(end.message.contains("断开"))
+    }
+
+    @Test fun emptyStreamFails() {
+        val p = SseParser()
+        assertNull(p.feed("data: {broken"))
+        val end = p.close() as AiChunk.Failed
+        assertFalse(end.partial)
+    }
+
+    @Test fun finishReasonWithoutDoneIsOk() {
+        val p = SseParser()
+        p.feed(line("A"))
+        p.feed("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}")
+        assertEquals(AiChunk.Done, p.close())
+    }
+
+    @Test fun errorInsideStream() {
+        val p = SseParser()
+        val c = p.feed("data: {\"error\":{\"message\":\"Insufficient balance\",\"code\":\"x\"}}")
+        assertTrue(c is AiChunk.Failed)
+        assertTrue((c as AiChunk.Failed).message.contains("余额"))
+    }
+
+    @Test fun crlfLines() {
+        val p = SseParser()
+        assertEquals(AiChunk.Text("x"), p.feed(line("x") + "\r"))
+    }
+}
+
+class AiErrorsTest {
+    @Test fun httpCodes() {
+        assertTrue(AiErrors.fromHttp(401, "{\"error\":{\"message\":\"Invalid API key\"}}").contains("API Key 不对"))
+        assertTrue(AiErrors.fromHttp(402, "").contains("额度"))
+        assertTrue(AiErrors.fromHttp(429, "{\"error\":{\"message\":\"rate limit\"}}").contains("限流"))
+        assertTrue(AiErrors.fromHttp(429, "{\"error\":{\"message\":\"You exceeded your current quota\"}}").contains("额度"))
+        assertTrue(AiErrors.fromHttp(400, "{\"error\":{\"message\":\"Model does not exist\"}}").contains("模型名不对"))
+        assertTrue(AiErrors.fromHttp(404, "<html>not found</html>").contains("接口地址不对"))
+        assertTrue(AiErrors.fromHttp(503, "").contains("稍后再试"))
+        assertTrue(AiErrors.fromHttp(400, "{\"error\":{\"message\":\"bad things\"}}").contains("bad things"))
+    }
+
+    @Test fun exceptions() {
+        assertTrue(AiErrors.fromException(java.net.UnknownHostException("x")).contains("地址打不开"))
+        assertTrue(AiErrors.fromException(java.net.SocketTimeoutException()).contains("超时"))
+        assertTrue(AiErrors.fromException(java.net.ConnectException()).contains("地址打不开"))
+        assertTrue(AiErrors.fromException(AiException("还没有填模型名")).contains("模型名"))
+    }
+
+    @Test fun modelsList() {
+        val body = "{\"object\":\"list\",\"data\":[{\"id\":\"b-model\"},{\"id\":\"a-model\"},{\"id\":\"a-model\"}]}"
+        assertEquals(listOf("a-model", "b-model"), AiClient.parseModels(body))
+        assertEquals(emptyList<String>(), AiClient.parseModels("not json"))
+    }
+}
+
+class AiCacheKeysTest {
+    @Test fun keys() {
+        val a = AiCacheKeys.of("translate", "Hello  world", "zh-CN", "m1")
+        assertEquals(a, AiCacheKeys.of("translate", " Hello world ", "zh-CN", "m1"))
+        assertNotEquals(a, AiCacheKeys.of("translate", "Hello world", "ja", "m1"))
+        assertNotEquals(a, AiCacheKeys.of("translate", "Hello world", "zh-CN", "m2"))
+        assertNotEquals(a, AiCacheKeys.of("lookup", "Hello world", "zh-CN", "m1"))
+        assertEquals(64, a.length)
+    }
+}
+
+class MiniJsonTest {
+    @Test fun roundTrip() {
+        val m = mapOf("a" to "x\"y\n中", "b" to listOf(1, 2.5, true, null), "c" to mapOf("d" to "e"))
+        val s = MiniJson.write(m)
+        val back = MiniJson.parse(s)
+        assertEquals("x\"y\n中", MiniJson.path(back, "a"))
+        assertEquals(2.5, MiniJson.path(back, "b", 1))
+        assertEquals(1L, MiniJson.path(back, "b", 0))
+        assertEquals("e", MiniJson.path(back, "c", "d"))
+        assertEquals("\u4e2d", MiniJson.parse("\"\\u4e2d\""))
+        assertNull(MiniJson.parseOrNull("{\"a\":"))
+    }
+}
+
+class AiNetTest {
+    @Test fun privateHosts() {
+        assertTrue(AiNet.isPrivateHost("192.168.1.5"))
+        assertTrue(AiNet.isPrivateHost("10.0.2.2"))
+        assertTrue(AiNet.isPrivateHost("172.20.0.1"))
+        assertTrue(AiNet.isPrivateHost("127.0.0.1"))
+        assertTrue(AiNet.isPrivateHost("localhost"))
+        assertFalse(AiNet.isPrivateHost("172.32.0.1"))
+        assertFalse(AiNet.isPrivateHost("8.8.8.8"))
+        assertFalse(AiNet.isPrivateHost("api.deepseek.com"))
+    }
+
+    @Test fun normalizeBase() {
+        assertEquals("https://api.x.com/v1", AiNet.normalizeBase("https://api.x.com/v1/"))
+        assertEquals("https://api.x.com/v1", AiNet.normalizeBase("https://api.x.com/v1/chat/completions"))
+        assertEquals("https://api.x.com/v1", AiNet.normalizeBase("api.x.com/v1"))
+        assertEquals("http://192.168.1.2:11434/v1", AiNet.normalizeBase("http://192.168.1.2:11434/v1"))
+        val e = runCatching { AiNet.normalizeBase("http://api.x.com/v1") }.exceptionOrNull()
+        assertTrue(e is AiException)
+        assertTrue(runCatching { AiNet.normalizeBase("  ") }.exceptionOrNull() is AiException)
+    }
+}

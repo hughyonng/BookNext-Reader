@@ -28,12 +28,13 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "booknext.db")
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .build()
 
     @Provides fun provideBookDao(db: AppDatabase): BookDao = db.bookDao()
     @Provides fun provideAnnotationDao(db: AppDatabase): AnnotationDao = db.annotationDao()
     @Provides fun provideReadingSessionDao(db: AppDatabase): ReadingSessionDao = db.readingSessionDao()
+    @Provides fun provideAiCacheDao(db: AppDatabase): com.booknext.app.ai.AiCacheDao = db.aiCacheDao()
 
     // ── Prefs ─────────────────────────────────────────────
 

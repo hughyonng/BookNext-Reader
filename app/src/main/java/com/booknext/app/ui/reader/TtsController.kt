@@ -33,6 +33,15 @@ class TtsController @Inject constructor(
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading
 
+    /** 「从这里朗读」可以暂停：停在第几段，继续时从这一段重新读 */
+    private val _paused = MutableStateFlow(false)
+    val paused: StateFlow<Boolean> = _paused
+    /** 这次朗读是长按菜单「从这里朗读」开始的（显示迷你播放条） */
+    private val _fromHere = MutableStateFlow(false)
+    val fromHere: StateFlow<Boolean> = _fromHere
+    private var chunks: List<String> = emptyList()
+    @Volatile private var chunkIndex = 0
+
     private val _rate = MutableStateFlow(1.0f)
     val rate: StateFlow<Float> = _rate
     private val _pitch = MutableStateFlow(1.0f)
@@ -95,7 +104,29 @@ class TtsController @Inject constructor(
 
     fun start(text: String) {
         if (text.isBlank()) return
-        startLocal(text)
+        _fromHere.value = false
+        startLocal(splitChunks(text), 0)
+    }
+
+    /** 长按菜单「从这里朗读」：从选区所在的句子一直读到本章结尾，可暂停 / 继续 */
+    fun startFromHere(text: String) {
+        if (text.isBlank()) return
+        _fromHere.value = true
+        startLocal(splitChunks(text), 0)
+    }
+
+    fun pause() {
+        if (!_playing.value) return
+        ttsGeneration++
+        localTts?.stop()
+        _paused.value = true
+        _playing.value = false
+        _loading.value = false
+    }
+
+    fun resume() {
+        if (!_paused.value || chunks.isEmpty()) return
+        startLocal(chunks, chunkIndex.coerceIn(0, chunks.size - 1))
     }
 
     fun stop() {
@@ -103,6 +134,8 @@ class TtsController @Inject constructor(
         localTts?.stop()
         _loading.value = false
         _playing.value = false
+        _paused.value = false
+        _fromHere.value = false
     }
 
     fun release() {
@@ -110,7 +143,11 @@ class TtsController @Inject constructor(
         localTts = null
     }
 
-    private fun startLocal(text: String) {
+    private fun startLocal(list: List<String>, from: Int) {
+        if (list.isEmpty()) return
+        chunks = list
+        chunkIndex = from
+        _paused.value = false
         val gen = ++ttsGeneration
         _playing.value = true
         _loading.value = true
@@ -140,10 +177,10 @@ class TtsController @Inject constructor(
 
         val actCtx = activityRef?.get()
         val ctxList = if (actCtx != null) listOf(context, actCtx) else listOf(context)
-        tryEngines(safeTtsText(text), engines, ctxList, 0, 0, gen)
+        tryEngines(engines, ctxList, 0, 0, gen)
     }
 
-    private fun tryEngines(safe: String, engines: List<String>, ctxs: List<Context>, eIdx: Int, cIdx: Int, gen: Long) {
+    private fun tryEngines(engines: List<String>, ctxs: List<Context>, eIdx: Int, cIdx: Int, gen: Long) {
         if (gen != ttsGeneration) { _playing.value = false; _loading.value = false; return }
         if (cIdx >= ctxs.size) {
             android.util.Log.w("TtsController", "没有可用的系统朗读引擎")
@@ -152,7 +189,7 @@ class TtsController @Inject constructor(
             return
         }
         if (eIdx >= engines.size) {
-            tryEngines(safe, engines, ctxs, 0, cIdx + 1, gen)
+            tryEngines(engines, ctxs, 0, cIdx + 1, gen)
             return
         }
         val pkg = engines[eIdx]
@@ -160,22 +197,34 @@ class TtsController @Inject constructor(
             if (status != TextToSpeech.SUCCESS) {
                 localTts?.shutdown()
                 localTts = null
-                tryEngines(safe, engines, ctxs, eIdx + 1, cIdx, gen)
+                tryEngines(engines, ctxs, eIdx + 1, cIdx, gen)
                 return@TextToSpeech
             }
             if (gen != ttsGeneration) { _playing.value = false; _loading.value = false; return@TextToSpeech }
             val tts = localTts ?: return@TextToSpeech
             tts.setSpeechRate(_rate.value)
             tts.setPitch(_pitch.value)
+            val total = chunks.size
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) { _loading.value = false }
-                override fun onDone(utteranceId: String?) { _playing.value = false }
+                override fun onStart(utteranceId: String?) {
+                    _loading.value = false
+                    utteranceId?.substringAfterLast('_')?.toIntOrNull()?.let { if (gen == ttsGeneration) chunkIndex = it }
+                }
+                override fun onDone(utteranceId: String?) {
+                    val idx = utteranceId?.substringAfterLast('_')?.toIntOrNull() ?: return
+                    if (gen == ttsGeneration && idx >= total - 1) { _playing.value = false; _fromHere.value = false }
+                }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) { _playing.value = false; _loading.value = false }
             })
             try {
                 val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, _volume.value) }
-                val result = tts.speak(safe, TextToSpeech.QUEUE_FLUSH, params, "tts_${System.currentTimeMillis()}")
+                var result = TextToSpeech.SUCCESS
+                val list = chunks
+                for (i in chunkIndex until list.size) {
+                    val r = tts.speak(list[i], if (i == chunkIndex) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, params, "tts_${gen}_$i")
+                    if (r == TextToSpeech.ERROR && i == chunkIndex) result = r
+                }
                 if (result == TextToSpeech.ERROR) {
                     _playing.value = false
                     _loading.value = false
@@ -188,8 +237,25 @@ class TtsController @Inject constructor(
         }, pkg.ifEmpty { null })
     }
 
-    private fun safeTtsText(text: String): String {
-        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtMost(3800).coerceAtMost(text.length)
-        return text.substring(0, maxLen)
+    /** 按句子切成小段（每段不超过系统上限），这样可以暂停后从当前一段接着读 */
+    private fun splitChunks(text: String): List<String> {
+        val max = TextToSpeech.getMaxSpeechInputLength().coerceIn(200, 3800).coerceAtMost(600)
+        return TtsChunks.split(text, max)
+    }
+}
+
+/** 朗读分段（纯 Kotlin，可单元测试）：按句末标点切，过长的句子再按长度切 */
+object TtsChunks {
+    fun split(text: String, max: Int): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        fun flush() { val t = sb.toString().trim(); if (t.isNotEmpty()) out += t; sb.setLength(0) }
+        for (c in text) {
+            sb.append(c)
+            if (c in "。！？!?；;\n" || (c == '.' && sb.length > 1)) { if (sb.length >= 20 || c == '\n') flush() }
+            if (sb.length >= max) flush()
+        }
+        flush()
+        return out
     }
 }

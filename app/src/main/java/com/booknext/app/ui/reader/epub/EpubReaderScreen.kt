@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,13 @@ import com.booknext.app.ui.reader.ReaderToolbarOverlay
 import com.booknext.app.ui.reader.ReaderToolbarState
 import com.booknext.app.ui.reader.TocEntry
 import com.booknext.app.ui.reader.TtsState
+import com.booknext.app.ui.reader.MarkKind
+import com.booknext.app.ui.reader.MenuAction
+import com.booknext.app.ui.reader.SelectionMenu
+import com.booknext.app.ui.reader.SelectionMenuPrefs
+import com.booknext.app.ui.reader.SelectionPayload
+import com.booknext.app.ui.reader.HighlightStyles
+import com.booknext.app.ai.MiniJson
 import com.booknext.app.ui.reader.look.Fonts
 import com.booknext.app.ui.reader.look.Look
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +55,10 @@ import kotlinx.coroutines.withContext
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
+import org.readium.r2.navigator.Decoration
+import org.readium.r2.navigator.DecorableNavigator
+import org.readium.r2.navigator.html.HtmlDecorationTemplate
+import org.readium.r2.navigator.html.HtmlDecorationTemplates
 import org.readium.r2.navigator.preferences.ImageFilter
 import org.readium.r2.navigator.preferences.ReadingProgression
 import org.readium.r2.navigator.preferences.TextAlign
@@ -59,6 +71,93 @@ private var epubNavigatorRef: EpubNavigatorFragment? = null
 private var epubPublicationRef: org.readium.r2.shared.publication.Publication? = null
 private var epubSearchIndex: List<Pair<Int, String>>? = null
 private var epubPendingHighlight: String = ""
+
+/** 选中文字时从 WebView 取到的信息 */
+private class SelInfo(
+    val text: String,
+    val locatorJson: String,
+    val rect: android.graphics.RectF?,
+    val before: String,
+    val paragraph: String,
+)
+
+/** 选区前后的文字、所在段落（AI 解读只用前文，不发后文；「从这里朗读」才取后文） */
+private fun selCtxJs(maxAfter: Int): String = """
+(function(){var s=window.getSelection();if(!s||s.rangeCount==0||s.isCollapsed)return null;var r=s.getRangeAt(0);
+var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);var before=b.toString();
+var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContainer,r.endOffset);a.setEnd(document.body,document.body.childNodes.length);after=a.toString().slice(0,$maxAfter);}
+var n=r.startContainer;var el=n.nodeType==1?n:n.parentElement;
+while(el&&el!==document.body&&!/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|DD|DT|TD|PRE|FIGCAPTION)${'$'}/.test(el.tagName))el=el.parentElement;
+var para=(el&&el!==document.body)?el.textContent:'';
+return JSON.stringify({text:s.toString(),before:before.slice(-3000),para:para.slice(0,3000),after:after});})()
+"""
+
+/** 把选区扩大到整段（按块级元素找段落） */
+private const val SELECT_PARA_JS = """
+(function(){var s=window.getSelection();if(!s||s.rangeCount==0)return false;var n=s.getRangeAt(0).startContainer;
+var el=n.nodeType==1?n:n.parentElement;
+while(el&&el!==document.body&&!/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|DD|DT|TD|PRE|FIGCAPTION)$/.test(el.tagName))el=el.parentElement;
+if(!el||el===document.body)return false;var r=document.createRange();r.selectNodeContents(el);s.removeAllRanges();s.addRange(r);return true;})()
+"""
+
+/** evaluateJavascript 返回的是 JSON 编码后的值；我们的脚本返回 JSON 字符串，所以要解两次 */
+private fun parseJsJson(raw: String?): Map<String, Any?>? {
+    if (raw.isNullOrBlank() || raw == "null") return null
+    val inner = MiniJson.parseOrNull(raw) as? String ?: return null
+    return MiniJson.obj(MiniJson.parseOrNull(inner))
+}
+
+/** 波浪线：Readium 只自带背景高亮和下划线，这里加一种自定义样式 */
+class WavyStyle(override val tint: Int, override val isActive: Boolean = false) :
+    Decoration.Style, Decoration.Style.Tinted, Decoration.Style.Activable {
+    override fun describeContents(): Int = 0
+    override fun writeToParcel(dest: android.os.Parcel, flags: Int) { dest.writeInt(tint); dest.writeInt(if (isActive) 1 else 0) }
+    override fun equals(other: Any?): Boolean = other is WavyStyle && other.tint == tint && other.isActive == isActive
+    override fun hashCode(): Int = tint * 31 + if (isActive) 1 else 0
+    companion object {
+        @JvmField
+        val CREATOR = object : android.os.Parcelable.Creator<WavyStyle> {
+            override fun createFromParcel(p: android.os.Parcel) = WavyStyle(p.readInt(), p.readInt() == 1)
+            override fun newArray(size: Int) = arrayOfNulls<WavyStyle>(size)
+        }
+    }
+}
+
+private fun decorationTemplates(): HtmlDecorationTemplates {
+    val t = HtmlDecorationTemplates.defaultTemplates(alpha = 0.35, lineWeight = 2)
+    t[WavyStyle::class] = HtmlDecorationTemplate(
+        layout = HtmlDecorationTemplate.Layout.BOXES,
+        element = { d ->
+            val c = (d.style as? Decoration.Style.Tinted)?.tint ?: 0xB3422E
+            val hex = String.format("%06X", c and 0xFFFFFF)
+            "<div class=\"bn-wavy\" style='background-image:url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%278%27 height=%274%27%3E%3Cpath d=%27M0 3 Q2 0 4 3 T8 3%27 fill=%27none%27 stroke=%27%23" +
+                hex + "%27 stroke-width=%271.4%27/%3E%3C/svg%3E\")'/>"
+        },
+        stylesheet = ".bn-wavy{background-repeat:repeat-x;background-position:left bottom;background-size:8px 4px;box-sizing:border-box;}" +
+            "[data-writing-mode=\"vertical-rl\"].bn-wavy,[data-writing-mode=\"sideways-rl\"].bn-wavy{background-repeat:repeat-y;background-position:left top;background-size:4px 8px;}",
+    )
+    return t
+}
+
+/** 关掉 WebView 自带的选字菜单（复制、全选、分享、AI 写作）：只留我们自己的长按菜单 */
+private val NoSystemMenu = object : android.view.ActionMode.Callback {
+    override fun onCreateActionMode(mode: android.view.ActionMode, menu: android.view.Menu): Boolean { menu.clear(); return true }
+    override fun onPrepareActionMode(mode: android.view.ActionMode, menu: android.view.Menu): Boolean { menu.clear(); return true }
+    override fun onActionItemClicked(mode: android.view.ActionMode, item: android.view.MenuItem): Boolean = false
+    override fun onDestroyActionMode(mode: android.view.ActionMode) {}
+}
+
+private fun annotationDecorations(anns: List<com.booknext.app.data.local.db.AnnotationEntity>): List<Decoration> = anns.mapNotNull { a ->
+    if (!a.locatorJson.startsWith("{")) return@mapNotNull null
+    val loc = runCatching { Locator.fromJSON(org.json.JSONObject(a.locatorJson)) }.getOrNull() ?: return@mapNotNull null
+    val tint = HighlightStyles.colorOf(a).color
+    val style: Decoration.Style = when (MarkKind.of(a.type)) {
+        MarkKind.HIGHLIGHT -> Decoration.Style.Highlight(tint = tint)
+        MarkKind.UNDERLINE -> Decoration.Style.Underline(tint = tint)
+        MarkKind.WAVY -> WavyStyle(tint)
+    }
+    Decoration(id = a.id, locator = loc, style = style)
+}
 
 /** 点击 / 手势设置：View 层的触摸回调里读这里（每次重组更新） */
 /** 每本书在章内读到的位置：「章序号:章内进度」 */
@@ -74,6 +173,8 @@ private class EpubTouch {
     var onToggle: () -> Unit = {}
     var onBookmark: () -> Unit = {}
     var onImage: (String) -> Unit = {}
+    /** 手指按下（关掉「点已有划线」弹出的菜单） */
+    var onDown: () -> Unit = {}
 }
 
 private fun buildEpubSpannable(text: String, query: String): androidx.compose.ui.text.AnnotatedString {
@@ -209,8 +310,13 @@ fun EpubReaderScreen(
     var epubTtsPlaying by remember { mutableStateOf(false) }
     var ttsChapterText by remember { mutableStateOf("") }
     LaunchedEffect(isTtsPlaying) { epubTtsPlaying = isTtsPlaying }
-    var showFloatingMenu by remember { mutableStateOf(false) }
-    var floatingText by remember { mutableStateOf("") }
+    // 长按菜单：选中文字（sel）或点了已有划线（tapped）
+    var sel by remember { mutableStateOf<SelInfo?>(null) }
+    var tapped by remember { mutableStateOf<Pair<com.booknext.app.data.local.db.AnnotationEntity, android.graphics.RectF?>?>(null) }
+    val menuPrefs = remember { SelectionMenuPrefs(ctx) }
+    var menuKind by remember { mutableStateOf(menuPrefs.lastKind) }
+    var navReady by remember { mutableIntStateOf(0) }
+    var areaSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var epubSearchQuery by remember { mutableStateOf("") }
     var epubSearchMatches by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
     var showEpubSearchResults by remember { mutableStateOf(false) }
@@ -250,6 +356,14 @@ fun EpubReaderScreen(
     touch.onBookmark = {
         onAddBookmark(curChapter)
         Toast.makeText(ctx, if (curChapter in bookmarks) "已取消书签" else "已加书签", Toast.LENGTH_SHORT).show()
+    }
+    touch.onDown = { if (tapped != null) tapped = null }
+    // 划线显示在正文里（Readium decorations）；划线列表变了或换了文件就重新提交
+    val anns = bridge?.annotations ?: emptyList()
+    val annsNow = rememberUpdatedState(anns)
+    LaunchedEffect(anns, navReady) {
+        val nav = epubNavigatorRef ?: return@LaunchedEffect
+        runCatching { nav.applyDecorations(annotationDecorations(anns), "highlights") }
     }
     touch.onImage = { url ->
         scope.launch(Dispatchers.IO) {
@@ -304,7 +418,49 @@ fun EpubReaderScreen(
         }
     }
 
+    val handlers = bridge?.selection
+    fun payloadOf(info: SelInfo) = SelectionPayload(
+        text = info.text, locatorJson = info.locatorJson, chapter = chapterTitle,
+        before = info.before, paragraph = info.paragraph,
+    )
+    fun clearSel() {
+        sel = null
+        epubNavigatorRef?.clearSelection()
+    }
+    fun onMenuAction(a: MenuAction, info: SelInfo) {
+        when (a) {
+            MenuAction.COPY -> {
+                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", info.text))
+                Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                clearSel()
+            }
+            MenuAction.PARAGRAPH -> scope.launch(Dispatchers.Main) {
+                // 菜单保持打开：选区变长后轮询会带着新位置重新弹出
+                val ok = runCatching { epubNavigatorRef?.evaluateJavascript(SELECT_PARA_JS) }.getOrNull()
+                if (ok != "true") Toast.makeText(ctx, "这里找不到完整的段落", Toast.LENGTH_SHORT).show()
+            }
+            MenuAction.TTS -> scope.launch(Dispatchers.Main) {
+                val j = parseJsJson(runCatching { epubNavigatorRef?.evaluateJavascript(selCtxJs(20000)) }.getOrNull())
+                val before = MiniJson.str(j?.get("before")) ?: info.before
+                val after = MiniJson.str(j?.get("after")) ?: ""
+                // 从选区所在的那一句开始往下读
+                val head = before.substring(before.indexOfLast { it in "。！？!?.\n" } + 1)
+                handlers?.onAction?.invoke(a, payloadOf(info).copy(fromHere = (head + info.text + after).trim()))
+                clearSel()
+            }
+            else -> {
+                handlers?.onAction?.invoke(a, payloadOf(info))
+                clearSel()
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(Color(look.bg(sysDark)))) {
+      // 正文不钻到状态栏 / 导航栏下面；开着边缘信息时上下各留一行小字的位置。长按菜单和正文用同一个坐标
+      Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+          .padding(vertical = if (look.edgeInfo && (look.paged || vertical)) 22.dp else 0.dp)
+          .onSizeChanged { areaSize = it }) {
         key(file.absolutePath) {
             EpubReaderWrapper(
                 file = file,
@@ -323,13 +479,65 @@ fun EpubReaderScreen(
                 onTotalPages = { totalPages = it },
                 onChapterText = { ttsChapterText = it },
                 onTextLongPress = onTextLongPress,
-                onSelectionChanged = { text -> floatingText = text; showFloatingMenu = text.isNotEmpty() },
+                onSelection = { info -> sel = info; if (info != null) tapped = null },
+                onDecorationTap = { id, rect ->
+                    val a = annsNow.value.firstOrNull { it.id == id }
+                    // 点划线时轻点也会呼出工具栏：这里收起，只显示长按菜单
+                    if (a != null) { sel = null; tapped = a to rect; uiVisible = false }
+                },
+                onReady = { navReady++ },
                 onFootnote = { footnote = it },
-                // 正文不钻到状态栏 / 导航栏下面；开着边缘信息时上下各留一行小字的位置
-                modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-                    .padding(vertical = if (look.edgeInfo && (look.paged || vertical)) 22.dp else 0.dp),
+                modifier = Modifier.fillMaxSize(),
             )
         }
+        // 长按菜单（只有这一个；WebView 自带的选字菜单已关掉）
+        val night = look.isNight(sysDark)
+        val cur = sel
+        val tap = tapped
+        if (handlers != null && (cur != null || tap != null)) {
+            val r = cur?.rect ?: tap?.second
+            val anchor = if (r != null) androidx.compose.ui.geometry.Rect(r.left, r.top, r.right, r.bottom)
+            else androidx.compose.ui.geometry.Rect(areaSize.width / 2f, areaSize.height / 3f, areaSize.width / 2f, areaSize.height / 3f)
+            val existing = tap?.first
+            SelectionMenu(
+                anchor = anchor,
+                containerSize = areaSize,
+                kind = existing?.let { MarkKind.of(it.type) } ?: menuKind,
+                existing = existing,
+                actions = if (existing != null) menuPrefs.visible.filter { it != MenuAction.PARAGRAPH && it != MenuAction.TTS } else menuPrefs.visible,
+                night = night,
+                onKindChange = { k ->
+                    if (existing != null) handlers.onRestyle(existing, k, HighlightStyles.colorOf(existing))
+                    else { menuKind = k; menuPrefs.lastKind = k }
+                    if (existing != null) tapped = existing.copy(type = k.key) to tap?.second
+                },
+                onColor = { st ->
+                    if (existing != null) { handlers.onRestyle(existing, MarkKind.of(existing.type), st); tapped = null }
+                    else if (cur != null) {
+                        menuPrefs.lastColor = st
+                        if (cur.locatorJson.isBlank()) Toast.makeText(ctx, "这段文字暂时不能划线，请重新选一下", Toast.LENGTH_SHORT).show()
+                        else handlers.onMark(payloadOf(cur), menuKind, st)
+                        clearSel()
+                    }
+                },
+                onDelete = { if (existing != null) { handlers.onDelete(existing); tapped = null } },
+                onAction = { a ->
+                    if (cur != null) onMenuAction(a, cur)
+                    else if (existing != null) {
+                        val info = SelInfo(existing.selectedText, existing.locatorJson, tap?.second, "", "")
+                        tapped = null
+                        if (a == MenuAction.COPY || a == MenuAction.NOTE || a == MenuAction.TRANSLATE || a == MenuAction.AI || a == MenuAction.QUOTE)
+                            handlers.onAction(a, payloadOf(info).copy(existing = existing))
+                        if (a == MenuAction.COPY) {
+                            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", existing.selectedText))
+                            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            )
+        }
+      }
         if (look.edgeInfo && !uiVisible && (look.paged || vertical)) {
             EdgeInfo(chapterTitle, "${(totalProg * 100).toInt()}%", Color(look.fg(sysDark)).copy(alpha = 0.4f))
         }
@@ -440,32 +648,6 @@ fun EpubReaderScreen(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 120.dp),
             ) { Icon(Icons.Default.Search, "返回搜索结果") }
         }
-        // 选中文字后的浮动菜单（可拖动）
-        if (showFloatingMenu) {
-            var offsetX by remember { mutableFloatStateOf(40f) }
-            var offsetY by remember { mutableFloatStateOf(160f) }
-            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { showFloatingMenu = false } }) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.offset { IntOffset(offsetX.toInt(), offsetY.toInt()) }
-                        .pointerInput(Unit) { detectDragGestures { change, drag -> change.consume(); offsetX += drag.x; offsetY += drag.y } },
-                ) {
-                    Row(Modifier.padding(horizontal = 4.dp)) {
-                        TextButton(onClick = {
-                            showFloatingMenu = false
-                            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", floatingText))
-                            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
-                        }) { Text("复制") }
-                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onAnnotationsClick() }) { Text("划线") }
-                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onNoteClick() }) { Text("想法") }
-                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onTranslateText() }) { Text("翻译") }
-                        TextButton(onClick = { showFloatingMenu = false; onTextLongPress(floatingText); onDictionaryLookup() }) { Text("词典") }
-                        TextButton(onClick = { showFloatingMenu = false; onTtsRequest(floatingText) }) { Text("朗读") }
-                    }
-                }
-            }
-        }
     }
     footnote?.let { FootnoteSheet(it) { footnote = null } }
     imageBytes?.let { ImageViewer(it) { imageBytes = null } }
@@ -484,7 +666,9 @@ private fun EpubReaderWrapper(
     onTotalPages: (Int) -> Unit,
     onChapterText: (String) -> Unit,
     onTextLongPress: (String) -> Unit,
-    onSelectionChanged: (String) -> Unit,
+    onSelection: (SelInfo?) -> Unit,
+    onDecorationTap: (String, android.graphics.RectF?) -> Unit,
+    onReady: () -> Unit,
     onFootnote: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -520,6 +704,7 @@ private fun EpubReaderWrapper(
                 override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                     if (event.action == android.view.MotionEvent.ACTION_DOWN) {
                         downX = event.x; downY = event.y; downTime = event.eventTime; swiping = false
+                        touch.onDown()
                     }
                     // 翻页模式下的左右滑动：自己翻页（长按后拖动选字不算）
                     if (event.action == android.view.MotionEvent.ACTION_MOVE && touch.paged && !swiping) {
@@ -596,7 +781,7 @@ private fun EpubReaderWrapper(
             scope.launch {
                 try {
                     openEpubPublication(scope, activity, file, container, initialPrefs, initialPage, initialProgression, vertical, onPosition,
-                        onTocEntries, onTotalPages, onChapterText, onTextLongPress, onSelectionChanged, onFootnote) { error = it }
+                        onTocEntries, onTotalPages, onChapterText, onTextLongPress, onSelection, onDecorationTap, onReady, onFootnote) { error = it }
                 } catch (e: Exception) {
                     error = "加载失败：${e.message}"
                 }
@@ -620,7 +805,9 @@ private suspend fun openEpubPublication(
     onTotalPages: (Int) -> Unit,
     onChapterText: (String) -> Unit,
     onTextLongPress: (String) -> Unit,
-    onSelectionChanged: (String) -> Unit,
+    onSelection: (SelInfo?) -> Unit,
+    onDecorationTap: (String, android.graphics.RectF?) -> Unit,
+    onReady: () -> Unit,
     onFootnote: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
@@ -687,6 +874,10 @@ private suspend fun openEpubPublication(
                 return true
             }
         },
+        configuration = EpubNavigatorFragment.Configuration(
+            selectionActionModeCallback = NoSystemMenu,
+            decorationTemplates = decorationTemplates(),
+        ),
         paginationListener = object : EpubNavigatorFragment.PaginationListener {
             override fun onPageChanged(pageIndex: Int, totalPages: Int, locator: Locator) {
                 val chapterIndex = publication.readingOrder.indexOfFirst { it.href.toString() == locator.href.toString() }.coerceAtLeast(0)
@@ -727,6 +918,14 @@ private suspend fun openEpubPublication(
             .replace(container.id, EpubNavigatorFragment::class.java, Bundle()).commitAllowingStateLoss()
         activity.supportFragmentManager.executePendingTransactions()
         epubNavigatorRef = activity.supportFragmentManager.findFragmentById(container.id) as? EpubNavigatorFragment
+        // 点已有的划线：弹出同一个长按菜单（当前颜色带勾、可删除）
+        epubNavigatorRef?.addDecorationListener("highlights", object : DecorableNavigator.Listener {
+            override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
+                onDecorationTap(event.decoration.id, event.rect)
+                return true
+            }
+        })
+        onReady()
         // 后台建搜索索引（也用来估算本章剩余时间）
         scope.launch(Dispatchers.IO) {
             val index = mutableListOf<Pair<Int, String>>()
@@ -740,20 +939,39 @@ private suspend fun openEpubPublication(
             }
             epubSearchIndex = index
         }
-        // 轮询选中的文字（显示浮动菜单）
+        // 轮询选中的文字：选区稳定后取位置（Readium 的 Locator，划线要用）、前文和所在段落，弹出长按菜单
         val pollHandler = android.os.Handler(android.os.Looper.getMainLooper())
         var lastSel = ""
         var attached = false
+        var seq = 0
         val poll = object : Runnable {
             override fun run() {
                 // 离开阅读页（View 被拿掉）后停止轮询
                 if (container.isAttachedToWindow) attached = true else if (attached) return
-                currentWebView(container)?.evaluateJavascript("(function(){return window.getSelection().toString();})()") { sel ->
-                    val text = if (!sel.isNullOrEmpty() && sel != "\"\"" && sel != "null") sel.removeSurrounding("\"").replace("\\n", "\n") else ""
+                currentWebView(container)?.evaluateJavascript("(function(){return window.getSelection().toString();})()") { raw ->
+                    val text = (MiniJson.parseOrNull(raw ?: "") as? String) ?: ""
                     if (text != lastSel) {
                         lastSel = text
-                        onSelectionChanged(text)
-                        if (text.isNotEmpty()) onTextLongPress(text)
+                        val my = ++seq
+                        if (text.isBlank()) onSelection(null)
+                        else {
+                            onTextLongPress(text)
+                            scope.launch(Dispatchers.Main) {
+                                delay(250)
+                                if (my != seq) return@launch
+                                val nav = epubNavigatorRef ?: return@launch
+                                val selection = runCatching { nav.currentSelection() }.getOrNull()
+                                val j = parseJsJson(runCatching { nav.evaluateJavascript(selCtxJs(0)) }.getOrNull())
+                                if (my != seq) return@launch
+                                onSelection(SelInfo(
+                                    text = text.trim(),
+                                    locatorJson = selection?.locator?.toJSON()?.toString() ?: "",
+                                    rect = selection?.rect,
+                                    before = MiniJson.str(j?.get("before")) ?: "",
+                                    paragraph = MiniJson.str(j?.get("para")) ?: "",
+                                ))
+                            }
+                        }
                     }
                 }
                 pollHandler.postDelayed(this, 350)

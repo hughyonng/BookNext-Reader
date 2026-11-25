@@ -67,6 +67,8 @@ sealed class Overlay {
     data object Backup : Overlay()
     data object TapZones : Overlay()
     data object Licenses : Overlay()
+    data object AiAssistant : Overlay()
+    data object SelectionMenu : Overlay()
 }
 
 /** BookNext Cloud「用 BookNext 打开」时可以顺带传书名和作者，书名和书库里保持一致 */
@@ -259,7 +261,7 @@ fun MainShell(
     when (val o = currentOverlay) {
         is Overlay.Reader -> {
             key(o.bookId) {
-                com.booknext.app.ui.reader.ReaderScreen(bookId = o.bookId, onBack = { pop() })
+                com.booknext.app.ui.reader.ReaderScreen(bookId = o.bookId, onBack = { pop() }, onOpenAiSettings = { push(Overlay.AiAssistant) })
             }
             return
         }
@@ -269,6 +271,8 @@ fun MainShell(
         is Overlay.Backup -> { BackupScreen(onBack = { pop() }); return }
         is Overlay.TapZones -> { TapZonesScreen(onBack = { pop() }); return }
         is Overlay.Licenses -> { LicensesScreen(onBack = { pop() }); return }
+        is Overlay.AiAssistant -> { com.booknext.app.ui.settings.AiAssistantScreen(onBack = { pop() }); return }
+        is Overlay.SelectionMenu -> { com.booknext.app.ui.settings.SelectionMenuSettingsScreen(onBack = { pop() }); return }
         null -> {}
     }
 

@@ -55,3 +55,8 @@
 -keepnames class * extends androidx.lifecycle.ViewModel
 -keep class * extends androidx.lifecycle.ViewModel { <init>(...); }
 -keepnames @dagger.hilt.android.lifecycle.HiltViewModel class *
+
+# 划线的波浪线样式：Readium 按类名把它和 HTML 模板对应起来，保留类名和 Parcelable 的 CREATOR
+-keep class com.booknext.app.ui.reader.epub.WavyStyle { *; }
+# AI 结果缓存表（Room 实体和 DAO 在 ai 包里）
+-keep class com.booknext.app.ai.AiCacheEntity { *; }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 11 及以下的自动备份：只备份数据库（书目 / 进度 / 笔记）和设置，不备份书文件 -->
+<!-- 不备份：AI 助手的设置和 API Key（ai_assistant.xml / ai_keys.xml，Key 用本机 Keystore 加密，换机也解不开） -->
 <full-backup-content>
     <include domain="database" path="booknext.db" />
     <include domain="sharedpref" path="reader_look.xml" />

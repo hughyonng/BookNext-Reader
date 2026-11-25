@@ -4,14 +4,15 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [BookEntity::class, AnnotationEntity::class, ReadingSessionEntity::class],
-    version = 4,
+    entities = [BookEntity::class, AnnotationEntity::class, ReadingSessionEntity::class, com.booknext.app.ai.AiCacheEntity::class],
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
     abstract fun annotationDao(): AnnotationDao
     abstract fun readingSessionDao(): ReadingSessionDao
+    abstract fun aiCacheDao(): com.booknext.app.ai.AiCacheDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -41,6 +42,14 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE books ADD COLUMN coverColor INTEGER")
+            }
+        }
+
+        /** v5：新表 ai_cache（AI 结果缓存）；annotations 加 source（想法来源）。只加表、加列，原有数据都保留 */
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `ai_cache` (`cacheKey` TEXT NOT NULL, `kind` TEXT NOT NULL, `value` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`cacheKey`))")
+                db.execSQL("ALTER TABLE annotations ADD COLUMN source TEXT NOT NULL DEFAULT ''")
             }
         }
     }

@@ -31,7 +31,9 @@ import kotlinx.coroutines.delay
 fun ReaderScreen(
     bookId: String,
     onBack: () -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     viewModel: ReaderViewModel = hiltViewModel(),
+    assistant: AssistantViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val book by viewModel.book.collectAsState()
@@ -52,7 +54,8 @@ fun ReaderScreen(
     val ttsPitch by viewModel.ttsPitch.collectAsState()
     val ttsVolume by viewModel.ttsVolume.collectAsState()
     val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
-    val translateTargetLang by viewModel.translateTargetLang.collectAsState()
+    val ttsPaused by viewModel.ttsPaused.collectAsState()
+    val ttsFromHere by viewModel.ttsFromHere.collectAsState()
 
     val look by viewModel.look.collectAsState()
     val bookLook by viewModel.bookLook.collectAsState()
@@ -72,9 +75,11 @@ fun ReaderScreen(
     var selectedText by remember { mutableStateOf("") }
     var selectedLocator by remember { mutableStateOf("") }
     var showNoteDialog by remember { mutableStateOf(false) }
-    var showTranslateDialog by remember { mutableStateOf(false) }
-    var translateResult by remember { mutableStateOf<com.booknext.app.data.remote.TranslationResult?>(null) }
-    var translateLoading by remember { mutableStateOf(false) }
+    // 长按菜单打开的：写想法、阅读助手（翻译 / 解读）、金句卡片
+    var thoughtFor by remember { mutableStateOf<SelectionPayload?>(null) }
+    var assistantOpen by remember { mutableStateOf(false) }
+    var quoteFor by remember { mutableStateOf<SelectionPayload?>(null) }
+    val menuPrefs = remember { SelectionMenuPrefs(context) }
     var showRest by remember { mutableStateOf(false) }
     var restRound by remember { mutableIntStateOf(0) }
 
@@ -175,27 +180,42 @@ fun ReaderScreen(
         onPercent = { viewModel.savePercent(it) },
         charsPerMinute = 400,
         searchVariants = { viewModel.searchVariants(it) },
+        selection = SelectionHandlers(
+            onMark = { pl, kind, color ->
+                viewModel.saveAnnotation(com.booknext.app.data.local.db.AnnotationEntity(
+                    id = java.util.UUID.randomUUID().toString(), bookId = bookId, locatorJson = pl.locatorJson,
+                    type = kind.key, color = color.color, selectedText = pl.text,
+                ))
+            },
+            onRestyle = { a, kind, color -> viewModel.saveAnnotation(a.copy(type = kind.key, color = color.color)) },
+            onDelete = { a -> viewModel.deleteAnnotation(a.id) },
+            onAction = { a, pl ->
+                selectedText = pl.text; selectedLocator = pl.locatorJson
+                when (a) {
+                    MenuAction.NOTE -> thoughtFor = pl
+                    MenuAction.TRANSLATE, MenuAction.AI -> {
+                        assistant.open(pl, if (a == MenuAction.AI) "explain" else "translate", bookId, book?.title ?: "", book?.author ?: "")
+                        assistantOpen = true
+                    }
+                    MenuAction.QUOTE -> quoteFor = pl
+                    MenuAction.TTS -> viewModel.startTtsFromHere(pl.fromHere.ifBlank { pl.text })
+                    else -> {}
+                }
+            },
+        ),
     )
 
     val bgHex = ReadThemes.hex(look.bg(sysDark))
     val annotationsClick: () -> Unit = { if (selectedText.isNotEmpty()) showAnnotationDialog = true }
     val onTranslateText: () -> Unit = {
         if (selectedText.isEmpty()) Toast.makeText(context, "请先长按选择要翻译的文字", Toast.LENGTH_SHORT).show()
-        else { translateResult = null; translateLoading = true; showTranslateDialog = true }
-    }
-    val onDictionaryLookup: () -> Unit = {
-        if (selectedText.isEmpty()) Toast.makeText(context, "请先长按选择要查词的文字", Toast.LENGTH_SHORT).show()
         else {
-            val intent = android.content.Intent(android.content.Intent.ACTION_PROCESS_TEXT).apply {
-                type = "text/plain"
-                putExtra(android.content.Intent.EXTRA_PROCESS_TEXT, selectedText)
-                putExtra(android.content.Intent.EXTRA_PROCESS_TEXT_READONLY, true)
-            }
-            if (context.packageManager.queryIntentActivities(intent, 0).isEmpty())
-                Toast.makeText(context, "没有找到词典应用", Toast.LENGTH_SHORT).show()
-            else context.startActivity(android.content.Intent.createChooser(intent, "选择词典"))
+            assistant.open(SelectionPayload(selectedText, selectedLocator), "translate", bookId, book?.title ?: "", book?.author ?: "")
+            assistantOpen = true
         }
     }
+    // 「词典」已去掉：选中一个词时，翻译页签会自动变成查词；词典 App 在「用其他应用」里
+    val onDictionaryLookup: () -> Unit = onTranslateText
     val onSetCover: (String, String) -> Unit = { id, path -> viewModel.setCoverFromScreenshot(id, path) }
     val onTtsStateChange: (TtsState) -> Unit = { viewModel.setTtsState(it) }
     val onDarkModeChange: (Boolean) -> Unit = { on -> viewModel.toggleScene(Scenes.NIGHT, on) }
@@ -374,6 +394,15 @@ fun ReaderScreen(
                         style = MaterialTheme.typography.labelMedium)
                 }
             }
+            // 「从这里朗读」的迷你播放条
+            if (ttsFromHere && (ttsPlaying || ttsPaused)) {
+                MiniTtsBar(
+                    playing = ttsPlaying, paused = ttsPaused,
+                    onPauseResume = { viewModel.pauseOrResumeTts() },
+                    onStop = { viewModel.stopTts() },
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp),
+                )
+            }
             // 繁体为主的书：提示一次
             if (zhAsk) {
                 Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp), shape = RoundedCornerShape(16.dp),
@@ -414,22 +443,57 @@ fun ReaderScreen(
             onDismiss = { showNoteDialog = false },
         )
     }
-    if (showTranslateDialog) {
-        LaunchedEffect(showTranslateDialog) {
-            if (translateLoading) {
-                translateResult = viewModel.translator.translate(selectedText, translateTargetLang)
-                translateLoading = false
-            }
+    if (assistantOpen) {
+        AssistantSheet(assistant, onDismiss = { assistantOpen = false }, onOpenAiSettings = { assistantOpen = false; assistant.close(); onOpenAiSettings() })
+    }
+    thoughtFor?.let { pl ->
+        ThoughtDialog(pl.text, pl.existing?.note ?: "", onDismiss = { thoughtFor = null }) { note ->
+            val ex = pl.existing
+            if (ex != null) viewModel.saveAnnotation(ex.copy(note = note))
+            else viewModel.saveAnnotation(com.booknext.app.data.local.db.AnnotationEntity(
+                id = java.util.UUID.randomUUID().toString(), bookId = bookId, locatorJson = pl.locatorJson,
+                type = menuPrefs.lastKind.key, color = menuPrefs.lastColor.color, selectedText = pl.text, note = note,
+            ))
+            thoughtFor = null
         }
-        TranslationDialog(
-            originalText = selectedText,
-            translatedText = translateResult?.takeIf { it.success }?.text,
-            isLoading = translateLoading,
-            sourceLang = translateResult?.sourceLang,
-            error = translateResult?.takeIf { !it.success }?.error,
-            engineName = "Google",
-            onDismiss = { showTranslateDialog = false },
-            onSwitchEngine = { viewModel.setTranslateEngine("google") },
+    }
+    quoteFor?.let { pl ->
+        val b = book
+        QuoteCardSheet(
+            data = QuoteData(
+                text = pl.text, title = b?.title ?: "", author = b?.author ?: "", chapter = pl.chapter,
+                color = BookAccent.accent(b?.coverColor, false), coverPath = b?.coverPath?.takeIf { !it.startsWith("http") },
+            ),
+            onDismiss = { quoteFor = null },
+            onMade = { thought ->
+                // 同时存一条划线（设置里可以关）；已经是划线的就不重复存
+                if (menuPrefs.quoteSavesMark && pl.existing == null && pl.locatorJson.isNotBlank() && annotations.none { it.locatorJson == pl.locatorJson }) {
+                    viewModel.saveAnnotation(com.booknext.app.data.local.db.AnnotationEntity(
+                        id = java.util.UUID.randomUUID().toString(), bookId = bookId, locatorJson = pl.locatorJson,
+                        type = menuPrefs.lastKind.key, color = menuPrefs.lastColor.color, selectedText = pl.text, note = thought,
+                    ))
+                }
+            },
         )
     }
+}
+
+/** 写想法：保存为「划线 + 想法」，用上次的颜色 */
+@Composable
+private fun ThoughtDialog(text: String, initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var note by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("写想法") },
+        text = {
+            Column {
+                Text(text.take(160) + if (text.length > 160) "…" else "", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
+                OutlinedTextField(value = note, onValueChange = { note = it }, modifier = Modifier.fillMaxWidth(), minLines = 3,
+                    placeholder = { Text("此刻的想法…") })
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(note.trim()) }, enabled = note.isNotBlank()) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

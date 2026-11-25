@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,7 +32,13 @@ import com.booknext.app.ui.reader.ReaderToolbarOverlay
 import com.booknext.app.ui.reader.ReaderToolbarState
 import com.booknext.app.ui.reader.TocEntry
 import com.booknext.app.ui.reader.TtsState
-import com.booknext.app.ui.reader.TranslationDialog
+import com.booknext.app.ui.reader.LocalReaderBridge
+import com.booknext.app.ui.reader.MarkKind
+import com.booknext.app.ui.reader.MenuAction
+import com.booknext.app.ui.reader.SelectionMenu
+import com.booknext.app.ui.reader.SelectionMenuPrefs
+import com.booknext.app.ui.reader.SelectionPayload
+import com.booknext.app.ui.reader.HighlightStyles
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.local.db.ReadingSessionEntity
@@ -59,11 +67,8 @@ private fun applyNameReplacements(text: String, rules: List<NameReplaceRule>): S
     return result
 }
 
-private val MENU_HIGHLIGHT = Menu.FIRST + 1
-private val MENU_NOTE = Menu.FIRST + 2
-private val MENU_TTS = Menu.FIRST + 3
-private val MENU_TRANSLATE = Menu.FIRST + 4
-private val MENU_DICT = Menu.FIRST + 5
+/** TXT 选中文字：哪一行、起止位置、在屏幕上的位置（相对正文区域） */
+private class TxtSel(val tv: TextView, val line: Int, val start: Int, val end: Int, val rect: androidx.compose.ui.geometry.Rect)
 
 @Composable
 fun TxtReaderScreen(
@@ -176,10 +181,13 @@ fun TxtReaderScreen(
     var displayLines by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(lines) { displayLines = lines }
 
-    var showTranslation by remember { mutableStateOf(false) }
-    var translatedText by remember { mutableStateOf<String?>(null) }
-    var isTranslating by remember { mutableStateOf(false) }
-    var translateError by remember { mutableStateOf<String?>(null) }
+    // 长按菜单（和 EPUB 共用 SelectionMenu；系统自带的选字菜单已关掉）
+    val bridge = LocalReaderBridge.current
+    val menuPrefs = remember { SelectionMenuPrefs(ctx) }
+    var menuKind by remember { mutableStateOf(menuPrefs.lastKind) }
+    var txtSel by remember { mutableStateOf<TxtSel?>(null) }
+    var areaPos by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var areaSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
 
     // 搜索状态
     var searchQuery by remember { mutableStateOf("") }
@@ -213,7 +221,7 @@ fun TxtReaderScreen(
         } else if (darkMode) android.graphics.Color.parseColor("#E0D8CC") else android.graphics.Color.parseColor("#1A1A1A")
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().onGloballyPositioned { c -> areaPos = c.positionInWindow(); areaSize = c.size }) {
         Surface(
             color = bgColor,
             modifier = Modifier
@@ -253,70 +261,27 @@ fun TxtReaderScreen(
                                     false
                                 }
                                 customSelectionActionModeCallback = object : ActionMode.Callback {
-                                    @Suppress("UNUSED_ANONYMOUS_PARAMETER")
-                                    var selStart = 0
-                                    @Suppress("UNUSED_ANONYMOUS_PARAMETER")
-                                    var selEnd = 0
-                                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean = true
+                                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean { menu.clear(); return true }
                                     override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-                                        if (menu.findItem(MENU_HIGHLIGHT) == null) {
-                                            menu.add(Menu.NONE, MENU_HIGHLIGHT, 1, "高亮")
-                                            menu.add(Menu.NONE, MENU_NOTE, 2, "笔记")
-                                            menu.add(Menu.NONE, MENU_TRANSLATE, 3, "翻译")
-                                            menu.add(Menu.NONE, MENU_DICT, 4, "词典")
-                                            menu.add(Menu.NONE, MENU_TTS, 5, "朗读")
+                                        menu.clear()
+                                        val a = selectionStart.coerceAtLeast(0); val b = selectionEnd.coerceAtLeast(0)
+                                        val lay = layout
+                                        if (a != b && lay != null) {
+                                            val st = minOf(a, b); val en = maxOf(a, b)
+                                            val l1 = lay.getLineForOffset(st); val l2 = lay.getLineForOffset(en)
+                                            val loc = IntArray(2); getLocationInWindow(loc)
+                                            val left = loc[0] + totalPaddingLeft + lay.getPrimaryHorizontal(st) - areaPos.x
+                                            val top = loc[1] + totalPaddingTop + lay.getLineTop(l1) - areaPos.y
+                                            val bottom = loc[1] + totalPaddingTop + lay.getLineBottom(l2) - areaPos.y
+                                            val right = if (l1 == l2) loc[0] + totalPaddingLeft + lay.getPrimaryHorizontal(en) - areaPos.x else left + width / 2f
+                                            txtSel = TxtSel(this@apply, tag as? Int ?: -1, st, en, androidx.compose.ui.geometry.Rect(left, top, maxOf(left, right), bottom))
+                                            onTextLongPress(text.substring(st, en), tag as? Int ?: -1, st, en)
                                         }
-                                        selStart = selectionStart.coerceAtLeast(0)
-                                        selEnd = selectionEnd.coerceAtLeast(0)
                                         return true
                                     }
-                                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                                        val s = selStart; val e = selEnd
-                                        if (s == e) return false
-                                        val sel = text.toString().substring(minOf(s, e), maxOf(s, e))
-                                        return when (item.itemId) {
-                                            MENU_HIGHLIGHT -> {
-                                                scope.launch {
-                                                    onTextLongPress(sel, tag as? Int ?: -1, selStart, selEnd)
-                                                    onAnnotationsClick()
-                                                }
-                                                mode.finish(); true
-                                            }
-                                            MENU_NOTE -> {
-                                                scope.launch {
-                                                    onTextLongPress(sel, tag as? Int ?: -1, selStart, selEnd)
-                                                    onNoteClick()
-                                                }
-                                                mode.finish(); true
-                                            }
-                                            MENU_TRANSLATE -> {
-                                                scope.launch {
-                                                    onTextLongPress(sel, tag as? Int ?: -1, selStart, selEnd)
-                                                    onTranslateText()
-                                                }
-                                                mode.finish(); true
-                                            }
-                                            MENU_DICT -> {
-                                                scope.launch {
-                                                    onTextLongPress(sel, tag as? Int ?: -1, selStart, selEnd)
-                                                    onDictionaryLookup()
-                                                }
-                                                mode.finish(); true
-                                            }
-                                            MENU_TTS -> {
-                                                onTtsRequest(sel)
-                                                mode.finish(); true
-                                            }
-                                            else -> false
-                                        }
-                                    }
+                                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean = false
                                     override fun onDestroyActionMode(mode: ActionMode) {
-                                        val s = selStart; val e = selEnd
-                                        if (s != e) {
-                                            scope.launch {
-                                                onTextLongPress(text.toString().substring(minOf(s, e), maxOf(s, e)), tag as? Int ?: -1, s, e)
-                                            }
-                                        }
+                                        if (txtSel?.tv === this@apply) txtSel = null
                                     }
                                 }
                             }
@@ -324,17 +289,24 @@ fun TxtReaderScreen(
                         update = { tv ->
                             val lineText = displayLines[i]
                             // 解析高亮：locatorJson = "txt_line_{idx}_{start}_{end}"
-                            val hlAnns = annotations.filter { it.type == "highlight" }
-                            val matched = hlAnns.firstOrNull { ann ->
+                            val matched = annotations.filter { ann ->
                                 val parts = ann.locatorJson.split("_")
                                 parts.size >= 4 && parts[0] == "txt" && parts[1] == "line" && parts[2] == i.toString()
                             }
-                            if (matched != null) {
-                                val parts = matched.locatorJson.split("_")
-                                val start = parts.getOrNull(3)?.toIntOrNull() ?: 0
-                                val end = parts.getOrNull(4)?.toIntOrNull() ?: lineText.length
+                            if (matched.isNotEmpty()) {
                                 val ss = SpannableString(lineText)
-                                ss.setSpan(BackgroundColorSpan(matched.color), start.coerceIn(0, lineText.length), end.coerceIn(0, lineText.length), SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                for (m in matched) {
+                                    val parts = m.locatorJson.split("_")
+                                    val st = (parts.getOrNull(3)?.toIntOrNull() ?: 0).coerceIn(0, lineText.length)
+                                    val en = (parts.getOrNull(4)?.toIntOrNull() ?: lineText.length).coerceIn(st, lineText.length)
+                                    val c = HighlightStyles.colorOf(m).color
+                                    if (MarkKind.of(m.type) == MarkKind.HIGHLIGHT)
+                                        ss.setSpan(BackgroundColorSpan((c and 0x00FFFFFF) or (0x6B shl 24)), st, en, SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    else {
+                                        ss.setSpan(android.text.style.UnderlineSpan(), st, en, SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                        ss.setSpan(ForegroundColorSpan(c), st, en, SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE)
+                                    }
+                                }
                                 tv.text = ss
                             } else {
                                 tv.text = lineText
@@ -546,15 +518,45 @@ fun TxtReaderScreen(
             }
         }
 
-        if (showTranslation) {
-            TranslationDialog(
-                originalText = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: "",
-                translatedText = translatedText,
-                isLoading = isTranslating,
-                sourceLang = null,
-                error = translateError,
-                onDismiss = { showTranslation = false },
-                engineName = "Google",
+        // 长按菜单
+        val ts = txtSel
+        val handlers = bridge?.selection
+        if (ts != null && handlers != null) {
+            val night = darkMode
+            fun payload(): SelectionPayload {
+                val line = displayLines.getOrNull(ts.line) ?: ""
+                val st = ts.start.coerceIn(0, line.length); val en = ts.end.coerceIn(st, line.length)
+                val before = (displayLines.take(ts.line.coerceAtLeast(0)).takeLast(60).joinToString("\n") + "\n" + line.substring(0, st)).takeLast(3000)
+                return SelectionPayload(
+                    text = line.substring(st, en), locatorJson = "txt_line_${ts.line}_${st}_${en}",
+                    chapter = tocEntries.lastOrNull { it.index <= ts.line }?.title ?: title,
+                    before = before, paragraph = line.trim(),
+                )
+            }
+            fun clear() { txtSel = null; ts.tv.clearFocus(); runCatching { android.text.Selection.removeSelection(ts.tv.text as android.text.Spannable) } }
+            SelectionMenu(
+                anchor = ts.rect,
+                containerSize = areaSize,
+                kind = menuKind,
+                existing = null,
+                actions = menuPrefs.visible,
+                night = night,
+                onKindChange = { k -> menuKind = k; menuPrefs.lastKind = k },
+                onColor = { st -> menuPrefs.lastColor = st; handlers.onMark(payload(), menuKind, st); clear() },
+                onDelete = {},
+                onAction = { a ->
+                    when (a) {
+                        MenuAction.COPY -> { cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", payload().text)); android.widget.Toast.makeText(ctx, "已复制", android.widget.Toast.LENGTH_SHORT).show(); clear() }
+                        MenuAction.PARAGRAPH -> runCatching { android.text.Selection.setSelection(ts.tv.text as android.text.Spannable, 0, ts.tv.text.length) }
+                        MenuAction.TTS -> {
+                            val pl = payload()
+                            val line = displayLines.getOrNull(ts.line) ?: ""
+                            val rest = (listOf(line.substring(ts.start.coerceIn(0, line.length))) + displayLines.drop(ts.line + 1).take(200)).joinToString("\n").take(20000)
+                            handlers.onAction(a, pl.copy(fromHere = rest)); clear()
+                        }
+                        else -> { handlers.onAction(a, payload()); clear() }
+                    }
+                },
             )
         }
     }

@@ -477,7 +477,7 @@ private fun NotesSheet(state: ReaderToolbarState, bridge: ReaderBridge?, onBookm
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(a.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                        if (a.note.isNotBlank()) Text("想法：${a.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        if (a.note.isNotBlank()) Text("${HighlightStyles.noteLabel(a)}：${a.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         Text(st.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { bridge?.onDeleteAnnotation?.invoke(a.id) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除这条笔记") }

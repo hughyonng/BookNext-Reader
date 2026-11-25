@@ -382,6 +382,11 @@ class ReaderViewModel @Inject constructor(
     fun openTtsSettings() = ttsController.openTtsSettings()
     fun startTts(text: String) = ttsController.start(text)
     fun stopTts() = ttsController.stop()
+    val ttsPaused: StateFlow<Boolean> get() = ttsController.paused
+    val ttsFromHere: StateFlow<Boolean> get() = ttsController.fromHere
+    /** 长按菜单「从这里朗读」 */
+    fun startTtsFromHere(text: String) = ttsController.startFromHere(text)
+    fun pauseOrResumeTts() { if (ttsController.paused.value) ttsController.resume() else ttsController.pause() }
     fun setActivity(activity: android.app.Activity) = ttsController.setActivity(activity)
 
     val coverUrl: String?

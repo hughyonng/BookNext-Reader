@@ -910,4 +910,308 @@ set_rotation(0)
 go_home()
 check("73-转回竖屏", on_home())
 
+# ================================================================ 8. 长按菜单、阅读助手、AI 助手、金句卡片、从这里朗读
+# 设计文档：设计-长按菜单翻译AI助手.md 第六节。AI 用本机的假服务（fake_ai.py，按固定节奏流式返回），不花真实额度。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_ai  # noqa: E402
+fake_ai.start()
+adb("reverse", "tcp:8765", "tcp:8765")
+FAKE_BASE = "http://127.0.0.1:8765/v1"
+SYSTEM_MENU = ["Select all", "全选", "Share", "分享", "Web search", "网页搜索", "Paste", "粘贴"]
+
+
+def long_press(p, ms=1500):
+    adb("shell", "input", "swipe", str(p[0]), str(p[1]), str(p[0]), str(p[1]), str(ms))
+    time.sleep(2)
+
+
+def body_point(words=("天下大势", "开篇第一句话")):
+    hide_toolbar()
+    for w in words:
+        n = find_node(text=w, contains=True) or find_node(desc=w, contains=True)
+        if n is not None:
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
+            if y2 - y1 > 10:
+                return (x1 + (x2 - x1) // 3, y1 + min(40, (y2 - y1) // 2))
+    return (W // 3, H // 2)
+
+
+def menu_open(timeout=6):
+    return wait_for(desc="长按菜单", timeout=timeout) is not None
+
+
+def select_text(p):
+    for _ in range(2):
+        long_press(p)
+        if menu_open():
+            return True
+        adb("shell", "input", "tap", str(W // 2), str(int(H * 0.08)))
+        time.sleep(1)
+    return False
+
+
+def menu_action(label):
+    """第二行功能（可左右滑）：找不到就在菜单第二行往左滑一下再找"""
+    p = find(text=label)
+    if not p:
+        n = find_node(desc="长按菜单")
+        if n is not None:
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+            swipe(x2 - 40, y2 - 50, x1 + 40, y2 - 50, 300)
+            p = find(text=label)
+    return tap(p, 2)
+
+
+def edit_fields(root=None):
+    out = []
+    for n in nodes(root):
+        if "EditText" in n.get("class", ""):
+            out.append(center(n))
+    return sorted(out, key=lambda c: c[1])
+
+
+def type_into(p, text):
+    tap(p, 1)
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    for _ in range(40):
+        adb("shell", "input", "keyevent", "KEYCODE_DEL")
+    adb("shell", "input", "text", text.replace(" ", "%s"))
+    time.sleep(1)
+
+
+def close_sheet():
+    back()
+    time.sleep(1)
+
+
+def no_system_menu():
+    return not has_any(SYSTEM_MENU, contains=False)
+
+
+# ---- 80. EPUB：长按只出现一个菜单
+go_home()
+open_book("80-打开EPUB-长按测试", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
+pt = body_point()
+ok = select_text(pt)
+check("81-长按菜单-只有一个（EPUB）", ok and no_system_menu(),
+      "长按后没出现我们的长按菜单" if not ok else "界面上还有系统的选字菜单（%s）" % [w for w in SYSTEM_MENU if has_any([w], contains=False)])
+shot("81-长按菜单-浅色")
+if ok:
+    root = dump()
+    miss = [x for x in ["写想法", "复制", "翻译", "AI 解读", "金句卡片"] if not find(text=x, root=root)]
+    if miss:
+        warnings.append(f"81b-长按菜单第二行：缺少 {miss}")
+    st = find_node(desc="划线样式", contains=True)
+    before = st.get("content-desc", "") if st is not None else ""
+    tap(center(st) if st is not None else None, 1.5)
+    st2 = find_node(desc="划线样式", contains=True)
+    after = st2.get("content-desc", "") if st2 is not None else ""
+    check("82-划线样式切换", before and after and before != after, f"点样式按钮后没变化（{before} → {after}）")
+    # 切回背景高亮（按两下：下划线 → 波浪线 → 背景高亮）
+    for _ in range(2):
+        st3 = find_node(desc="划线样式", contains=True)
+        if st3 is not None and "背景高亮" in st3.get("content-desc", ""):
+            break
+        tap(center(st3) if st3 is not None else None, 1.2)
+    c = find(desc="黄 · 重点", contains=True)
+    tap(c, 2.5)
+    check("83-点颜色划线", c is not None and not menu_open(2), "找不到黄色按钮，或划线后菜单没关")
+    shot("83b-划线后正文")
+    toolbar_tool("83c-笔记面板里有划线", "笔记", ["黄 · 重点"])
+    # 点已有的划线：同一个菜单，带勾和删除
+    hide_toolbar()
+    tap(pt, 2.5)
+    d = wait_for(desc="删除划线", timeout=5)
+    shot("84-点已有划线")
+    if d:
+        check("84-点已有划线出现删除", has_any(["（当前）"]), "当前颜色没有带勾")
+        tap(d, 2)
+        gone = False
+        if show_toolbar() and tap(find(desc="笔记") or find(text="笔记")):
+            time.sleep(2)
+            gone = not has_any(["黄 · 重点"])
+            back()
+        check("84b-删除划线", gone, "删除后笔记面板里还有这条划线")
+    else:
+        check("84-点已有划线出现删除", False, "点已有划线后没出现带「删除」的菜单")
+
+# ---- 85. 深色下的两行菜单
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    if tap_text("模式"):
+        for _ in range(3):
+            swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
+        tap_text("夜读", wait=2.5)
+    back()
+hide_toolbar()
+if select_text(body_point()):
+    check("85-长按菜单-深色", no_system_menu())
+    adb("shell", "input", "tap", str(W // 2), str(int(H * 0.08)))
+    time.sleep(1)
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    if tap_text("模式"):
+        for _ in range(3):
+            swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
+        tap_text("夜读", wait=2.5)
+    back()
+hide_toolbar()
+
+# ---- 86. 查词（选中一个词）：没配 AI 时用谷歌翻译并提示
+if select_text(body_point()):
+    menu_action("翻译")
+    got = wait_any(["阅读助手"], timeout=8)
+    lookup = find(text="查词") is not None
+    hint = wait_any(["AI 助手未连接", "谷歌翻译失败"], timeout=20)
+    check("86-查词（选一个词）", got is not None and lookup, "选中一个词时，翻译页签没有变成「查词」")
+    check("87-没配AI时自动用谷歌翻译并提示", hint is not None, "没有出现「AI 助手未连接，已用谷歌翻译」的说明")
+    check("88-用其他应用不闪退", has_any(["用其他应用"]), "面板里没有「用其他应用」一栏")
+    close_sheet()
+else:
+    check("86-查词（选一个词）", False, "长按没出现菜单")
+
+# ---- 89. 选中本段 → 翻译（整段）
+if select_text(body_point()):
+    menu_action("选中本段")
+    time.sleep(2)
+    still = menu_open(4)
+    shot("89-选中本段")
+    check("89-选中本段", still, "点「选中本段」后菜单不见了")
+    if still:
+        menu_action("翻译")
+        got = wait_any(["阅读助手"], timeout=8)
+        check("90-整段翻译", got is not None and find(text="翻译") is not None and find(text="查词") is None, "整段时页签不是「翻译」")
+        wait_any(["AI 助手未连接", "谷歌翻译失败", "BookNext"], timeout=20)
+        shot("90b-翻译面板")
+        close_sheet()
+
+# ---- 91. 从这里朗读 + 迷你播放条
+if select_text(body_point()):
+    menu_action("从这里朗读")
+    bar = wait_for(desc="朗读播放条", timeout=10)
+    shot("91-从这里朗读")
+    check("91-从这里朗读-迷你播放条", bar is not None, "没出现迷你播放条（模拟器可能没有朗读引擎，看截图）")
+    tap(find(desc="暂停朗读"), 2)
+    tap(find(desc="停止朗读") or find(desc="继续朗读"), 2)
+    tap(find(desc="停止朗读"), 2)
+    record_crash("91-朗读")
+
+# ---- 92. AI 解读：面板里三步配置连到假服务
+c0 = dict(fake_ai.COUNTS)
+if select_text(body_point()):
+    menu_action("AI 解读")
+    setup = wait_any(["连接 AI 助手，三步就好"], timeout=8)
+    shot("92-AI解读-三步配置")
+    check("92-AI解读-没配置时显示三步配置", setup is not None, "没配置 AI 时解读页签没显示三步配置")
+    if setup:
+        tap_text("更多", wait=1.5)
+        tap_text("自定义服务", wait=1.5)
+        f = edit_fields()
+        if len(f) >= 3:
+            type_into(f[0], FAKE_BASE)
+            f = edit_fields()
+            type_into(f[1], "fake-model")
+            f = edit_fields()
+            type_into(f[2], fake_ai.KEY)
+        else:
+            warnings.append(f"92-三步配置：输入框只有 {len(f)} 个")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")  # 收起键盘
+        time.sleep(1)
+        tap_text("3. 连接", wait=1)
+        # 边生成边显示：先看到前半段、还没看到【完】
+        partial = False
+        end = time.time() + 20
+        while time.time() < end:
+            ts = " ".join(all_texts())
+            if "字面意思" in ts and "【完】" not in ts:
+                partial = True
+                shot("93-AI解读-生成中")
+                break
+            if "【完】" in ts:
+                break
+            time.sleep(0.4)
+        done = wait_any(["【完】"], timeout=20)
+        shot("93b-AI解读-完成")
+        check("93-AI解读-边生成边显示", partial and done is not None, "没看到逐段出现的解读（partial=%s, done=%s）" % (partial, done is not None))
+        if done:
+            tap_text("说得更简单", wait=1)
+            check("94-换问法", wait_any(["更简单的说法"], timeout=15) is not None and wait_any(["【完】"], timeout=10) is not None,
+                  "点「说得更简单」后没有接着回答")
+            f = edit_fields()
+            if f:
+                type_into(f[-1], "why")
+                tap(find(desc="发送"), 1)
+                check("95-追问", wait_any(["追问回答"], timeout=15) is not None, "追问后没有回答")
+            else:
+                check("95-追问", False, "找不到「继续问…」输入框")
+            time.sleep(3)
+            scroll_find("存为想法", tries=4)
+            tap_text("存为想法", wait=2)
+            shot("96-存为想法")
+        close_sheet()
+    c1 = dict(fake_ai.COUNTS)
+    # 第二次：直接显示上次的结果，不再请求
+    hide_toolbar()
+    if select_text(body_point()):
+        menu_action("AI 解读")
+        cached = wait_any(["上次的结果"], timeout=10)
+        c2 = dict(fake_ai.COUNTS)
+        check("97-AI解读-第二次走缓存", cached is not None and c2.get("explain", 0) == c1.get("explain", 0),
+              "第二次没显示缓存（请求次数 %s → %s）" % (c1.get("explain"), c2.get("explain")))
+        close_sheet()
+    # 连上 AI 后的查词：走 AI
+    if select_text(body_point()):
+        menu_action("翻译")
+        check("98-查词-用AI", wait_any(["【查词】"], timeout=20) is not None, "连上 AI 后查词没有用 AI")
+        shot("98-查词-AI")
+        close_sheet()
+go_tab("笔记")
+check("99-笔记页-AI解读", wait_any(["AI 解读："], timeout=8) is not None, "笔记页里没有「AI 解读」的想法")
+
+# ---- 100. AI 助手设置页
+if open_settings():
+    p = scroll_find("连接你自己的 AI 服务", contains=True)
+    tap(p, 2)
+    if wait_any(["连接你自己的 AI 服务"], timeout=6):
+        shot("100-AI助手设置")
+        tap_text("DeepSeek", contains=True, wait=1.5)
+        tap(find(desc="展开高级选项"), 1.5)
+        check("100-点卡片自动填地址", wait_any(["https://api.deepseek.com/v1"], timeout=5) is not None, "选 DeepSeek 后接口地址没自动填入")
+        tap_text("连接并测试", wait=3)
+        err = wait_any(["还没有填 API Key"], timeout=8)
+        check("101-不填Key测试给中文错误", err is not None and not record_crash("101"), "不填 Key 点「连接并测试」没有中文提示")
+        scroll_find("自定义服务", tries=3)
+        tap_text("自定义服务", contains=True, wait=1.5)
+        tap(find(desc="选择模型"), 3)
+        if not wait_any(["fake-mini"], timeout=5):
+            tap(find(desc="选择模型"), 3)
+        check("102-模型列表从假服务取回", wait_any(["fake-mini"], timeout=8) is not None, "没有列出假服务的模型")
+        shot("102-模型列表")
+        back()
+    else:
+        check("100-AI助手设置", False, "设置里找不到「AI 助手」页")
+    go_home()
+
+# ---- 103. 金句卡片：3 种版式、保存到相册
+open_book("103-打开EPUB-金句卡片", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+if select_text(body_point()):
+    menu_action("金句卡片")
+    ok = wait_any(["保存到相册"], timeout=8) is not None
+    check("103-金句卡片", ok, "没弹出金句卡片")
+    for i, name in enumerate(["简洁", "书页", "封面"]):
+        shot(f"104-金句卡片-{name}")
+        if not find(desc=f"版式：{name}"):
+            warnings.append(f"104-金句卡片：没找到版式「{name}」的图")
+        swipe(int(W * 0.8), int(H * 0.55), int(W * 0.2), int(H * 0.55), 300)
+    adb("shell", "rm", "-rf", "/sdcard/Pictures/BookNext")
+    tap_text("保存到相册", wait=4)
+    ls = adb("shell", "ls", "/sdcard/Pictures/BookNext")
+    check("105-金句卡片-保存到相册", ".png" in ls, f"相册目录里没有图片（{ls.strip()[:80]}）")
+    close_sheet()
+
+# ---- 106. TXT（转成电子书后同样只有一个菜单）
+go_home()
+open_book("106-打开TXT-长按测试", "txtsample.txt", ["txtsample", "第一章", "天下大势"])
+ok = select_text(body_point(("天下大势",)))
+check("106-长按菜单-只有一个（TXT）", ok and no_system_menu(), "TXT 长按后没有我们的菜单，或还有系统菜单")
+go_home()
+
 finish()

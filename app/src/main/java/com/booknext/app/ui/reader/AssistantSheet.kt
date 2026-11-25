@@ -88,6 +88,9 @@ data class ExplainTurn(
 data class SetupUi(
     val provider: AiProvider = AiProviders.SILICONFLOW,
     val key: String = "",
+    /** Ollama / 自定义服务要填地址；自定义服务还要填模型 */
+    val base: String = provider.baseUrl,
+    val model: String = provider.defaultModel,
     val testing: Boolean = false,
     val message: String? = null,
     val ok: Boolean = false,
@@ -138,7 +141,8 @@ class AssistantViewModel @Inject constructor(
         this.bookId = bookId; bookTitle = title; bookAuthor = author
         _payload.value = p
         _tab.value = startTab
-        _setup.value = SetupUi(provider = config.value.provider)
+        val c0 = config.value
+        _setup.value = SetupUi(provider = c0.provider, base = c0.baseUrl, model = c0.model)
         startTab(startTab)
     }
 
@@ -309,13 +313,20 @@ class AssistantViewModel @Inject constructor(
     }
 
     // ── 面板里三步配置 ──
-    fun setupProvider(p: AiProvider) { _setup.value = _setup.value.copy(provider = p, message = null, ok = false) }
+    fun setupProvider(p: AiProvider) {
+        val remembered = settings.configFor(p)
+        _setup.value = _setup.value.copy(provider = p, base = remembered.baseUrl, model = remembered.model,
+            key = settings.key(p.id), message = null, ok = false)
+    }
     fun setupKey(k: String) { _setup.value = _setup.value.copy(key = k, message = null) }
+    fun setupBase(v: String) { _setup.value = _setup.value.copy(base = v.trim(), message = null) }
+    fun setupModel(v: String) { _setup.value = _setup.value.copy(model = v.trim(), message = null) }
 
     fun connect() {
         val s = _setup.value
         if (s.provider.needsKey && s.key.isBlank()) { _setup.value = s.copy(message = "请先粘贴 API Key"); return }
         settings.selectProvider(s.provider)
+        settings.save(s.base.ifBlank { s.provider.baseUrl }, s.model.ifBlank { s.provider.defaultModel }, settings.config.value.translateModel)
         if (s.key.isNotBlank()) settings.saveKey(s.key)
         val cfg = settings.config.value
         _setup.value = s.copy(testing = true, message = null)
@@ -606,12 +617,21 @@ private fun QuickSetup(vm: AssistantViewModel, onOpenAiSettings: () -> Unit) {
     Spacer(Modifier.height(10.dp))
     Text("1. 选一个服务", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val list = if (more) AiProviders.ALL.filter { it.id != "custom" } else AiProviders.ALL.filter { it.common }
+        val list = if (more) AiProviders.ALL else AiProviders.ALL.filter { it.common }
         list.forEach { pr -> FilterChip(selected = s.provider.id == pr.id, onClick = { vm.setupProvider(pr) }, label = { Text(pr.name) }) }
         if (!more) AssistChip(onClick = { more = true }, label = { Text("更多") })
     }
     if (s.provider.hint.isNotBlank()) Text(s.provider.hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(8.dp))
+    // 电脑上的模型（Ollama）和自定义服务：地址一定要自己填；自定义服务和豆包还要填模型 / 接入点
+    if (s.provider.id == "ollama" || s.provider.id == "custom") {
+        OutlinedTextField(value = s.base, onValueChange = { vm.setupBase(it) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text("接口地址") }, placeholder = { Text("http://192.168.1.2:11434/v1") })
+    }
+    if (s.provider.id == "custom" || s.provider.id == "doubao" || s.provider.id == "ollama") {
+        OutlinedTextField(value = s.model, onValueChange = { vm.setupModel(it) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text(s.provider.modelLabel) })
+    }
     if (s.provider.needsKey) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("2. 粘贴 API Key", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))

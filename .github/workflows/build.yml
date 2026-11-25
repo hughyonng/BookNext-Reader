@@ -7,6 +7,7 @@
 #   - Actions 页面 → Build APK → Run workflow（默认勾选「打正式版」）
 #   - 提交说明里带 [release]
 # 只改了 Markdown、文本或安装脚本时不运行。
+#   3. 打了正式版且测试全部通过时（只在 main），上传到书库服务器，手机上的 App 打开时会提示更新
 # 版本号 versionCode = 运行编号 + 100（大于旧 2.1 的 2，覆盖安装不会报「版本降级」）。
 name: Build APK
 
@@ -183,3 +184,22 @@ jobs:
           path: smoke-out/
           retention-days: 14
           if-no-files-found: ignore
+
+      # 在线更新：正式版打包、签名校验和虚拟手机测试都通过后，才上传到书库服务器（只认 main 分支）。
+      # 阅读器有自己的接口 /api/reader/release 和发布密钥 READER_RELEASE_KEY，和 BookNext Cloud 分开。
+      - name: 上传到书库服务器（在线更新）
+        if: success() && env.RELEASE == 'true' && github.ref == 'refs/heads/main'
+        env:
+          KEY: ${{ secrets.READER_RELEASE_KEY }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::warning::没有 READER_RELEASE_KEY，跳过发布"; exit 0; fi
+          VC=$(sed -n 's/^versionCode=//p' out/version.txt)
+          test -n "$VC"
+          NOTES=$(printf '%s' "${MSG:-手动打包}" | head -n 1 | sed 's/\[release\]//g' | head -c 1500 | base64 -w0)
+          code=$(curl -sS -o resp.json -w '%{http_code}' -X PUT \
+            -H "X-Release-Key: $KEY" -H "X-Release-Notes: $NOTES" -H "Content-Type: application/octet-stream" \
+            --data-binary @out/BookNext.apk \
+            "https://api.smarthugh.ccwu.cc/api/reader/release?versionCode=$VC&versionName=3.0.$VC")
+          echo "HTTP $code"; cat resp.json; echo
+          test "$code" = "201"

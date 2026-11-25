@@ -37,6 +37,8 @@ import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.booknext.app.data.importer.BookImporter
+import com.booknext.app.update.UpdateDialog
+import com.booknext.app.update.Updater
 import com.booknext.app.data.importer.OpenBookRequest
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.data.repository.BookRepository
@@ -125,6 +127,10 @@ class MainActivity : FragmentActivity() {
             val importBusy by bookImporter.busy.collectAsState()
             val openRequest by bookImporter.openRequest.collectAsState()
             val importMessage by bookImporter.message.collectAsState()
+            // 在线更新：正式版打开时查一次（测试版不自动查，免得弹窗打断虚拟手机测试）
+            LaunchedEffect(Unit) {
+                if (!BuildConfig.DEBUG) Updater.check(this@MainActivity, manual = false)
+            }
             LaunchedEffect(importMessage) {
                 importMessage?.let {
                     toast(it)
@@ -140,6 +146,7 @@ class MainActivity : FragmentActivity() {
                             onOpenRequestHandled = { bookImporter.consumeOpenRequest() },
                         )
                         if (importBusy) ImportingOverlay()
+                        UpdateDialog()
                     }
                 }
             }

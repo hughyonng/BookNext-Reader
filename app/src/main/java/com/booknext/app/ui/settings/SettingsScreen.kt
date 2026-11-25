@@ -281,8 +281,10 @@ fun LicensesScreen(onBack: () -> Unit) {
     )
     Page("关于与开源许可", onBack) {
         Text("BookNext ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
-        Text("纯本地阅读器：书都存在手机上，不联网也能用（翻译除外）。", style = MaterialTheme.typography.bodyMedium,
+        Text("纯本地阅读器：书都存在手机上，不联网也能用（翻译和检查更新除外）。", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val ctx = LocalContext.current
+        OutlinedButton(onClick = { com.booknext.app.update.Updater.check(ctx, manual = true) }) { Text("检查更新") }
         Group("开源组件与致谢") {
             items.forEach { (n, d) ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {

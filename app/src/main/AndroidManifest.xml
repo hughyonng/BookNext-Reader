@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 翻译要联网；其余功能都在本机完成 -->
+    <!-- 翻译和在线更新要联网；其余功能都在本机完成 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 在线更新：下载新版后交给系统安装器 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

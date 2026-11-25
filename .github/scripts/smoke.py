@@ -507,6 +507,23 @@ else:
     warnings.append("07-关于与开源许可：找不到入口")
 go_home()
 
+# 在线更新：「我的 → 检查更新」不闪退（测试版不自动检查，这里手动点一次）
+go_tab("我的")
+p = scroll_find("检查更新")
+if p:
+    tap(p, 2)
+    r = wait_any(["已经是最新版本", "有新版本", "检查更新失败", "连不上服务器", "网络超时"], timeout=25)
+    shot("08-检查更新")
+    check("08-检查更新不闪退", r is not None and not record_crash("08"), "点「检查更新」后没出现结果弹窗，或闪退了")
+    if r is not None:
+        t_ = " ".join(all_texts())
+        notes.append("08-检查更新：" + ("已是最新" if "已经是最新版本" in t_ else "有新版本" if "有新版本" in t_ else "失败（模拟器网络）"))
+    if not tap_text("好", "关闭", "以后再说"):
+        back()
+else:
+    check("08-检查更新不闪退", False, "「我的」里找不到「检查更新」")
+go_home()
+
 # ================================================================ 3. 导入各种格式并打开
 open_book("10-导入EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
 

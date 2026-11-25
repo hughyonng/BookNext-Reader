@@ -29,6 +29,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.booknext.app.BuildConfig
+import com.booknext.app.update.Updater
 import com.booknext.app.Overlay
 import com.booknext.app.data.backup.BackupService
 import com.booknext.app.data.local.db.AnnotationDao
@@ -177,6 +178,7 @@ private fun hm(s: Long): Pair<String, String> = if (s < 3600) "${s / 60}" to "�
 @Composable
 fun MeScreen(onOpen: (Overlay) -> Unit, vm: MeViewModel = hiltViewModel()) {
     val st by vm.stats.collectAsState()
+    val ctx = LocalContext.current
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = { TopAppBar(title = { Text("我的", style = MaterialTheme.typography.headlineMedium) }) },
@@ -200,6 +202,7 @@ fun MeScreen(onOpen: (Overlay) -> Unit, vm: MeViewModel = hiltViewModel()) {
                     MeRow(Icons.Default.TouchApp, "点击区域", "看看点屏幕哪里做什么") { onOpen(Overlay.TapZones) }
                     MeRow(Icons.Default.Backup, "备份与恢复", "导出 / 导入书目、进度、笔记和设置") { onOpen(Overlay.Backup) }
                     MeRow(Icons.Default.Info, "关于与开源许可", "版本 ${BuildConfig.VERSION_NAME}") { onOpen(Overlay.Licenses) }
+                    MeRow(Icons.Default.SystemUpdate, "检查更新", "当前版本 ${BuildConfig.VERSION_NAME}") { Updater.check(ctx, manual = true) }
                 }
             }
             Spacer(Modifier.height(24.dp))

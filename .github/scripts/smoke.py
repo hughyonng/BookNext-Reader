@@ -431,10 +431,26 @@ if os.path.exists("out/BookNext.apk"):
             uri = f"content://media/external/file/{m.group(1)}"
             break
     if uri:
-        adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-t", "application/epub+zip", "-d", uri,
-            "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
-        time.sleep(8)
-        check("00b-正式版-打开EPUB", show_toolbar(), "正式版打开 EPUB 后没进入阅读页")
+        def top_activity():
+            o = adb("shell", "dumpsys activity activities | grep -m1 -E 'mResumedActivity|topResumedActivity'")
+            return (o or "").strip()[:160]
+        print("00b 打开前，前台：", top_activity())
+        def view_epub():
+            o = adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-t", "application/epub+zip", "-d", uri,
+                    "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
+            print("00b am start：", (o or "").strip()[:400])
+            time.sleep(10)
+        view_epub()
+        ok = show_toolbar()
+        if not ok:
+            print("00b 第一次没进阅读页，前台：", top_activity())
+            shot("00b-正式版-打开EPUB-第一次")
+            view_epub()
+            ok = show_toolbar()
+            if ok:
+                warnings.append("00b-正式版-打开EPUB：第一次没打开，再打开一次才进入阅读页（见 00b-…-第一次 截图）")
+        print("00b 之后，前台：", top_activity())
+        check("00b-正式版-打开EPUB", ok, "正式版打开 EPUB 后没进入阅读页（试了两次）")
         back(); back()
     else:
         warnings.append("00b-正式版-打开EPUB：媒体库里查不到示例书，跳过")

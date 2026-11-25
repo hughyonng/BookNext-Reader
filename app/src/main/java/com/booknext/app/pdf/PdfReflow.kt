@@ -24,7 +24,7 @@ import java.io.File
  */
 object PdfReflow {
 
-    const val VERSION = 2  // 2：右边不对齐的段落不再被拆开
+    const val VERSION = 3  // 2：右边不对齐的段落不再被拆开；3：西文行内补空格、脚注上标、两端对齐和英文断词
 
     private fun dir(ctx: Context) = File(ctx.filesDir, "reflow").apply { mkdirs() }
     fun epubFile(ctx: Context, bookId: String) = File(dir(ctx), "${bookId}_r$VERSION.epub")
@@ -148,7 +148,8 @@ object PdfReflow {
             EpubWriter.Chapter(s.title, ReflowLayout.html(s) { hrefOf[it] }, inToc = s.inToc)
         }.ifEmpty { listOf(EpubWriter.Chapter(title, "<p>这本 PDF 里没有取到文字。</p>")) }
         val out = epubFile(ctx, bookId)
-        EpubWriter.write(out, "reflow-$bookId", title, author, chs, images, extraCss = ReflowLayout.CSS)
+        val lang = ReflowLayout.guessLang(chs.take(5).joinToString("\n") { it.body })
+        EpubWriter.write(out, "reflow-$bookId", title, author, chs, images, lang = lang, extraCss = ReflowLayout.CSS)
         val starts = sections.map { it.startPage }.ifEmpty { listOf(0) }
         pagesFile(ctx, bookId).writeText(starts.joinToString(","))
         onProgress(1f)

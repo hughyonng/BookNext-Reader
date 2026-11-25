@@ -116,6 +116,43 @@ object ReflowLayout {
         return c in SENT_END
     }
 
+    /**
+     * 同一行里两个字之间要不要补空格（规则 v3）。
+     * 两端对齐的西文 PDF 会把词间距压窄，标点后面更窄，原来「> 0.22 倍字号」的门槛会把空格吞掉
+     * （lost.However、fold,with）。中日韩文字之间从不补空格。
+     */
+    fun needSpace(pc: Char, cc: Char, gap: Float, size: Float): Boolean {
+        if (pc.isWhitespace() || cc.isWhitespace()) return false
+        if (isCjk(pc) && isCjk(cc)) return false
+        if (isCjk(pc) || isCjk(cc)) return gap > 0.22f * size
+        if (gap > 0.15f * size) return true
+        if (!cc.isLetter()) return false
+        return when (pc) {
+            ',', ';', ':', '!', '?' -> gap > -0.05f * size
+            '.' -> cc.isUpperCase() && gap > 0.04f * size
+            else -> false
+        }
+    }
+
+    private val SUP = mapOf('0' to '\u2070', '1' to '\u00B9', '2' to '\u00B2', '3' to '\u00B3', '4' to '\u2074',
+        '5' to '\u2075', '6' to '\u2076', '7' to '\u2077', '8' to '\u2078', '9' to '\u2079')
+
+    /** 脚注上标：比本行字号小两成以上，或者基线抬高 1/4 字号以上的数字（y 向下为正） */
+    fun isSuperscriptDigit(s: String, size: Float, baseline: Float, lineSize: Float, lineBaseline: Float): Boolean =
+        s.isNotEmpty() && s.all { it in '0'..'9' } &&
+            (size <= 0.8f * lineSize || lineBaseline - baseline > 0.25f * lineSize)
+
+    fun toSuperscript(s: String): String = buildString { for (c in s) append(SUP[c] ?: c) }
+
+    /** 按前 2 万字粗判语言：西文字母明显多于中日韩文字就当英文（用于 lang 属性和自动断词） */
+    fun guessLang(text: String): String {
+        var cjk = 0; var latin = 0
+        for (c in text.take(20000)) {
+            if (isCjk(c)) cjk++ else if (c in 'a'..'z' || c in 'A'..'Z') latin++
+        }
+        return if (latin > cjk * 3 && latin > 200) "en" else "zh-CN"
+    }
+
     fun isCjk(c: Char): Boolean {
         val s = try { Character.UnicodeScript.of(c.code) } catch (_: Exception) { return false }
         return s == Character.UnicodeScript.HAN || s == Character.UnicodeScript.HIRAGANA ||
@@ -529,7 +566,9 @@ object ReflowLayout {
         if (isEmpty()) append("<p></p>\n")
     }
 
-    const val CSS = """p.li { text-indent: 0; padding-left: 1.2em; text-indent: -1.2em; }
+    const val CSS = """p { text-align: justify; }
+html[lang|="en"] p { hyphens: auto; -webkit-hyphens: auto; }
+p.li { text-indent: 0; padding-left: 1.2em; text-indent: -1.2em; }
 p.cap { text-indent: 0; text-align: center; font-size: 0.88em; opacity: 0.75; }
 div.fig { text-align: center; margin: 0.8em 0; text-indent: 0; }
 div.fig img { max-width: 100%; }

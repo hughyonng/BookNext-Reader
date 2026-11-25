@@ -180,4 +180,28 @@ class ReflowLayoutTest {
         assertTrue(h.contains("<h2 id=\"b1_1\">A&lt;B</h2>"))
         assertTrue(h.contains("<p id=\"b1_2\"><b>粗</b>细</p>"))
     }
+
+    @Test fun latinSpaceAfterPunctuation() {
+        assertTrue(ReflowLayout.needSpace('.', 'H', 1f, 10f))      // lost.However
+        assertTrue(ReflowLayout.needSpace(',', 'w', 0f, 10f))      // fold,with
+        assertTrue(ReflowLayout.needSpace('d', 'w', 1.6f, 10f))    // 压窄的词间距
+        assertFalse(ReflowLayout.needSpace('2', '1', 0f, 10f))     // 2.1 里的小数不拆
+        assertFalse(ReflowLayout.needSpace('.', '1', 1f, 10f))
+        assertFalse(ReflowLayout.needSpace('a', 'b', 0.5f, 10f))   // 词内字距
+        assertFalse(ReflowLayout.needSpace('U', '.', 0f, 10f))
+        assertFalse(ReflowLayout.needSpace('中', '文', 5f, 10f))
+    }
+
+    @Test fun footnoteDigitsBecomeSuperscript() {
+        assertTrue(ReflowLayout.isSuperscriptDigit("6", 6f, 100f, 10f, 100f))   // 小字号
+        assertTrue(ReflowLayout.isSuperscriptDigit("7", 10f, 96f, 10f, 100f))   // 基线抬高
+        assertFalse(ReflowLayout.isSuperscriptDigit("1994", 10f, 100f, 10f, 100f))
+        assertFalse(ReflowLayout.isSuperscriptDigit("a", 6f, 100f, 10f, 100f))
+        assertEquals("\u2076\u2077", ReflowLayout.toSuperscript("67"))
+    }
+
+    @Test fun guessLanguage() {
+        assertEquals("en", ReflowLayout.guessLang("The fact is, Japan does not have enough examples. ".repeat(20)))
+        assertEquals("zh-CN", ReflowLayout.guessLang("吾疑之。不知胶裘二物之妙也。".repeat(20)))
+    }
 }

@@ -170,21 +170,25 @@ object PdfExtract {
                 spans[spans.size - 1] = last.copy(text = last.text + s)
             } else spans += RSpan(s, st.bold, st.italic, st.mono)
         }
+        val sizeMode = chars.groupingBy { (it.size * 2f).toInt() / 2f }.eachCount().maxByOrNull { it.value }?.key ?: chars[0].size
+        val baseMid = chars.map { it.y }.sorted()[chars.size / 2]
         var prev: Ch? = null
+        var prevStr = ""
         for (c in chars) {
+            val s = if (chars.size > 3 && ReflowLayout.isSuperscriptDigit(c.s, c.size, c.y, sizeMode, baseMid))
+                ReflowLayout.toSuperscript(c.s) else c.s
             val p = prev
             if (p != null) {
                 val gap = c.x - (p.x + p.w)
-                val pc = p.s.lastOrNull() ?: ' '
-                val cc = c.s.firstOrNull() ?: ' '
-                if (gap > 0.22f * c.size && !pc.isWhitespace() && !cc.isWhitespace() &&
-                    !(ReflowLayout.isCjk(pc) && ReflowLayout.isCjk(cc))) add(" ", c.st)
+                val pc = prevStr.lastOrNull() ?: ' '
+                val cc = s.firstOrNull() ?: ' '
+                if (ReflowLayout.needSpace(pc, cc, gap, c.size)) add(" ", c.st)
             }
-            add(c.s, c.st)
+            add(s, c.st)
             prev = c
+            prevStr = s
         }
         if (spans.all { it.text.isBlank() }) return null
-        val sizeMode = chars.groupingBy { (it.size * 2f).toInt() / 2f }.eachCount().maxByOrNull { it.value }?.key ?: chars[0].size
         val y1 = chars.maxOf { it.y }
         val last = chars.maxByOrNull { it.x + it.w }!!
         return RLine(chars.first().x, y1 - sizeMode * 0.85f, last.x + last.w, y1, sizeMode, spans)

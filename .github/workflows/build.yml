@@ -31,6 +31,8 @@ on:
 
 env:
   RELEASE: ${{ (github.event_name == 'workflow_dispatch' && inputs.release) || contains(github.event.head_commit.message, '[release]') }}
+  # 快速上线模式：提交说明同时带 [release] 和 [notest] 时，不跑虚拟手机测试，正式版签名校验通过后直接上传（用户决定时才用）
+  NOTEST: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[notest]') }}
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -125,6 +127,21 @@ jobs:
           path: out/
           retention-days: 30
 
+      - name: 快速上线：跳过测试直接上传到书库服务器（提交说明带 [notest]）
+        if: env.RELEASE == 'true' && env.NOTEST == 'true' && github.ref == 'refs/heads/main'
+        env:
+          KEY: ${{ secrets.READER_RELEASE_KEY }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::没有 READER_RELEASE_KEY"; exit 1; fi
+          NOTES=$(printf '%s' "${MSG:-手动打包}" | head -n 1 | sed 's/\[release\]//g; s/\[notest\]//g' | head -c 1500 | base64 -w0)
+          code=$(curl -sS -o resp.json -w '%{http_code}' -X PUT \
+            -H "X-Release-Key: $KEY" -H "X-Release-Notes: $NOTES" -H "Content-Type: application/octet-stream" \
+            --data-binary @out/BookNext.apk \
+            "https://api.smarthugh.ccwu.cc/api/reader/release?versionCode=$VC&versionName=3.0.$VC")
+          echo "HTTP $code"; cat resp.json; echo
+          test "$code" = "201"
+
       - name: 上传测试版 APK（虚拟手机用）
         uses: actions/upload-artifact@v4
         with:
@@ -134,7 +151,7 @@ jobs:
 
   emulator:
     # 推送到 main 时自动跑；手动运行时勾选了「跑虚拟手机测试」也跑；dev 分支推送不跑
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.emulator)
+    if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.emulator)) && !contains(github.event.head_commit.message, '[notest]')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 60

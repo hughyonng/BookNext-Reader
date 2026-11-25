@@ -961,6 +961,16 @@ def sheet_swipe_up():
         swipe(W // 2, y_from, W // 2, y_to)
 
 
+def sheet_find(text, contains=False, desc=False, tries=4):
+    """在阅读助手面板里找控件，找不到就在面板里往上拖一下再找"""
+    for _ in range(tries):
+        p = find(desc=text, contains=contains) if desc else find(text=text, contains=contains)
+        if p and p[1] < H * 0.9:
+            return p
+        sheet_swipe_up()
+    return None
+
+
 def long_press(p, ms=1500):
     adb("shell", "input", "swipe", str(p[0]), str(p[1]), str(p[0]), str(p[1]), str(ms))
     time.sleep(2)
@@ -1201,19 +1211,21 @@ if select_text(body_point()):
         shot("93b-AI解读-完成")
         check("93-AI解读-边生成边显示", partial and done is not None, "没看到逐段出现的解读（partial=%s, done=%s）" % (partial, done is not None))
         if done:
-            tap_text("说得更简单", wait=1)
+            tap(sheet_find("说得更简单"), 1)
             check("94-换问法", wait_any(["更简单的说法"], timeout=15) is not None and wait_any(["【完】"], timeout=10) is not None,
                   "点「说得更简单」后没有接着回答")
+            time.sleep(6)
+            sheet_find("继续问…", contains=True)
             f = edit_fields()
             if f:
                 type_into(f[-1], "why")
-                tap(find(desc="发送"), 1)
+                tap(sheet_find("发送", desc=True), 1)
                 check("95-追问", wait_any(["追问回答"], timeout=15) is not None, "追问后没有回答")
             else:
                 check("95-追问", False, "找不到「继续问…」输入框")
             time.sleep(3)
-            scroll_find("存为想法", tries=4)
-            tap_text("存为想法", wait=2)
+            time.sleep(5)
+            tap(sheet_find("存为想法"), 2)
             shot("96-存为想法")
         close_sheet()
     c1 = dict(fake_ai.COUNTS)

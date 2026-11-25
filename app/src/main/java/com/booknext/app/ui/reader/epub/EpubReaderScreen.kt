@@ -175,6 +175,27 @@ private class EpubTouch {
     var onImage: (String) -> Unit = {}
     /** 手指按下（关掉「点已有划线」弹出的菜单） */
     var onDown: () -> Unit = {}
+    /** 这本书有划线：轻点时先查一下点的是不是划线 */
+    var hasMarks = false
+    var onMarkTap: (String, android.graphics.RectF?) -> Unit = { _, _ -> }
+}
+
+/** 点中的位置有没有划线：返回划线 id 和它的位置（设备像素，相对 WebView） */
+private fun markHitJs(x: Float, y: Float): String = """
+(function(x,y){try{var g=window.readium&&readium.getDecorations?readium.getDecorations('highlights'):null;if(!g||!g.items)return null;
+for(var i=g.items.length-1;i>=0;i--){var it=g.items[i];if(!it.range)continue;var rs=it.range.getClientRects();
+for(var k=0;k<rs.length;k++){var r=rs[k];if(x>=r.left-3&&x<=r.right+3&&y>=r.top-3&&y<=r.bottom+3){var b=it.range.getBoundingClientRect();var p=window.devicePixelRatio||1;
+return JSON.stringify({id:it.decoration.id,l:b.left*p,t:b.top*p,r:b.right*p,b:b.bottom*p});}}}}catch(e){}return null;})($x,$y)
+"""
+
+/** 直接在当前页的 WebView 里执行脚本（和轮询选区用的是同一个 WebView） */
+private var epubContainerRef: android.view.View? = null
+private suspend fun evalInPage(script: String): String? {
+    val root = epubContainerRef ?: return null
+    val wv = currentWebView(root) ?: return null
+    return kotlinx.coroutines.suspendCancellableCoroutine { c ->
+        wv.evaluateJavascript(script) { r -> if (c.isActive) c.resumeWith(Result.success(r)) }
+    }
 }
 
 private fun buildEpubSpannable(text: String, query: String): androidx.compose.ui.text.AnnotatedString {
@@ -358,6 +379,11 @@ fun EpubReaderScreen(
         Toast.makeText(ctx, if (curChapter in bookmarks) "已取消书签" else "已加书签", Toast.LENGTH_SHORT).show()
     }
     touch.onDown = { if (tapped != null) tapped = null }
+    touch.hasMarks = (bridge?.annotations ?: emptyList()).any { it.locatorJson.startsWith("{") }
+    touch.onMarkTap = { id, rect ->
+        val a = (bridge?.annotations ?: emptyList()).firstOrNull { it.id == id }
+        if (a != null) { sel = null; tapped = a to rect }
+    }
     // 划线显示在正文里（Readium decorations）；划线列表变了或换了文件就重新提交
     val anns = bridge?.annotations ?: emptyList()
     val annsNow = rememberUpdatedState(anns)
@@ -437,11 +463,11 @@ fun EpubReaderScreen(
             }
             MenuAction.PARAGRAPH -> scope.launch(Dispatchers.Main) {
                 // 菜单保持打开：选区变长后轮询会带着新位置重新弹出
-                val ok = runCatching { epubNavigatorRef?.evaluateJavascript(SELECT_PARA_JS) }.getOrNull()
+                val ok = runCatching { evalInPage(SELECT_PARA_JS) }.getOrNull()
                 if (ok != "true") Toast.makeText(ctx, "这里找不到完整的段落", Toast.LENGTH_SHORT).show()
             }
             MenuAction.TTS -> scope.launch(Dispatchers.Main) {
-                val j = parseJsJson(runCatching { epubNavigatorRef?.evaluateJavascript(selCtxJs(20000)) }.getOrNull())
+                val j = parseJsJson(runCatching { evalInPage(selCtxJs(20000)) }.getOrNull())
                 val before = MiniJson.str(j?.get("before")) ?: info.before
                 val after = MiniJson.str(j?.get("after")) ?: ""
                 // 从选区所在的那一句开始往下读
@@ -747,32 +773,54 @@ private fun EpubReaderWrapper(
                         } else if (isTap) {
                             val wv = currentWebView(this)
                             val hit = wv?.hitTestResult
+                            val ex = event.x; val ey = event.y; val et = event.eventTime
+                            val doTap: () -> Unit = {
+                                val navNow = epubNavigatorRef
+                                if (touch.oneHand) {
+                                    // 单手：单击下一页，双击呼出菜单
+                                    val p = pendingSingle
+                                    if (p != null && et - lastTapTime < 280L) {
+                                        handler.removeCallbacks(p); pendingSingle = null; touch.onToggle()
+                                    } else {
+                                        val r = Runnable { pendingSingle = null; epubNavigatorRef?.goForward(animated = touch.animated) }
+                                        pendingSingle = r; handler.postDelayed(r, 280L)
+                                    }
+                                    lastTapTime = et
+                                } else if (touch.paged && navNow != null) {
+                                    val first = if (touch.tb) ey < h * 0.3f else ex < w * 0.3f
+                                    val last = if (touch.tb) ey > h * 0.7f else ex > w * 0.7f
+                                    // 竖排从右往左：左边是下一页
+                                    val back = if (touch.rtl && !touch.tb) last else first
+                                    val fwd = if (touch.rtl && !touch.tb) first else last
+                                    when {
+                                        back -> navNow.goBackward(animated = touch.animated)
+                                        fwd -> navNow.goForward(animated = touch.animated)
+                                        else -> touch.onToggle()
+                                    }
+                                } else if (ex >= w * 0.25f && ex <= w * 0.75f) {
+                                    touch.onToggle()
+                                }
+                            }
                             if (hit != null && (hit.type == WebView.HitTestResult.IMAGE_TYPE || hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) && !hit.extra.isNullOrBlank()) {
                                 touch.onImage(hit.extra!!)
-                            } else if (touch.oneHand) {
-                                // 单手：单击下一页，双击呼出菜单
-                                val p = pendingSingle
-                                if (p != null && event.eventTime - lastTapTime < 280L) {
-                                    handler.removeCallbacks(p); pendingSingle = null; touch.onToggle()
-                                } else {
-                                    val r = Runnable { pendingSingle = null; epubNavigatorRef?.goForward(animated = touch.animated) }
-                                    pendingSingle = r; handler.postDelayed(r, 280L)
+                            } else if (touch.hasMarks && wv != null) {
+                                // 先看点的是不是已有的划线（是就弹长按菜单，不翻页）
+                                val cl = IntArray(2); getLocationOnScreen(cl)
+                                val wl = IntArray(2); wv.getLocationOnScreen(wl)
+                                val dpr = wv.resources.displayMetrics.density
+                                val cx = (ex + cl[0] - wl[0]) / dpr
+                                val cy = (ey + cl[1] - wl[1]) / dpr
+                                wv.evaluateJavascript(markHitJs(cx, cy)) { raw ->
+                                    val j = parseJsJson(raw)
+                                    val id = MiniJson.str(j?.get("id"))
+                                    if (id == null) doTap()
+                                    else {
+                                        fun n(k: String) = (j?.get(k) as? Number)?.toFloat() ?: 0f
+                                        val ox = wl[0] - cl[0]; val oy = wl[1] - cl[1]
+                                        touch.onMarkTap(id, android.graphics.RectF(n("l") + ox, n("t") + oy, n("r") + ox, n("b") + oy))
+                                    }
                                 }
-                                lastTapTime = event.eventTime
-                            } else if (touch.paged && nav != null) {
-                                val first = if (touch.tb) event.y < h * 0.3f else event.x < w * 0.3f
-                                val last = if (touch.tb) event.y > h * 0.7f else event.x > w * 0.7f
-                                // 竖排从右往左：左边是下一页
-                                val back = if (touch.rtl && !touch.tb) last else first
-                                val fwd = if (touch.rtl && !touch.tb) first else last
-                                when {
-                                    back -> nav.goBackward(animated = touch.animated)
-                                    fwd -> nav.goForward(animated = touch.animated)
-                                    else -> touch.onToggle()
-                                }
-                            } else if (event.x >= w * 0.25f && event.x <= w * 0.75f) {
-                                touch.onToggle()
-                            }
+                            } else doTap()
                         }
                     }
                     return super.dispatchTouchEvent(event)
@@ -823,6 +871,7 @@ private suspend fun openEpubPublication(
     val publication = publicationOpener.open(asset = asset, allowUserInteraction = false).fold(
         onSuccess = { it }, onFailure = { err -> onError("EPUB 解析失败：${err.message}"); return })
     epubPublicationRef = publication
+    epubContainerRef = container
 
     val locator: Locator? = publication.readingOrder.getOrNull(initialPage)?.let { link ->
         Locator(href = org.readium.r2.shared.util.Url(link.href.toString())!!, mediaType = link.mediaType ?: MediaType.EPUB,
@@ -961,7 +1010,7 @@ private suspend fun openEpubPublication(
                                 if (my != seq) return@launch
                                 val nav = epubNavigatorRef ?: return@launch
                                 val selection = runCatching { nav.currentSelection() }.getOrNull()
-                                val j = parseJsJson(runCatching { nav.evaluateJavascript(selCtxJs(0)) }.getOrNull())
+                                val j = parseJsJson(runCatching { evalInPage(selCtxJs(0)) }.getOrNull())
                                 if (my != seq) return@launch
                                 onSelection(SelInfo(
                                     text = text.trim(),

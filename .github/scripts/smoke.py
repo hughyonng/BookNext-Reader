@@ -1035,25 +1035,27 @@ if ok:
     else:
         check("84-点已有划线出现删除", False, "点已有划线后没出现带「删除」的菜单")
 
-# ---- 85. 深色下的两行菜单
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
-    if tap_text("模式"):
-        for _ in range(3):
-            swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
-        tap_text("夜读", wait=2.5)
-    back()
-hide_toolbar()
+# ---- 85. 深色下的两行菜单（正文主题换成「墨夜」，测完换回「素白」）
+def set_theme(name):
+    if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+        tap_text("排版", wait=1)
+        p = find(desc="正文主题 " + name) or find(text=name)
+        if not p:
+            swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.6))
+            p = find(desc="正文主题 " + name) or find(text=name)
+        tap(p, 2.5)
+        back()
+    hide_toolbar()
+
+
+set_theme("墨夜")
 if select_text(body_point()):
     check("85-长按菜单-深色", no_system_menu())
     adb("shell", "input", "tap", str(W // 2), str(int(H * 0.08)))
     time.sleep(1)
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
-    if tap_text("模式"):
-        for _ in range(3):
-            swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
-        tap_text("夜读", wait=2.5)
-    back()
-hide_toolbar()
+else:
+    check("85-长按菜单-深色", False, "深色下长按没出现菜单")
+set_theme("素白")
 
 # ---- 86. 查词（选中一个词）：没配 AI 时用谷歌翻译并提示
 if select_text(body_point()):
@@ -1104,18 +1106,20 @@ if select_text(body_point()):
     if setup:
         tap_text("更多", wait=1.5)
         tap_text("自定义服务", wait=1.5)
-        f = edit_fields()
-        if len(f) >= 3:
-            type_into(f[0], FAKE_BASE)
+        filled = 0
+        for idx, val in enumerate([FAKE_BASE, "fake-model", fake_ai.KEY]):
             f = edit_fields()
-            type_into(f[1], "fake-model")
-            f = edit_fields()
-            type_into(f[2], fake_ai.KEY)
-        else:
-            warnings.append(f"92-三步配置：输入框只有 {len(f)} 个")
-        adb("shell", "input", "keyevent", "KEYCODE_BACK")  # 收起键盘
-        time.sleep(1)
-        tap_text("3. 连接", wait=1)
+            if len(f) <= idx:
+                swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.45))
+                f = edit_fields()
+            if len(f) > idx:
+                type_into(f[idx], val)
+                filled += 1
+        if filled < 3:
+            warnings.append(f"92-三步配置：只填进了 {filled} 个输入框")
+        shot("92b-三步配置-已填写")
+        p = scroll_find("3. 连接")
+        tap(p, 1)
         # 边生成边显示：先看到前半段、还没看到【完】
         partial = False
         end = time.time() + 20

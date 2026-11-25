@@ -418,7 +418,7 @@ fun AssistantSheet(vm: AssistantViewModel, onDismiss: () -> Unit, onOpenAiSettin
     // 解读页（尤其是三步配置）内容多：切过去时自动拉高面板
     LaunchedEffect(tab) { if (tab == "explain") runCatching { sheet.expand() } }
     ModalBottomSheet(onDismissRequest = { vm.close(); onDismiss() }, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "阅读助手" }) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "阅读助手" }) {
             TabRow(selectedTabIndex = if (tab == "explain") 1 else 0, containerColor = Color.Transparent) {
                 Tab(selected = tab != "explain", onClick = { vm.selectTab("translate") }, text = { Text(if (Prompts.isLookup(p.text)) "查词" else "翻译") })
                 Tab(selected = tab == "explain", onClick = { vm.selectTab("explain") }, text = { Text("解读") })

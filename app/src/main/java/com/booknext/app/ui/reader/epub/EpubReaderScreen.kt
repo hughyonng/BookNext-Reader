@@ -87,7 +87,7 @@ private fun selCtxJs(maxAfter: Int): String = """
 var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);var before=b.toString();
 var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContainer,r.endOffset);a.setEnd(document.body,document.body.childNodes.length);after=a.toString().slice(0,$maxAfter);}
 var n=r.startContainer;var el=n.nodeType==1?n:n.parentElement;
-while(el&&el!==document.body&&!/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|DD|DT|TD|PRE|FIGCAPTION)${'$'}/.test(el.tagName))el=el.parentElement;
+while(el&&el!==document.body&&!/^(p|div|li|blockquote|h[1-6]|dd|dt|td|pre|figcaption)${'$'}/i.test(el.tagName))el=el.parentElement;
 var para=(el&&el!==document.body)?el.textContent:'';
 return JSON.stringify({text:s.toString(),before:before.slice(-3000),para:para.slice(0,3000),after:after});})()
 """
@@ -96,7 +96,7 @@ return JSON.stringify({text:s.toString(),before:before.slice(-3000),para:para.sl
 private const val SELECT_PARA_JS = """
 (function(){var s=window.getSelection();if(!s||s.rangeCount==0)return false;var n=s.getRangeAt(0).startContainer;
 var el=n.nodeType==1?n:n.parentElement;
-while(el&&el!==document.body&&!/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|DD|DT|TD|PRE|FIGCAPTION)$/.test(el.tagName))el=el.parentElement;
+while(el&&el!==document.body&&!/^(p|div|li|blockquote|h[1-6]|dd|dt|td|pre|figcaption)$/i.test(el.tagName))el=el.parentElement;
 if(!el||el===document.body)return false;var r=document.createRange();r.selectNodeContents(el);s.removeAllRanges();s.addRange(r);return true;})()
 """
 
@@ -182,10 +182,14 @@ private class EpubTouch {
 
 /** 点中的位置有没有划线：返回划线 id 和它的位置（设备像素，相对 WebView） */
 private fun markHitJs(x: Float, y: Float): String = """
-(function(x,y){try{var g=window.readium&&readium.getDecorations?readium.getDecorations('highlights'):null;if(!g||!g.items)return null;
-for(var i=g.items.length-1;i>=0;i--){var it=g.items[i];if(!it.range)continue;var rs=it.range.getClientRects();
-for(var k=0;k<rs.length;k++){var r=rs[k];if(x>=r.left-3&&x<=r.right+3&&y>=r.top-3&&y<=r.bottom+3){var b=it.range.getBoundingClientRect();var p=window.devicePixelRatio||1;
-return JSON.stringify({id:it.decoration.id,l:b.left*p,t:b.top*p,r:b.right*p,b:b.bottom*p});}}}}catch(e){}return null;})($x,$y)
+(function(x,y){try{var g=window.readium&&readium.getDecorations?readium.getDecorations('highlights'):null;if(!g||!g.items)return JSON.stringify({dbg:'no group'});
+var p=window.devicePixelRatio||1;var cr=document.caretRangeFromPoint?document.caretRangeFromPoint(x,y):null;var dbg=[];
+for(var i=g.items.length-1;i>=0;i--){var it=g.items[i];if(!it.range)continue;var hit=false;var rs=it.range.getClientRects();
+for(var k=0;k<rs.length;k++){var r=rs[k];if(x>=r.left-3&&x<=r.right+3&&y>=r.top-3&&y<=r.bottom+3){hit=true;break;}}
+if(!hit&&cr){try{hit=it.range.isPointInRange(cr.startContainer,cr.startOffset);}catch(e){}}
+if(rs.length)dbg.push([Math.round(rs[0].left),Math.round(rs[0].top),Math.round(rs[0].right),Math.round(rs[0].bottom)]);
+if(hit){var b=it.range.getBoundingClientRect();return JSON.stringify({id:it.decoration.id,l:b.left*p,t:b.top*p,r:b.right*p,b:b.bottom*p});}}
+return JSON.stringify({dbg:'miss '+Math.round(x)+','+Math.round(y)+' n='+g.items.length+' '+JSON.stringify(dbg.slice(0,3))});}catch(e){return JSON.stringify({dbg:'err '+e});}})($x,$y)
 """
 
 /** 直接在当前页的 WebView 里执行脚本（和轮询选区用的是同一个 WebView） */
@@ -813,7 +817,10 @@ private fun EpubReaderWrapper(
                                 wv.evaluateJavascript(markHitJs(cx, cy)) { raw ->
                                     val j = parseJsJson(raw)
                                     val id = MiniJson.str(j?.get("id"))
-                                    if (id == null) doTap()
+                                    if (id == null) {
+                                        android.util.Log.i("BookNext", "点划线判断：" + (MiniJson.str(j?.get("dbg")) ?: raw))
+                                        doTap()
+                                    }
                                     else {
                                         fun n(k: String) = (j?.get(k) as? Number)?.toFloat() ?: 0f
                                         val ox = wl[0] - cl[0]; val oy = wl[1] - cl[1]

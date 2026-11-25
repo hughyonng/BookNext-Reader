@@ -1107,18 +1107,31 @@ if select_text(body_point()):
         tap_text("更多", wait=1.5)
         tap_text("自定义服务", wait=1.5)
         filled = 0
-        for idx, val in enumerate([FAKE_BASE, "fake-model", fake_ai.KEY]):
-            f = edit_fields()
-            if len(f) <= idx:
-                swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.45))
-                f = edit_fields()
-            if len(f) > idx:
-                type_into(f[idx], val)
+        for val in [FAKE_BASE, "fake-model", fake_ai.KEY]:
+            # 找第一个还空着的输入框；被键盘挡住或在下面就在面板上半部往上拖一下
+            target = None
+            for _ in range(4):
+                empties = sorted([center(n) for n in nodes() if "EditText" in n.get("class", "")
+                                  and n.get("text", "") in ("", "sk-…", "接口地址", "模型")], key=lambda c: c[1])
+                if empties and empties[0][1] < H * 0.55:
+                    target = empties[0]
+                    break
+                swipe(W // 2, int(H * 0.45), W // 2, int(H * 0.2))
+            if target is None and empties:
+                target = empties[0]
+            if target:
+                type_into(target, val)
                 filled += 1
         if filled < 3:
             warnings.append(f"92-三步配置：只填进了 {filled} 个输入框")
         shot("92b-三步配置-已填写")
-        p = scroll_find("3. 连接")
+        p = None
+        for _ in range(4):
+            p = find(text="3. 连接")
+            if p and p[1] < H * 0.55:
+                break
+            swipe(W // 2, int(H * 0.45), W // 2, int(H * 0.2))
+            p = find(text="3. 连接")
         tap(p, 1)
         # 边生成边显示：先看到前半段、还没看到【完】
         partial = False

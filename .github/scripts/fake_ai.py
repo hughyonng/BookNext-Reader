@@ -13,8 +13,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = "test-key"
 PORT = 8765
-COUNTS = {"models": 0, "chat": 0, "explain": 0, "translate": 0, "lookup": 0, "followup": 0, "test": 0, "unauthorized": 0}
+COUNTS = {"models": 0, "chat": 0, "explain": 0, "translate": 0, "lookup": 0, "followup": 0, "test": 0, "askbook": 0, "tool": 0, "unauthorized": 0}
 DELAY = 0.35
+
+
+FOLLOW = ["\n【追问】", "\n- 假追问一？", "\n- 假追问二？", "\n- 假追问三？"]
 
 
 def reply_for(messages):
@@ -27,11 +30,23 @@ def reply_for(messages):
         return "lookup", ["【查词】", "tiān xià\n", "**在这句话里的意思**：", "假的释义。\n", "- 义项一\n- 义项二\n", "**例句**：示例。"]
     if "请只回复" in last:
         return "test", ["好"]
+    # 问这本书：带编号的原文摘录 → 回答里标出处 [1]
+    if "【原文摘录】" in last:
+        return "askbook", ["根据书里的描写，", "答案在这里 [1]。", "\n另见 [2]。", "【问书完】"]
+    # 章节工具
+    if "本章要点" in last:
+        return "tool", ["**一句话**：假的本章概括。\n", "- 要点一\n", "- 要点二\n", "【工具完】"]
+    if "前情提要" in last:
+        return "tool", ["前情提要：", "假的来龙去脉。", "上次读到开篇。", "【工具完】"]
+    if "主要人物" in last:
+        return "tool", ["| 人物 | 身份 / 特点 | 和其他人的关系 |\n", "|---|---|---|\n", "| 假人物 | 主角 | 和乙是朋友 |\n", "关系说明。【工具完】"]
     if len(users) > 1:
         if "通俗" in last:
-            return "followup", ["更简单的说法：", "这是给中学生听的", "解释。", "【完】"]
-        return "followup", ["追问回答：", "收到你的问题。", "【完】"]
-    return "explain", ["**字面意思**：", "这是假的 AI ", "解读，", "用来测试", "边生成", "边显示。", "\n- 在上下文里的含义：", "示例。", "\n- 背景：", "没有。", "\n【完】"]
+            return "followup", ["更简单的说法：", "这是给中学生听的", "解释。", "【完】"] + FOLLOW
+        return "followup", ["追问回答：", "收到你的问题。", "【完】"] + FOLLOW
+    # AI 解读（完整版格式）：一句话 + 分角度展开 + 追问建议
+    return "explain", ["**一句话**：", "这是假的一句话结论。", "\n\n**字面意思**：", "这是假的 AI ", "解读，", "用来测试", "边生成",
+                       "边显示。", "\n- 在上下文里的含义：", "示例。", "\n- 背景：", "没有。", "\n【完】"] + FOLLOW
 
 
 class H(BaseHTTPRequestHandler):

@@ -1,0 +1,534 @@
+package com.booknext.app.ui.reader
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.booknext.app.ai.AiCache
+import com.booknext.app.ai.AiCacheKeys
+import com.booknext.app.ai.AiChatStore
+import com.booknext.app.ai.AiChats
+import com.booknext.app.ai.AiChunk
+import com.booknext.app.ai.AiCorpus
+import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiSettings
+import com.booknext.app.ai.BookCorpus
+import com.booknext.app.ai.ChatTurn
+import com.booknext.app.ai.CiteRef
+import com.booknext.app.ai.MiniJson
+import com.booknext.app.ai.Passage
+import com.booknext.app.ai.ReadPrompts
+import com.booknext.app.ai.SavedChat
+import com.booknext.app.data.local.db.AnnotationEntity
+import com.booknext.app.data.repository.AnnotationRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.inject.Inject
+
+/** 问这本书的一问一答（界面状态） */
+data class AskTurn(
+    val question: String,
+    val answer: String = "",
+    val loading: Boolean = true,
+    val error: String? = null,
+    val cites: List<CiteRef> = emptyList(),
+    /** 回答里没有标出处时，列出参考过的原文 */
+    val citesAreRefs: Boolean = false,
+)
+
+/** 一个章节工具（本章要点 / 前情提要 / 人物关系）的结果 */
+data class ToolUi(
+    val text: String = "",
+    val loading: Boolean = false,
+    val error: String? = null,
+    val fromCache: Boolean = false,
+    /** 生成时读到哪一章（显示「基于读到第 N 节」） */
+    val scope: String = "",
+)
+
+/**
+ * 「问这本书」和章节工具的逻辑：
+ * - 在本书里本地检索相关段落交给 AI，回答带出处，点出处跳回原文；默认只用已读部分（防剧透），可以关。
+ * - 多轮对话自动保存在本机（每本书最近 30 次），可以接着问、删除。
+ * - 章节工具结果按「书 + 章 + 读到的大致位置 + 模型」缓存。
+ */
+@HiltViewModel
+class AiBookViewModel @Inject constructor(
+    private val engine: AiEngine,
+    private val cache: AiCache,
+    private val annotations: AnnotationRepository,
+    private val chats: AiChatStore,
+    @ApplicationContext private val ctx: Context,
+) : ViewModel() {
+    private val prefs = ctx.getSharedPreferences(AiSettings.PREFS, Context.MODE_PRIVATE)
+
+    val corpus = AiCorpus.state
+
+    private val _tab = MutableStateFlow("ask")
+    val tab: StateFlow<String> = _tab
+    private val _guard = MutableStateFlow(prefs.getBoolean("spoiler_guard", true))
+    val guard: StateFlow<Boolean> = _guard
+    private val _turns = MutableStateFlow<List<AskTurn>>(emptyList())
+    val turns: StateFlow<List<AskTurn>> = _turns
+    private val _saved = MutableStateFlow<List<SavedChat>>(emptyList())
+    val saved: StateFlow<List<SavedChat>> = _saved
+    private val _tools = MutableStateFlow<Map<String, ToolUi>>(emptyMap())
+    val tools: StateFlow<Map<String, ToolUi>> = _tools
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast
+    fun consumeToast() { _toast.value = null }
+
+    val usable: Boolean get() = engine.usable
+
+    private var bookId = ""
+    private var title = ""
+    private var author = ""
+    private var chatId = AiChats.newId()
+    private var askJob: Job? = null
+    private val toolJobs = HashMap<String, Job>()
+
+    fun open(bookId: String, title: String, author: String) {
+        if (this.bookId != bookId) {
+            askJob?.cancel(); toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
+            _turns.value = emptyList(); _tools.value = emptyMap(); chatId = AiChats.newId()
+        }
+        this.bookId = bookId; this.title = title; this.author = author
+        viewModelScope.launch { _saved.value = chats.load(bookKey()) }
+    }
+
+    private fun bookKey(): String = bookId.ifBlank { corpus.value?.bookKey.orEmpty() }
+
+    fun selectTab(t: String) { _tab.value = t }
+
+    fun setGuard(on: Boolean) { _guard.value = on; prefs.edit().putBoolean("spoiler_guard", on).apply() }
+
+    // ── 问这本书 ──
+    fun newChat() { askJob?.cancel(); _turns.value = emptyList(); chatId = AiChats.newId() }
+
+    fun loadChat(id: String) {
+        val c = _saved.value.firstOrNull { it.id == id } ?: return
+        askJob?.cancel()
+        chatId = c.id
+        _turns.value = c.turns.map { AskTurn(it.question, it.answer, loading = false, cites = it.cites) }
+    }
+
+    fun deleteChat(id: String) {
+        val list = AiChats.remove(_saved.value, id)
+        _saved.value = list
+        if (id == chatId) newChat()
+        viewModelScope.launch { chats.save(bookKey(), list) }
+    }
+
+    fun ask(question: String) {
+        val q = question.trim()
+        if (q.isEmpty() || _turns.value.lastOrNull()?.loading == true) return
+        val snap = corpus.value
+        if (snap == null) { _toast.value = "全文还在准备，请稍等几秒再问"; return }
+        val history = _turns.value.filter { !it.loading && it.error == null && it.answer.isNotBlank() }.map { it.question to it.answer }
+        val pool = if (_guard.value) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
+        var excerpts = BookCorpus.search(q, pool, 6)
+        // 追问常常省略主语：搜不到时带上上一个问题再搜一次
+        if (excerpts.isEmpty() && history.isNotEmpty()) excerpts = BookCorpus.search(history.last().first + " " + q, pool, 6)
+        val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, _guard.value)
+        val idx = _turns.value.size
+        _turns.value = _turns.value + AskTurn(q)
+        askJob = viewModelScope.launch {
+            val sb = StringBuilder()
+            var failed: AiChunk.Failed? = null
+            engine.chat().stream(msgs).collect { c ->
+                when (c) {
+                    is AiChunk.Text -> { sb.append(c.text); update(idx) { copy(answer = sb.toString()) } }
+                    is AiChunk.Failed -> failed = c
+                    AiChunk.Done -> {}
+                }
+            }
+            val answer = sb.toString()
+            val cited = ReadPrompts.citations(answer, excerpts.size)
+            val refs = if (cited.isNotEmpty()) cited.map { n -> citeOf(n, excerpts[n - 1]) }
+            else excerpts.take(3).mapIndexed { i, p -> citeOf(i + 1, p) }
+            val f = failed
+            update(idx) { copy(loading = false, error = f?.message, cites = refs, citesAreRefs = cited.isEmpty()) }
+            if (f == null || f.partial) saveChat()
+        }
+    }
+
+    private fun citeOf(n: Int, p: Passage) = CiteRef(n, p.chapter, p.progression, p.title, p.text.take(80))
+
+    private fun update(idx: Int, f: AskTurn.() -> AskTurn) {
+        _turns.value = _turns.value.mapIndexed { i, t -> if (i == idx) t.f() else t }
+    }
+
+    private fun saveChat() {
+        val done = _turns.value.filter { !it.loading && it.answer.isNotBlank() }
+        if (done.isEmpty()) return
+        val chat = SavedChat(chatId, AiChats.titleFor(done.first().question),
+            done.map { ChatTurn(it.question, it.answer, it.cites) }, System.currentTimeMillis())
+        val list = AiChats.upsert(_saved.value, chat)
+        _saved.value = list
+        viewModelScope.launch { chats.save(bookKey(), list) }
+    }
+
+    /** 跳到出处（阅读页收到后翻过去并高亮那一小段） */
+    fun jump(c: CiteRef) {
+        AiCorpus.requestJump(AiCorpus.Jump(c.chapter, c.progression, c.snippet.trim().take(14)))
+    }
+
+    // ── 章节工具 ──
+    fun runTool(tool: ReadPrompts.Tool, force: Boolean) {
+        val snap = corpus.value
+        if (snap == null) { _toast.value = "全文还在准备，请稍等几秒"; return }
+        val pos = snap.pos
+        val guard = _guard.value
+        val read = BookCorpus.readOnly(snap.passages, pos)
+        val material = when (tool) {
+            ReadPrompts.Tool.POINTS -> BookCorpus.chapterMaterial(snap.passages, pos.chapter, if (guard) pos else null, 6000)
+            ReadPrompts.Tool.RECAP -> BookCorpus.recapMaterial(read, 7000)
+            ReadPrompts.Tool.PEOPLE -> BookCorpus.sampleEvenly(if (guard) read else snap.passages, 7000)
+        }
+        val chapterTitle = snap.chapterTitle(pos.chapter)
+        val scope = when (tool) {
+            ReadPrompts.Tool.POINTS -> chapterTitle.ifBlank { "本节" }
+            else -> if (tool == ReadPrompts.Tool.PEOPLE && !guard) "全书" else "读到「${chapterTitle.ifBlank { "第 ${pos.chapter + 1} 节" }}」为止"
+        }
+        if (material.isEmpty()) {
+            setTool(tool) { ToolUi(error = if (tool == ReadPrompts.Tool.POINTS) "这一节还没有可用的文字" else "还没读到内容，读一会儿再来", scope = scope) }
+            return
+        }
+        val gen = engine.chat()
+        // 位置按 10% 一档：读了一点点不必重新生成
+        val bucket = (pos.progression * 10).toInt()
+        val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag)
+        toolJobs[tool.key]?.cancel()
+        setTool(tool) { ToolUi(loading = true, scope = scope) }
+        toolJobs[tool.key] = viewModelScope.launch {
+            if (!force) cache.get(key)?.let { setTool(tool) { ToolUi(text = it, fromCache = true, scope = scope) }; return@launch }
+            val msgs = ReadPrompts.toolMessages(tool, title, author, chapterTitle, material)
+            val sb = StringBuilder()
+            var failed: AiChunk.Failed? = null
+            gen.stream(msgs).collect { c ->
+                when (c) {
+                    is AiChunk.Text -> { sb.append(c.text); setTool(tool) { copy(text = sb.toString()) } }
+                    is AiChunk.Failed -> failed = c
+                    AiChunk.Done -> {}
+                }
+            }
+            val f = failed
+            setTool(tool) { copy(loading = false, error = f?.message) }
+            if (f == null && sb.isNotBlank()) cache.put(key, "tool", sb.toString())
+        }
+    }
+
+    private fun setTool(tool: ReadPrompts.Tool, f: ToolUi.() -> ToolUi) {
+        _tools.value = _tools.value + (tool.key to (_tools.value[tool.key] ?: ToolUi()).f())
+    }
+
+    // ── 存入笔记（书摘）──
+    /** 存一条笔记：有出处时挂在那段原文上（会在正文里划线），没有就挂在当前读到的位置 */
+    fun saveNote(text: String, cite: CiteRef?, quoteText: String) {
+        if (text.isBlank()) return
+        val snap = corpus.value
+        val ch = cite?.chapter ?: snap?.pos?.chapter ?: 0
+        val prog = cite?.progression ?: snap?.pos?.progression ?: 0.0
+        val href = snap?.href(ch).orEmpty()
+        val chapterTitle = snap?.chapterTitle(ch).orEmpty()
+        val locator = if (href.isBlank()) "" else Excerpts.tagLocator(MiniJson.write(linkedMapOf(
+            "href" to href, "type" to "application/xhtml+xml",
+            "locations" to mapOf("progression" to prog),
+            "text" to mapOf("highlight" to quoteText.take(80)),
+        )), chapterTitle, null)
+        viewModelScope.launch(Dispatchers.IO) {
+            val mp = SelectionMenuPrefs(ctx)
+            annotations.upsert(AnnotationEntity(
+                id = UUID.randomUUID().toString(), bookId = bookId, locatorJson = locator,
+                type = mp.lastKind.key, color = mp.lastColor.color, note = text.trim(),
+                selectedText = quoteText.trim().take(300), source = "ai",
+            ))
+            _toast.value = "已存入笔记"
+        }
+    }
+
+    override fun onCleared() { askJob?.cancel(); toolJobs.values.forEach { it.cancel() } }
+}
+
+private fun copyText(ctx: Context, text: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", text))
+    Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+}
+
+/** Markdown 里的一块：普通文字，或者一张表格（第一行是表头） */
+sealed class MdBlock {
+    data class Para(val text: String) : MdBlock()
+    data class Table(val rows: List<List<String>>) : MdBlock()
+}
+
+/** 把 AI 的回答拆成「文字块 / 表格块」（纯函数，可单元测试）；表格的分隔行 |---|---| 去掉 */
+object MdBlocks {
+    fun parse(text: String): List<MdBlock> {
+        val lines = text.replace("\r\n", "\n").split('\n')
+        val out = ArrayList<MdBlock>()
+        val buf = StringBuilder()
+        fun flush() {
+            val t = buf.toString().trim('\n').trimEnd()
+            if (t.isNotBlank()) out.add(MdBlock.Para(t))
+            buf.clear()
+        }
+        var i = 0
+        while (i < lines.size) {
+            val l = lines[i].trim()
+            if (l.startsWith("|") && l.count { it == '|' } >= 2) {
+                flush()
+                val rows = ArrayList<List<String>>()
+                while (i < lines.size && lines[i].trim().startsWith("|")) {
+                    val cells = lines[i].trim().trim('|').split('|').map { it.trim() }
+                    val separator = cells.all { c -> c.isNotEmpty() && c.all { it == '-' || it == ':' } }
+                    if (!separator) rows.add(cells)
+                    i++
+                }
+                if (rows.isNotEmpty()) out.add(MdBlock.Table(rows))
+                continue
+            }
+            buf.append(lines[i]).append('\n')
+            i++
+        }
+        flush()
+        return out
+    }
+}
+
+/** 简单 Markdown：表格画成一行一行的格子，其余交给 mdLite（加粗、标题、列表） */
+@Composable
+fun MarkdownBlock(text: String) {
+    val blocks = remember(text) { MdBlocks.parse(text) }
+    Column {
+        blocks.forEach { b ->
+            when (b) {
+                is MdBlock.Para -> Text(mdLite(b.text), style = MaterialTheme.typography.bodyLarge)
+                is MdBlock.Table -> Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Column(Modifier.padding(8.dp)) {
+                        b.rows.forEachIndexed { r, cells ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                cells.forEach { c ->
+                                    Text(mdLite(c), style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (r == 0) FontWeight.Bold else null, modifier = Modifier.weight(1f).padding(end = 6.dp))
+                                }
+                            }
+                            if (r == 0) HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** AI 读书：问这本书 / 本章要点 / 前情提要 / 人物关系 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
+    val ctx = LocalContext.current
+    val tab by vm.tab.collectAsState()
+    val snap by vm.corpus.collectAsState()
+    val toast by vm.toast.collectAsState()
+    LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "AI 读书" }) {
+            Text("AI 读书", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            when {
+                !vm.usable -> {
+                    Text("还没有连接 AI 助手。连接你自己的 AI 服务后，就能问这本书、看本章要点和前情提要。",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = onOpenAiSettings) { Text("去连接 AI") }
+                    Spacer(Modifier.height(24.dp))
+                    return@Column
+                }
+                snap == null -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                        Text("正在准备全文…（原版 PDF 请先切到「电子书」形态）", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    return@Column
+                }
+            }
+            val tabs = listOf("ask" to "问这本书") + ReadPrompts.Tool.entries.map { it.key to it.label }
+            ScrollableTabRow(selectedTabIndex = tabs.indexOfFirst { it.first == tab }.coerceAtLeast(0), edgePadding = 0.dp,
+                containerColor = Color.Transparent, divider = {}) {
+                tabs.forEach { (k, label) -> Tab(selected = tab == k, onClick = { vm.selectTab(k) }, text = { Text(label) }) }
+            }
+            GuardRow(vm)
+            if (tab == "ask") AskPage(vm, ctx)
+            else ReadPrompts.Tool.entries.firstOrNull { it.key == tab }?.let { ToolPage(vm, it, ctx) }
+        }
+    }
+}
+
+@Composable
+private fun GuardRow(vm: AiBookViewModel) {
+    val guard by vm.guard.collectAsState()
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("只用我读过的部分", style = MaterialTheme.typography.labelLarge)
+            Text(if (guard) "防剧透：不会用到后面还没读的内容" else "会用到全书内容，可能剧透", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = guard, onCheckedChange = { vm.setGuard(it) }, modifier = Modifier.semantics { contentDescription = "只用读过的部分" })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.AskPage(vm: AiBookViewModel, ctx: Context) {
+    val turns by vm.turns.collectAsState()
+    val saved by vm.saved.collectAsState()
+    var historyOpen by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box {
+            TextButton(onClick = { historyOpen = true }, enabled = saved.isNotEmpty()) {
+                Icon(Icons.Default.History, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("历史对话（${saved.size}）")
+            }
+            DropdownMenu(expanded = historyOpen, onDismissRequest = { historyOpen = false }) {
+                saved.forEach { c ->
+                    DropdownMenuItem(
+                        text = { Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        onClick = { historyOpen = false; vm.loadChat(c.id) },
+                        trailingIcon = {
+                            IconButton(onClick = { vm.deleteChat(c.id) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除这次对话") }
+                        },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = { vm.newChat() }, enabled = turns.isNotEmpty()) {
+            Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("新对话")
+        }
+    }
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+        if (turns.isEmpty()) {
+            Text("问问这本书：回答会标出依据的原文，点一下就能跳回去。", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("到目前为止讲了什么？", "主要人物有哪些？", "最重要的观点是什么？", "有哪些值得注意的细节？").forEach { s ->
+                    SuggestionChip(onClick = { vm.ask(s) }, label = { Text(s) })
+                }
+            }
+        }
+        turns.forEach { t -> AskTurnView(vm, t, ctx) }
+    }
+    var q by remember { mutableStateOf("") }
+    val busy = turns.lastOrNull()?.loading == true
+    OutlinedTextField(
+        value = q, onValueChange = { q = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        placeholder = { Text("问这本书…") }, singleLine = true,
+        trailingIcon = {
+            IconButton(onClick = { val s = q; q = ""; vm.ask(s) }, enabled = q.isNotBlank() && !busy) {
+                Icon(Icons.Default.Send, contentDescription = "发送问题")
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AskTurnView(vm: AiBookViewModel, t: AskTurn, ctx: Context) {
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)) {
+        Text(t.question, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+    when {
+        t.answer.isEmpty() && t.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("正在书里找答案…")
+        }
+        t.answer.isNotEmpty() -> MarkdownBlock(t.answer)
+    }
+    t.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    if (!t.loading && t.cites.isNotEmpty()) {
+        Text(if (t.citesAreRefs) "参考的原文" else "出处", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        t.cites.forEach { c ->
+            Row(Modifier.fillMaxWidth().clickable { vm.jump(c) }.padding(vertical = 4.dp).semantics { contentDescription = "跳到出处 ${c.n}" },
+                verticalAlignment = Alignment.Top) {
+                Text("[${c.n}]", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(c.title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(c.snippet, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Icon(Icons.Default.OpenInNew, null, Modifier.size(14.dp))
+            }
+        }
+    }
+    if (!t.loading && t.answer.isNotBlank()) {
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { copyText(ctx, t.answer) }) { Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("复制") }
+            TextButton(onClick = {
+                val c = t.cites.firstOrNull()
+                vm.saveNote("问：${t.question}\n答：${t.answer}", c, c?.snippet ?: t.question)
+            }) { Icon(Icons.Default.EditNote, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("存入笔记") }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ctx: Context) {
+    val tools by vm.tools.collectAsState()
+    val st = tools[tool.key] ?: ToolUi()
+    LaunchedEffect(tool) { if (tools[tool.key] == null) vm.runTool(tool, false) }
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+        if (st.scope.isNotBlank()) Text("基于：${st.scope}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        when {
+            st.text.isEmpty() && st.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("正在整理…")
+            }
+            st.text.isNotEmpty() -> MarkdownBlock(st.text)
+        }
+        st.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        if (st.fromCache) Text("（上次的结果，已存在本机；想要新的就点「重新生成」）", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!st.loading) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton(onClick = { vm.runTool(tool, true) }) { Icon(Icons.Default.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("重新生成") }
+                if (st.text.isNotBlank()) {
+                    TextButton(onClick = { copyText(ctx, st.text) }) { Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("复制") }
+                    TextButton(onClick = { vm.saveNote("${tool.label}：\n${st.text}", null, tool.label) }) {
+                        Icon(Icons.Default.EditNote, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("存入笔记")
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}

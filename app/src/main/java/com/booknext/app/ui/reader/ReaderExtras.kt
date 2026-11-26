@@ -85,6 +85,8 @@ class ReaderBridge(
     val panel: androidx.compose.runtime.MutableState<String?>? = null,
     /** PDF：电子书形态每一节在原版的起始页（从 0 开始），笔记按页分组时用 */
     val pdfStarts: List<Int> = emptyList(),
+    /** 打开「AI 读书」面板（问这本书、本章要点、前情提要、人物关系）；为 null 时工具栏不显示 AI 按钮 */
+    val openAiBook: (() -> Unit)? = null,
 )
 
 /** 听书相关的状态和操作（来自 TtsController） */

@@ -1221,6 +1221,15 @@ if select_text(body_point()):
         save_dump("93-解读")
         shot("93b-AI解读-完成")
         check("93-AI解读-边生成边显示", partial and done is not None, "没看到逐段出现的解读（partial=%s, done=%s）" % (partial, done is not None))
+        # 第 3 轮第二批：解读完整版（一句话结论、追问建议、简要/详细、做金句卡片）
+        if done:
+            time.sleep(4)
+            one = wait_any(["这是假的一句话结论"], timeout=8)
+            fu = sheet_find("假追问一？")
+            check("93c-AI解读-一句话和追问建议", one is not None and fu is not None, "解读完成后没看到「一句话」结论或追问建议")
+            check("93d-AI解读-简要详细和金句卡片", find(text="简要") is not None and find(text="详细") is not None
+                  and sheet_find("做金句卡片") is not None, "解读页里没有「简要 / 详细」或「做金句卡片」")
+            save_dump("93c-解读完整版")
         if done:
             tap(sheet_find("说得更简单"), 1)
             check("94-换问法", wait_any(["更简单的说法"], timeout=15) is not None and wait_any(["【完】"], timeout=10) is not None,
@@ -1334,6 +1343,44 @@ if open_settings():
         ha2 = find(desc="按住拖动调整「AI 解读」的位置")
         check("107b-拖动排序生效", hc2 is not None and ha2 is not None and hc2[1] > ha2[1], f"拖动后顺序没变（复制 {hc2}，AI 解读 {ha2}）")
         tap_text("恢复默认顺序", wait=1.5)
+    go_home()
+
+# ---- 108～111. 第 3 轮第二批：AI 读书（问这本书 / 本章要点 / 前情提要 / 人物关系），AI 已在 92 连上假服务
+open_book("108-打开EPUB-AI读书", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+time.sleep(4)
+if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=False, timeout=10):
+    shot("108-AI读书")
+    c0 = dict(fake_ai.COUNTS)
+    tap(sheet_find("到目前为止讲了什么？"), 1)
+    ans = wait_any(["答案在这里"], timeout=20)
+    wait_any(["【问书完】"], timeout=15)
+    time.sleep(2)
+    shot("109-问这本书-回答")
+    save_dump("109-问这本书")
+    cite = sheet_find("跳到出处 1", desc=True)
+    check("109-问这本书-回答带出处", ans is not None and fake_ai.COUNTS.get("askbook", 0) > c0.get("askbook", 0) and cite is not None,
+          "问这本书没有回答，或回答下面没有可点的出处")
+    if cite:
+        tap(cite, 3)
+        check("109b-问这本书-点出处回到正文", in_reader() and find(text="问这本书") is None and not record_crash("109b"), "点出处后没有回到正文")
+    if toolbar_tool("110-AI读书-再次打开", "AI", ["问这本书"], then_back=False, timeout=10):
+        check("110-问这本书-历史对话", wait_any(["历史对话（1）"], timeout=5) is not None, "问过一次后历史对话里没有记录")
+        for tab, step in [("本章要点", "111a"), ("前情提要", "111b"), ("人物关系", "111c")]:
+            tap(find(text=tab), 1)
+            ok = wait_any(["【工具完】"], timeout=20) is not None
+            shot(f"{step}-AI读书-{tab}")
+            check(f"{step}-AI读书-{tab}", ok and not record_crash(step), f"「{tab}」没有生成结果")
+        check("111d-人物关系-表格", find(text="假人物") is not None, "人物关系的表格没有画出来")
+        close_sheet()
+go_home()
+
+# ---- 112. AI 助手设置：解读面板里的指令（新建 / 排序 / 删除）
+if open_settings():
+    tap(scroll_find("AI 助手"), 2)
+    sec = scroll_find("解读面板里的指令")
+    check("112-AI设置-指令管理", sec is not None and scroll_find("新建指令") is not None and find(desc="指令 说得更简单") is not None,
+          "AI 助手设置里没有指令管理")
+    shot("112-AI设置-指令")
     go_home()
 
 finish()

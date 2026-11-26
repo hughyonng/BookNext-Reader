@@ -271,8 +271,9 @@ object QuoteCards {
 fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var thought by remember { mutableStateOf("") }
-    var withThought by remember { mutableStateOf(false) }
+    // 从 AI 解读「做金句卡片」进来时，一句话结论预先填进想法（可以改或关掉）
+    var thought by remember { mutableStateOf(data.thought) }
+    var withThought by remember { mutableStateOf(data.thought.isNotBlank()) }
     val pager = rememberPagerState { QuoteLayout.entries.size }
     val d = data.copy(thought = if (withThought) thought else "")
     // 比例、字体、日期：记住上次的选择

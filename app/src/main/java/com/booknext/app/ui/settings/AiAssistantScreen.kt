@@ -27,6 +27,10 @@ import androidx.lifecycle.viewModelScope
 import com.booknext.app.ai.AiCache
 import com.booknext.app.ai.AiClient
 import com.booknext.app.ai.AiConfig
+import com.booknext.app.ai.AiInstruction
+import com.booknext.app.ai.AiInstructionStore
+import com.booknext.app.ai.AiInstructions
+import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.AiSettings
@@ -42,8 +46,25 @@ class AiAssistantViewModel @Inject constructor(
     private val settings: AiSettings,
     private val client: AiClient,
     private val cache: AiCache,
+    private val instructionStore: AiInstructionStore,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
+    /** 解读面板里的指令（内置 + 自建） */
+    val instructions: StateFlow<List<AiInstruction>> = instructionStore.list
+    private val _depth = MutableStateFlow(ExplainDepth.of(settings.explainDepth))
+    val depth: StateFlow<ExplainDepth> = _depth
+    fun setDepth(d: ExplainDepth) { settings.explainDepth = d.key; _depth.value = d }
+
+    /** 保存一条指令（id 为 null 是新建）；有问题返回中文说明，成功返回 null */
+    fun saveInstruction(id: String?, name: String, prompt: String): String? {
+        val list = instructionStore.list.value
+        AiInstructions.validate(name, prompt, list, id)?.let { return it }
+        instructionStore.save(AiInstructions.upsert(list, id, name, prompt))
+        return null
+    }
+    fun deleteInstruction(id: String) = instructionStore.save(AiInstructions.remove(instructionStore.list.value, id))
+    fun moveInstruction(from: Int, to: Int) = instructionStore.save(AiInstructions.move(instructionStore.list.value, from, to))
+    fun restoreBuiltins() = instructionStore.save(AiInstructions.restoreBuiltins(instructionStore.list.value))
     private val _status = MutableStateFlow<Pair<Boolean, String>?>(null)
     /** 测试结果：成功 / 失败 + 中文说明 */
     val status: StateFlow<Pair<Boolean, String>?> = _status
@@ -98,6 +119,10 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     val testing by vm.testing.collectAsState()
     val models by vm.models.collectAsState()
     val cacheCount by vm.cacheCount.collectAsState()
+    val instructions by vm.instructions.collectAsState()
+    val depth by vm.depth.collectAsState()
+    // 正在编辑的指令：null = 没在编辑；id 为 null = 新建
+    var editing by remember { mutableStateOf<Pair<String?, Pair<String, String>>?>(null) }
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { vm.refreshCache() }
 
@@ -198,11 +223,10 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     label = { Text("接口地址") }, supportingText = { Text("选服务时自动填入，可修改；到 /v1 为止。只有局域网地址可以用 http://") })
                 OutlinedTextField(value = tmodel, onValueChange = { tmodel = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text("翻译用的模型") }, supportingText = { Text("留空 = 跟随上面的模型；可以单独选一个更快更便宜的") })
-                Text("解读的详细程度", style = MaterialTheme.typography.labelLarge)
+                Text("解读默认的详细程度（解读面板里也可以随时切换）", style = MaterialTheme.typography.labelLarge)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    val opts = listOf("concise" to "简洁", "medium" to "适中", "detailed" to "详细")
-                    opts.forEachIndexed { i, (k, label) ->
-                        SegmentedButton(selected = cfg.detail == k, onClick = { vm.setDetail(k) }, shape = SegmentedButtonDefaults.itemShape(i, opts.size)) { Text(label) }
+                    ExplainDepth.entries.forEachIndexed { i, d ->
+                        SegmentedButton(selected = depth == d, onClick = { vm.setDepth(d) }, shape = SegmentedButtonDefaults.itemShape(i, ExplainDepth.entries.size)) { Text(d.label) }
                     }
                 }
                 OutlinedTextField(value = custom, onValueChange = { custom = it; vm.setCustom(it) }, modifier = Modifier.fillMaxWidth(),
@@ -211,7 +235,60 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     Text("清除本机缓存的 AI 结果（$cacheCount 条）")
                 }
             }
+
+            HorizontalDivider()
+            Text("解读面板里的指令", style = MaterialTheme.typography.titleSmall)
+            Text("解读完以后点一下就能换个角度问。可以新建、修改、删除，用箭头调整顺序。", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            instructions.forEachIndexed { i, ins ->
+                Row(Modifier.fillMaxWidth().semantics { contentDescription = "指令 ${ins.name}" }, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable { editing = ins.id to (ins.name to ins.prompt) }.padding(vertical = 6.dp)) {
+                        Text(ins.name + if (ins.builtin) "（内置）" else "", style = MaterialTheme.typography.bodyMedium)
+                        Text(ins.prompt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { vm.moveInstruction(i, i - 1) }, enabled = i > 0) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上移") }
+                    IconButton(onClick = { vm.moveInstruction(i, i + 1) }, enabled = i < instructions.size - 1) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下移") }
+                    IconButton(onClick = { vm.deleteInstruction(ins.id) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除指令 ${ins.name}") }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { editing = null to ("" to "") }) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("新建指令") }
+                if (AiInstructions.BUILTIN.any { b -> instructions.none { it.id == b.id } })
+                    TextButton(onClick = { vm.restoreBuiltins() }) { Text("恢复内置指令") }
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
+    editing?.let { (id, init) ->
+        InstructionDialog(id == null, init.first, init.second, onDismiss = { editing = null }) { name, prompt ->
+            val err = vm.saveInstruction(id, name, prompt)
+            if (err == null) editing = null
+            err
+        }
+    }
+}
+
+/** 新建 / 修改一条指令；[onSave] 返回错误说明（成功返回 null） */
+@Composable
+private fun InstructionDialog(isNew: Boolean, name0: String, prompt0: String, onDismiss: () -> Unit, onSave: (String, String) -> String?) {
+    var name by remember { mutableStateOf(name0) }
+    var prompt by remember { mutableStateOf(prompt0) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "新建指令" else "修改指令") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it; error = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("名称（显示在按钮上）") }, placeholder = { Text("例如：考点梳理") },
+                    supportingText = { Text("${name.trim().length}/${AiInstructions.MAX_NAME}") })
+                OutlinedTextField(value = prompt, onValueChange = { prompt = it; error = null }, modifier = Modifier.fillMaxWidth(), minLines = 3,
+                    label = { Text("要 AI 做什么") }, placeholder = { Text("例如：请把这段内容整理成考试可能考到的知识点") })
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = { TextButton(onClick = { error = onSave(name, prompt) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

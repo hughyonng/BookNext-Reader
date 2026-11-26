@@ -74,6 +74,8 @@ private var epubNavigatorRef: EpubNavigatorFragment? = null
 private var epubPublicationRef: org.readium.r2.shared.publication.Publication? = null
 private var epubSearchIndex: List<Pair<Int, String>>? = null
 private var epubPendingHighlight: String = ""
+/** AI 读书用的「书的键」（同一本书的原文、繁简转换版、PDF 电子书形态共用 bookId） */
+private var epubCorpusKey: String = ""
 
 /** 选中文字时从 WebView 取到的信息 */
 private class SelInfo(
@@ -385,6 +387,7 @@ fun EpubReaderScreen(
     positionKey: String = "",
 ) {
     val bridge = LocalReaderBridge.current
+    epubCorpusKey = bridge?.bookId?.takeIf { it.isNotBlank() } ?: file.absolutePath
     val look = bridge?.look ?: Look()
     val sysDark = bridge?.systemDark ?: darkMode
     val vertical = bridge?.vertical ?: false
@@ -430,6 +433,20 @@ fun EpubReaderScreen(
             val link = pub.readingOrder.getOrNull(idx) ?: return@launch
             val url = org.readium.r2.shared.util.Url(link.href.toString()) ?: return@launch
             nav.go(Locator(href = url, mediaType = link.mediaType ?: MediaType.EPUB), animated = false)
+        }
+    }
+
+    // 「AI 读书」里点了出处：跳到那一章的那个位置，并高亮开头几个字
+    LaunchedEffect(navReady) {
+        com.booknext.app.ai.AiCorpus.jumps.collect { j ->
+            val nav = epubNavigatorRef ?: return@collect
+            val link = epubPublicationRef?.readingOrder?.getOrNull(j.chapter) ?: return@collect
+            val url = org.readium.r2.shared.util.Url(link.href.toString()) ?: return@collect
+            epubPendingHighlight = j.snippet
+            runCatching {
+                nav.go(Locator(href = url, mediaType = link.mediaType ?: MediaType.EPUB,
+                    locations = Locator.Locations(progression = j.progression.coerceIn(0.0, 1.0))), animated = false)
+            }
         }
     }
 
@@ -653,11 +670,16 @@ fun EpubReaderScreen(
                 vertical = vertical,
                 onPosition = { ch, prog, total ->
                     curChapter = ch; chapterProg = prog; totalProg = total
+                    com.booknext.app.ai.AiCorpus.position(ch, prog.toDouble())
                     onProgressChange(ch)
                     if (positionKey.isNotEmpty()) epubPositions(ctx).edit().putString(positionKey, "$ch:$prog").apply()
                     bridge?.onPercent?.invoke(total)
                 },
-                onTocEntries = { tocEntries = it },
+                onTocEntries = { list ->
+                    tocEntries = list
+                    // 同一个文件里有好几个目录项时，取第一个当这一节的名字
+                    com.booknext.app.ai.AiCorpus.setTitles(list.groupBy { it.index }.mapValues { e -> e.value.first().title })
+                },
                 onTotalPages = { totalPages = it },
                 onChapterText = { ttsChapterText = it },
                 onTextLongPress = onTextLongPress,
@@ -1161,6 +1183,10 @@ private suspend fun openEpubPublication(
                 } catch (_: Exception) {}
             }
             epubSearchIndex = index
+            // 同一份文字交给「AI 读书」（问这本书 / 章节工具）：只在内存里，离开阅读页就清掉
+            com.booknext.app.ai.AiCorpus.publish(epubCorpusKey.ifEmpty { file.absolutePath }, index.map { (i, text) ->
+                com.booknext.app.ai.BookChapter(i, "", text, publication.readingOrder.getOrNull(i)?.href?.toString().orEmpty())
+            })
         }
         // 轮询选中的文字：选区稳定后取位置（Readium 的 Locator，划线要用）、前文和所在段落，弹出长按菜单
         val pollHandler = android.os.Handler(android.os.Looper.getMainLooper())

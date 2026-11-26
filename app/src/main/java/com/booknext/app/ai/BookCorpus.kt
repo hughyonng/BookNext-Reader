@@ -1,0 +1,304 @@
+package com.booknext.app.ai
+
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.ln
+
+/** 书里的一章（EPUB 的一个阅读顺序文件） */
+data class BookChapter(
+    val index: Int,
+    val title: String,
+    val text: String,
+    /** Readium 里这一章的 href（存笔记、跳转用）；TXT 等没有时为空 */
+    val href: String = "",
+)
+
+/** 检索用的一小段原文 */
+data class Passage(
+    /** 全书里的顺序号（从 0 开始） */
+    val id: Int,
+    val chapter: Int,
+    val title: String,
+    /** 在这一章文字里的起始位置 */
+    val start: Int,
+    val text: String,
+    val chapterLength: Int,
+) {
+    /** 在本章里的位置 0～1 */
+    val progression: Double get() = if (chapterLength <= 0) 0.0 else (start.toDouble() / chapterLength).coerceIn(0.0, 1.0)
+}
+
+/** 读到哪里：第几章 + 章内位置 0～1 */
+data class ReadPos(val chapter: Int, val progression: Double)
+
+/**
+ * 「问这本书」和章节工具用的纯函数（可单元测试）：
+ * 切段、判断是否已读（防剧透）、本地关键词检索（中文按两个字一组、外文按单词，BM25 打分）、按预算均匀取样。
+ */
+object BookCorpus {
+    const val PASSAGE_SIZE = 360
+
+    private val SENTENCE_END = "。！？!?；;…\n"
+
+    private val ENTITIES = mapOf(
+        "&nbsp;" to " ", "&amp;" to "&", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&apos;" to "'",
+        "&mdash;" to "—", "&ndash;" to "–", "&hellip;" to "…", "&ldquo;" to "“", "&rdquo;" to "”", "&lsquo;" to "‘", "&rsquo;" to "’",
+    )
+
+    /** 去掉 HTML 标签后剩下的实体（&nbsp; &#8220; 等）还原成字符，合并空白 */
+    fun cleanText(raw: String): String {
+        var t = raw
+        for ((k, v) in ENTITIES) t = t.replace(k, v)
+        t = Regex("&#(x?[0-9a-fA-F]+);").replace(t) { m ->
+            val s = m.groupValues[1]
+            val code = if (s.startsWith("x") || s.startsWith("X")) s.substring(1).toIntOrNull(16) else s.toIntOrNull()
+            if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else ""
+        }
+        return t.replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** 把每一章切成约 [size] 字的小段，尽量在句末断开 */
+    fun split(chapters: List<BookChapter>, size: Int = PASSAGE_SIZE): List<Passage> {
+        require(size >= 40) { "段落太短" }
+        val out = ArrayList<Passage>()
+        for (ch in chapters) {
+            val text = ch.text
+            if (text.isBlank()) continue
+            var start = 0
+            while (start < text.length) {
+                var end = (start + size).coerceAtMost(text.length)
+                if (end < text.length) {
+                    // 往后最多再找半段，找到句末就在那里断
+                    val limit = (end + size / 2).coerceAtMost(text.length)
+                    var i = end
+                    while (i < limit && text[i] !in SENTENCE_END) i++
+                    end = if (i < limit) i + 1 else end
+                }
+                val piece = text.substring(start, end).trim()
+                if (piece.isNotEmpty()) out.add(Passage(out.size, ch.index, ch.title, start, piece, text.length))
+                start = end
+            }
+        }
+        return out
+    }
+
+    /** 这一段是否已经读过（读到的位置之前，或者在前面的章里） */
+    fun isRead(p: Passage, pos: ReadPos): Boolean =
+        p.chapter < pos.chapter || (p.chapter == pos.chapter && p.progression <= pos.progression + 1e-9)
+
+    fun readOnly(passages: List<Passage>, pos: ReadPos?): List<Passage> =
+        if (pos == null) passages else passages.filter { isRead(it, pos) }
+
+    private val STOP = setOf(
+        "the", "and", "for", "are", "was", "were", "this", "that", "with", "from", "have", "has", "had", "you", "his", "her",
+        "she", "him", "they", "them", "what", "who", "how", "why", "when", "which", "not", "but", "its", "into", "about",
+    )
+    private val CN_STOP = setOf("什么", "怎么", "为什么", "哪里", "哪些", "是不", "不是", "一个", "这个", "那个", "我们", "他们", "你们", "以及", "这本", "本书", "书里", "里面")
+
+    private fun isCjk(c: Char): Boolean {
+        val b = Character.UnicodeBlock.of(c)
+        return b == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS || b == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+            b == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS
+    }
+
+    /** 分词：中文连续汉字按两个字一组（只有一个字的就单字），外文按单词（去掉常见虚词），数字保留 */
+    fun tokens(text: String): List<String> {
+        val out = ArrayList<String>()
+        val t = text.lowercase()
+        var i = 0
+        while (i < t.length) {
+            val c = t[i]
+            when {
+                isCjk(c) -> {
+                    var j = i
+                    while (j < t.length && isCjk(t[j])) j++
+                    val run = t.substring(i, j)
+                    if (run.length == 1) out.add(run)
+                    else for (k in 0 until run.length - 1) {
+                        val g = run.substring(k, k + 2)
+                        if (g !in CN_STOP) out.add(g)
+                    }
+                    i = j
+                }
+                c.isLetterOrDigit() -> {
+                    var j = i
+                    while (j < t.length && (t[j].isLetterOrDigit() || t[j] == '\'') && !isCjk(t[j])) j++
+                    val w = t.substring(i, j).trim('\'')
+                    if ((w.length >= 2 || w.all { it.isDigit() }) && w !in STOP) out.add(w)
+                    i = j
+                }
+                else -> i++
+            }
+        }
+        return out
+    }
+
+    /**
+     * 本地检索（BM25）：返回和问题最相关的 [k] 段，按相关度从高到低；一个词都没对上的不返回。
+     */
+    fun search(query: String, passages: List<Passage>, k: Int = 6): List<Passage> {
+        val q = tokens(query).distinct()
+        if (q.isEmpty() || passages.isEmpty() || k <= 0) return emptyList()
+        val docs = passages.map { tokens(it.text) }
+        val n = docs.size
+        val avg = docs.sumOf { it.size }.toDouble() / n.coerceAtLeast(1)
+        val df = HashMap<String, Int>()
+        for (d in docs) for (w in d.toSet()) if (w in q) df[w] = (df[w] ?: 0) + 1
+        val k1 = 1.2
+        val b = 0.75
+        val scored = docs.mapIndexed { i, d ->
+            if (d.isEmpty()) return@mapIndexed i to 0.0
+            val tf = HashMap<String, Int>()
+            for (w in d) if (w in q) tf[w] = (tf[w] ?: 0) + 1
+            var s = 0.0
+            for ((w, f) in tf) {
+                val idf = ln(1.0 + (n - (df[w] ?: 0) + 0.5) / ((df[w] ?: 0) + 0.5))
+                s += idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * d.size / avg))
+            }
+            i to s
+        }
+        return scored.filter { it.second > 0.0 }
+            .sortedWith(compareByDescending<Pair<Int, Double>> { it.second }.thenBy { it.first })
+            .take(k).map { passages[it.first] }
+    }
+
+    /**
+     * 在预算 [budget] 字以内，从 [passages] 里均匀地取一些段（保持原来的顺序）。
+     * 用于「前情提要」「人物关系」这类要通读前文、但不能全部发出去的场合。
+     */
+    fun sampleEvenly(passages: List<Passage>, budget: Int): List<Passage> {
+        if (passages.isEmpty() || budget <= 0) return emptyList()
+        val total = passages.sumOf { it.text.length }
+        if (total <= budget) return passages
+        val avgLen = (total.toDouble() / passages.size).coerceAtLeast(1.0)
+        val want = (budget / avgLen).toInt().coerceIn(1, passages.size)
+        val step = passages.size.toDouble() / want
+        val picked = LinkedHashSet<Int>()
+        for (i in 0 until want) picked.add((i * step).toInt().coerceAtMost(passages.size - 1))
+        val out = ArrayList<Passage>()
+        var used = 0
+        for (i in picked.sorted()) {
+            val p = passages[i]
+            if (used + p.text.length > budget && out.isNotEmpty()) break
+            out.add(p); used += p.text.length
+        }
+        return out
+    }
+
+    /**
+     * 前情提要的取材：最近读的部分多取（预算的 45% 给读到的位置之前最近的几段），更早的部分均匀取样。
+     */
+    fun recapMaterial(readPassages: List<Passage>, budget: Int): List<Passage> {
+        if (readPassages.isEmpty() || budget <= 0) return emptyList()
+        val recentBudget = (budget * 0.45).toInt()
+        val recent = ArrayList<Passage>()
+        var used = 0
+        for (p in readPassages.asReversed()) {
+            if (used + p.text.length > recentBudget && recent.isNotEmpty()) break
+            recent.add(0, p); used += p.text.length
+        }
+        val earlier = readPassages.subList(0, readPassages.size - recent.size)
+        return sampleEvenly(earlier, budget - used) + recent
+    }
+
+    /** 一章里已读的文字（防剧透时只到读到的位置；不防剧透就整章），超过 [max] 字时均匀取样 */
+    fun chapterMaterial(passages: List<Passage>, chapter: Int, pos: ReadPos?, max: Int): List<Passage> {
+        val inChapter = passages.filter { it.chapter == chapter }
+        val usable = if (pos != null && pos.chapter == chapter) inChapter.filter { isRead(it, pos) } else inChapter
+        return sampleEvenly(usable, max)
+    }
+
+    // ── TXT：没有分章文件，按每 [TXT_BLOCK] 行切成一块当作「一章」，章名取这一块开头所在的目录标题 ──
+    const val TXT_BLOCK = 120
+
+    fun txtChapters(lines: List<String>, toc: List<Pair<Int, String>>, block: Int = TXT_BLOCK): List<BookChapter> {
+        require(block > 0) { "block 必须大于 0" }
+        val out = ArrayList<BookChapter>()
+        val sortedToc = toc.sortedBy { it.first }
+        var i = 0
+        while (i < lines.size) {
+            val end = (i + block).coerceAtMost(lines.size)
+            val title = sortedToc.lastOrNull { it.first <= i }?.second?.trim()?.takeIf { it.isNotEmpty() } ?: "开头"
+            val text = lines.subList(i, end).map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            out.add(BookChapter(out.size, title, text))
+            i = end
+        }
+        return out
+    }
+
+    /** TXT 第 [line] 行（从 0 开始）对应的阅读位置 */
+    fun txtPos(line: Int, block: Int = TXT_BLOCK): ReadPos {
+        val l = line.coerceAtLeast(0)
+        return ReadPos(l / block, (l % block).toDouble() / block)
+    }
+
+    /** 阅读位置换回 TXT 的行号（不超过 [total] - 1） */
+    fun txtLine(chapter: Int, progression: Double, total: Int, block: Int = TXT_BLOCK): Int {
+        if (total <= 0) return 0
+        val l = chapter.coerceAtLeast(0) * block + Math.round(progression.coerceIn(0.0, 1.0) * block).toInt()
+        return l.coerceIn(0, total - 1)
+    }
+}
+
+/**
+ * 当前打开的书的全文和阅读位置（由 EPUB 阅读页在后台建好索引后放进来），以及「跳到原文」的请求。
+ * 只保存在内存里；换一本书或离开阅读页就清掉。
+ */
+object AiCorpus {
+    data class Snapshot(
+        val bookKey: String,
+        val chapters: List<BookChapter>,
+        val pos: ReadPos = ReadPos(0, 0.0),
+        /** 切好的小段（建快照时切一次；只改阅读位置时 copy() 会沿用，不重新切） */
+        val passages: List<Passage> = BookCorpus.split(chapters),
+    ) {
+        fun chapterTitle(index: Int): String = chapters.firstOrNull { it.index == index }?.title.orEmpty()
+        fun href(index: Int): String = chapters.firstOrNull { it.index == index }?.href.orEmpty()
+    }
+
+    /** 跳到原文某处：第几章、章内位置、用来高亮的一小段文字 */
+    data class Jump(val chapter: Int, val progression: Double, val snippet: String)
+
+    private val _state = MutableStateFlow<Snapshot?>(null)
+    val state: StateFlow<Snapshot?> = _state
+
+    private val _jumps = MutableSharedFlow<Jump>(extraBufferCapacity = 4)
+    val jumps: SharedFlow<Jump> = _jumps
+
+    private var titles: Map<Int, String> = emptyMap()
+    private var lastPos: ReadPos = ReadPos(0, 0.0)
+
+    @Synchronized
+    fun publish(bookKey: String, chapters: List<BookChapter>) {
+        val named = chapters.map { c -> c.copy(text = BookCorpus.cleanText(c.text), title = titles[c.index] ?: c.title.ifBlank { "第 ${c.index + 1} 节" }) }
+        _state.value = Snapshot(bookKey, named, lastPos)
+    }
+
+    /** 目录读出来以后补上章节名（目录项的 index 是阅读顺序里的序号） */
+    @Synchronized
+    fun setTitles(map: Map<Int, String>) {
+        titles = map
+        val s = _state.value ?: return
+        val named = s.chapters.map { c -> c.copy(title = map[c.index]?.takeIf { it.isNotBlank() } ?: c.title) }
+        _state.value = Snapshot(s.bookKey, named, s.pos)
+    }
+
+    @Synchronized
+    fun position(chapter: Int, progression: Double) {
+        lastPos = ReadPos(chapter.coerceAtLeast(0), progression.coerceIn(0.0, 1.0))
+        _state.value?.let { _state.value = it.copy(pos = lastPos) }
+    }
+
+    @Synchronized
+    fun clear(bookKey: String? = null) {
+        if (bookKey == null || _state.value?.bookKey == bookKey) {
+            _state.value = null
+            titles = emptyMap()
+            lastPos = ReadPos(0, 0.0)
+        }
+    }
+
+    fun requestJump(j: Jump) { _jumps.tryEmit(j) }
+}

@@ -119,6 +119,12 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = (prefs.getString("pinned", "") ?: "").split('|').filter { it.isNotBlank() }
         set(v) { prefs.edit().putString("pinned", v.distinct().joinToString("|")).apply() }
 
+    /** 解读面板里的「简要 / 详细」：没选过时按旧的「解读详细程度」推一个 */
+    var explainDepth: String
+        get() = prefs.getString("depth", null)
+            ?: if (prefs.getString("detail", "medium") == "detailed") "detailed" else "brief"
+        set(v) { prefs.edit().putString("depth", v).apply() }
+
     companion object {
         const val PREFS = "ai_assistant"
         const val KEY_PREFS = "ai_keys"

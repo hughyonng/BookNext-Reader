@@ -230,6 +230,7 @@ fun ReaderToolbarOverlay(
                             }
                             BarButton(Icons.Default.TextFields, "Aa") { panel = "aa" }
                             BarButton(Icons.Default.EditNote, "笔记") { panel = "notes" }
+                            bridge?.openAiBook?.let { open -> BarButton(Icons.Default.AutoAwesome, "AI") { open() } }
                         }
                     }
                 }

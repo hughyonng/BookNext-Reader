@@ -39,11 +39,17 @@ import com.booknext.app.ai.AiCacheKeys
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiClient
 import com.booknext.app.ai.AiConfig
+import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiInstruction
+import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.ChatMessage
+import com.booknext.app.ai.ContentKind
+import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.Prompts
+import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.remote.TranslatorService
 import com.booknext.app.data.repository.AnnotationRepository
@@ -107,9 +113,13 @@ class AssistantViewModel @Inject constructor(
     private val cache: AiCache,
     private val google: TranslatorService,
     private val annotations: AnnotationRepository,
+    private val engine: AiEngine,
+    private val instructionStore: AiInstructionStore,
     @ApplicationContext private val ctx: Context,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
+    /** 解读面板里的指令（内置 + 自建，按用户排的顺序） */
+    val instructions: StateFlow<List<AiInstruction>> = instructionStore.list
 
     private val _payload = MutableStateFlow<SelectionPayload?>(null)
     val payload: StateFlow<SelectionPayload?> = _payload
@@ -121,6 +131,12 @@ class AssistantViewModel @Inject constructor(
     val turns: StateFlow<List<ExplainTurn>> = _turns
     private val _setup = MutableStateFlow(SetupUi())
     val setup: StateFlow<SetupUi> = _setup
+    /** 解读的详细程度（简要 / 详细，记住上次的选择） */
+    private val _depth = MutableStateFlow(ExplainDepth.of(settings.explainDepth))
+    val depth: StateFlow<ExplainDepth> = _depth
+    /** 选中内容的类型（小说 / 社科 / 古文诗词 / 外文 / 一般），决定从哪些角度讲 */
+    private val _kind = MutableStateFlow(ContentKind.GENERAL)
+    val kind: StateFlow<ContentKind> = _kind
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
     fun consumeToast() { _toast.value = null }
@@ -225,21 +241,32 @@ class AssistantViewModel @Inject constructor(
         }
     }
 
-    // ── 解读 ──
+    // ── 解读（完整版：一句话结论 + 按内容类型分角度展开 + 现场生成的追问建议）──
     private fun bookCtx(p: SelectionPayload) = Prompts.BookCtx(bookTitle, bookAuthor, p.chapter, p.before, p.paragraph)
 
-    private fun explainKey(p: SelectionPayload, cfg: AiConfig) =
-        AiCacheKeys.of("explain", p.text + "\u0002" + p.chapter, cfg.detail + "|" + cfg.customPrompt.hashCode(), cfg.provider.id + "/" + cfg.model)
+    private fun explainKey(p: SelectionPayload, cfg: AiConfig, kind: ContentKind, depth: ExplainDepth, tag: String) =
+        AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag)
+
+    fun setDepth(d: ExplainDepth) {
+        if (d == _depth.value) return
+        _depth.value = d
+        settings.explainDepth = d.key
+        if (exStarted) explainFirst(false)
+    }
 
     fun explainFirst(regenerate: Boolean) {
         val p = _payload.value ?: return
         val cfg = config.value
         exJob?.cancel()
-        val msgs = Prompts.explainMessages(p.text, bookCtx(p), cfg.detail, cfg.customPrompt)
+        val kind = ReadPrompts.detectKind(p.text, p.before.takeLast(800) + p.paragraph, bookTitle)
+        _kind.value = kind
+        val depth = _depth.value
+        val msgs = ReadPrompts.explainMessages(p.text, bookCtx(p), kind, depth, cfg.customPrompt)
         _turns.value = listOf(ExplainTurn("解读"))
         turnInputs.clear(); turnInputs.add(msgs)
+        val gen = engine.chat()
         exJob = viewModelScope.launch {
-            val key = explainKey(p, cfg)
+            val key = explainKey(p, cfg, kind, depth, gen.cacheTag)
             if (!regenerate) cache.get(key)?.let {
                 history = msgs + ChatMessage("assistant", it)
                 _turns.value = listOf(ExplainTurn("解读", it, loading = false, fromCache = true))
@@ -250,12 +277,19 @@ class AssistantViewModel @Inject constructor(
         }
     }
 
-    /** 换问法或追问：在下面接着回答 */
-    fun ask(label: String, question: String) {
-        if (question.isBlank() || _payload.value == null) return
-        if (history.isEmpty()) return
+    /** 点一条指令（换个角度问） */
+    fun askInstruction(ins: AiInstruction) = ask(ins.name, ReadPrompts.instructionMessages(history, ins.prompt))
+
+    /** 自由追问或点追问建议 */
+    fun askFollowUp(question: String) {
+        if (question.isBlank()) return
+        ask(question.trim().take(20), ReadPrompts.followUpMessages(history, question))
+    }
+
+    /** 在下面接着回答 */
+    private fun ask(label: String, msgs: List<ChatMessage>) {
+        if (_payload.value == null || history.isEmpty()) return
         exJob?.cancel()
-        val msgs = Prompts.followUp(history, question)
         val idx = _turns.value.size
         _turns.value = _turns.value + ExplainTurn(label)
         while (turnInputs.size > idx) turnInputs.removeAt(turnInputs.size - 1)
@@ -275,12 +309,12 @@ class AssistantViewModel @Inject constructor(
     }
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
-        val cfg = config.value
-        android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，模型 ${cfg.model}")
+        val gen = engine.chat()
+        android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，${gen.label}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null
         fun upd(t: ExplainTurn.() -> ExplainTurn) { _turns.value = _turns.value.mapIndexed { i, x -> if (i == idx) x.t() else x } }
-        client.stream(AiClient.Target(cfg.baseUrl, settings.key(), cfg.model), msgs).collect { c ->
+        gen.stream(msgs).collect { c ->
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); upd { copy(answer = sb.toString()) } }
                 is AiChunk.Failed -> failed = c
@@ -410,7 +444,13 @@ private fun copy(ctx: Context, text: String) {
 /** 阅读助手面板：底部半屏，可以拖高；顶部两个页签「翻译 | 解读」 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantSheet(vm: AssistantViewModel, onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
+fun AssistantSheet(
+    vm: AssistantViewModel,
+    onDismiss: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    /** 「做金句卡片」：选中的文字 + 一句话结论（作为卡片上的想法） */
+    onQuote: (SelectionPayload, String) -> Unit = { _, _ -> },
+) {
     val payload by vm.payload.collectAsState()
     val p = payload ?: return
     val tab by vm.tab.collectAsState()
@@ -433,7 +473,7 @@ fun AssistantSheet(vm: AssistantViewModel, onDismiss: () -> Unit, onOpenAiSettin
             QuoteBlock(p.text)
             Spacer(Modifier.height(10.dp))
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                if (tab == "explain") ExplainPage(vm, cfg, onOpenAiSettings) else TranslatePage(vm, p, cfg)
+                if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg)
             }
         }
     }
@@ -563,15 +603,36 @@ private fun pinnedFromPrefs(ctx: Context): List<String> =
 private fun savePinned(ctx: Context, list: List<String>) =
     ctx.getSharedPreferences(AiSettings.PREFS, Context.MODE_PRIVATE).edit().putString("pinned", list.distinct().joinToString("|")).apply()
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings: () -> Unit) {
+private fun ExplainPage(
+    vm: AssistantViewModel,
+    p: SelectionPayload,
+    cfg: AiConfig,
+    onOpenAiSettings: () -> Unit,
+    onQuote: (SelectionPayload, String) -> Unit,
+) {
     val turns by vm.turns.collectAsState()
+    val depth by vm.depth.collectAsState()
+    val kind by vm.kind.collectAsState()
+    val instructions by vm.instructions.collectAsState()
     val ctx = LocalContext.current
     if (!cfg.usable || turns.isEmpty()) {
         QuickSetup(vm, onOpenAiSettings)
         return
     }
+    // 顶部：按什么角度解读 + 简要 / 详细
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("按「${kind.label}」解读", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f))
+        SingleChoiceSegmentedButtonRow {
+            ExplainDepth.entries.forEachIndexed { i, d ->
+                SegmentedButton(selected = depth == d, onClick = { vm.setDepth(d) },
+                    shape = SegmentedButtonDefaults.itemShape(i, ExplainDepth.entries.size)) { Text(d.label) }
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
     turns.forEachIndexed { i, t ->
         if (i > 0) {
             Text(t.question, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
@@ -581,7 +642,20 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
             t.answer.isEmpty() && t.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("正在解读…")
             }
-            else -> Text(mdLite(t.answer), style = MaterialTheme.typography.bodyLarge)
+            t.loading -> Text(mdLite(ReadPrompts.visiblePart(t.answer)), style = MaterialTheme.typography.bodyLarge)
+            else -> {
+                val parsed = remember(t.answer) { ReadPrompts.parseAnswer(t.answer) }
+                if (parsed.oneLine.isNotBlank()) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text("一句话", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(mdLite(parsed.oneLine), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
+                }
+                if (parsed.body.isNotBlank()) Text(mdLite(parsed.body), style = MaterialTheme.typography.bodyLarge)
+            }
         }
         if (t.error != null) Text(t.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (t.fromCache) Text("（上次的结果，已存在本机；想要新的就点「重新生成」）", style = MaterialTheme.typography.labelSmall,
@@ -589,13 +663,27 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
     }
     val last = turns.last()
     if (!last.loading) {
+        val parsed = remember(last.answer) { ReadPrompts.parseAnswer(last.answer) }
+        val plain = listOf(parsed.oneLine, parsed.body).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { last.answer }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            SmallAction(Icons.Default.ContentCopy, "复制") { if (last.answer.isNotBlank()) copy(ctx, last.answer) }
+            SmallAction(Icons.Default.ContentCopy, "复制") { if (plain.isNotBlank()) copy(ctx, plain) }
             SmallAction(Icons.Default.Refresh, "重新生成") { vm.regenerateLast() }
-            SmallAction(Icons.Default.EditNote, "存为想法") { vm.saveAsNote(last.answer, "ai") }
+            SmallAction(Icons.Default.EditNote, "存为想法") { vm.saveAsNote(plain, "ai") }
+            SmallAction(Icons.Default.Style, "做金句卡片") { onQuote(p, parsed.oneLine) }
         }
+        // 根据这次回答现场生成的追问建议
+        if (parsed.followUps.isNotEmpty()) {
+            Text("接着问", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            parsed.followUps.forEach { q ->
+                SuggestionChip(onClick = { vm.askFollowUp(q) }, label = { Text(q) }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        // 指令：内置 + 自建，可在「AI 助手」设置里增删、排序
+        Text("换个角度", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Prompts.REASKS.forEach { (label, q) -> SuggestionChip(onClick = { vm.ask(label, q) }, label = { Text(label) }) }
+            instructions.forEach { ins -> SuggestionChip(onClick = { vm.askInstruction(ins) }, label = { Text(ins.name) }) }
+            AssistChip(onClick = onOpenAiSettings, label = { Text("管理指令") }, leadingIcon = { Icon(Icons.Default.Tune, null, Modifier.size(16.dp)) })
         }
     }
     var q by remember { mutableStateOf("") }
@@ -603,7 +691,7 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
         value = q, onValueChange = { q = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         placeholder = { Text("继续问…") }, singleLine = true,
         trailingIcon = {
-            IconButton(onClick = { val t = q; q = ""; vm.ask(t.take(20), t) }, enabled = q.isNotBlank() && !last.loading) {
+            IconButton(onClick = { val t = q; q = ""; vm.askFollowUp(t) }, enabled = q.isNotBlank() && !last.loading) {
                 Icon(Icons.Default.Send, contentDescription = "发送")
             }
         },

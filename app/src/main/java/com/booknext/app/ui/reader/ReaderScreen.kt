@@ -34,6 +34,7 @@ fun ReaderScreen(
     onOpenAiSettings: () -> Unit = {},
     viewModel: ReaderViewModel = hiltViewModel(),
     assistant: AssistantViewModel = hiltViewModel(),
+    aiBook: AiBookViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val book by viewModel.book.collectAsState()
@@ -86,10 +87,16 @@ fun ReaderScreen(
     var thoughtFor by remember { mutableStateOf<SelectionPayload?>(null) }
     var assistantOpen by remember { mutableStateOf(false) }
     var quoteFor by remember { mutableStateOf<SelectionPayload?>(null) }
+    // 从 AI 解读「做金句卡片」进来时卡片上预填的想法（一句话结论）
+    var quoteThought by remember { mutableStateOf("") }
+    // AI 读书面板（问这本书 / 本章要点 / 前情提要 / 人物关系）
+    var aiBookOpen by remember { mutableStateOf(false) }
     val menuPrefs = remember { SelectionMenuPrefs(context) }
     var showRest by remember { mutableStateOf(false) }
     var restRound by remember { mutableIntStateOf(0) }
 
+    // 离开阅读页时清掉内存里的全文索引（AI 读书用）
+    DisposableEffect(bookId) { onDispose { com.booknext.app.ai.AiCorpus.clear() } }
     LaunchedEffect(bookId) {
         viewModel.loadBook(bookId)
         viewModel.loadAnnotations(bookId)
@@ -186,6 +193,7 @@ fun ReaderScreen(
         accent = accent,
         onPercent = { viewModel.savePercent(it) },
         charsPerMinute = 400,
+        openAiBook = { aiBook.open(bookId, book?.title ?: "", book?.author ?: ""); aiBookOpen = true },
         searchVariants = { viewModel.searchVariants(it) },
         selection = SelectionHandlers(
             onMark = { pl, kind, color ->
@@ -204,7 +212,7 @@ fun ReaderScreen(
                         assistant.open(pl, if (a == MenuAction.AI) "explain" else "translate", bookId, book?.title ?: "", book?.author ?: "")
                         assistantOpen = true
                     }
-                    MenuAction.QUOTE -> quoteFor = pl
+                    MenuAction.QUOTE -> { quoteThought = ""; quoteFor = pl }
                     MenuAction.TTS -> viewModel.startTtsFromHere(pl.fromHere.ifBlank { pl.text })
                     else -> {}
                 }
@@ -460,7 +468,17 @@ fun ReaderScreen(
         )
     }
     if (assistantOpen) {
-        AssistantSheet(assistant, onDismiss = { assistantOpen = false }, onOpenAiSettings = { assistantOpen = false; assistant.close(); onOpenAiSettings() })
+        AssistantSheet(
+            assistant,
+            onDismiss = { assistantOpen = false },
+            onOpenAiSettings = { assistantOpen = false; assistant.close(); onOpenAiSettings() },
+            onQuote = { pl, thought -> assistantOpen = false; assistant.close(); quoteThought = thought; quoteFor = pl },
+        )
+    }
+    if (aiBookOpen) {
+        AiBookSheet(aiBook, onDismiss = { aiBookOpen = false }, onOpenAiSettings = { aiBookOpen = false; onOpenAiSettings() })
+        // 点了出处：先关面板，阅读页会跳过去
+        LaunchedEffect(Unit) { com.booknext.app.ai.AiCorpus.jumps.collect { aiBookOpen = false } }
     }
     thoughtFor?.let { pl ->
         ThoughtDialog(pl.text, pl.existing?.note ?: "", onDismiss = { thoughtFor = null }) { note ->
@@ -479,8 +497,9 @@ fun ReaderScreen(
             data = QuoteData(
                 text = pl.text, title = b?.title ?: "", author = b?.author ?: "", chapter = pl.chapter,
                 color = BookAccent.accent(b?.coverColor, false), coverPath = b?.coverPath?.takeIf { !it.startsWith("http") },
+                thought = quoteThought,
             ),
-            onDismiss = { quoteFor = null },
+            onDismiss = { quoteFor = null; quoteThought = "" },
             onMade = { thought ->
                 // 同时存一条划线（设置里可以关）；已经是划线的就不重复存
                 if (menuPrefs.quoteSavesMark && pl.existing == null && pl.locatorJson.isNotBlank() && annotations.none { it.locatorJson == pl.locatorJson }) {

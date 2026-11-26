@@ -207,6 +207,25 @@ fun TxtReaderScreen(
 
     LaunchedEffect(listState.firstVisibleItemIndex) {
         onProgressChange(listState.firstVisibleItemIndex)
+        com.booknext.app.ai.BookCorpus.txtPos(listState.firstVisibleItemIndex).let { com.booknext.app.ai.AiCorpus.position(it.chapter, it.progression) }
+    }
+    // 「AI 读书」：正文每 120 行一块交给 AiCorpus（只在内存里）；点了出处就滚到那一行并高亮
+    LaunchedEffect(lines, tocEntries) {
+        if (lines.isEmpty()) return@LaunchedEffect
+        val key = bridge?.bookId?.takeIf { it.isNotBlank() } ?: file.absolutePath
+        // 切块、清理、切小段都在后台线程做，大文件也不卡界面
+        withContext(Dispatchers.Default) {
+            val chapters = com.booknext.app.ai.BookCorpus.txtChapters(lines, tocEntries.map { it.index to it.title })
+            com.booknext.app.ai.AiCorpus.publish(key, chapters)
+        }
+    }
+    LaunchedEffect(lines) {
+        com.booknext.app.ai.AiCorpus.jumps.collect { j ->
+            if (lines.isEmpty()) return@collect
+            val line = com.booknext.app.ai.BookCorpus.txtLine(j.chapter, j.progression, lines.size)
+            highlightLine = line; highlightQuery = j.snippet.take(8)
+            listState.scrollToItem(line)
+        }
     }
 
     val textColor = remember(readerBgColor, darkMode) {

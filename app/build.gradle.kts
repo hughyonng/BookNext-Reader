@@ -26,6 +26,10 @@ android {
         versionCode = ciVersionCode
         versionName = "3.0.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // 只打 64 位手机（arm64）和 GitHub 上虚拟手机（x86_64）的原生库：文字识别带原生库，四种架构都打会让安装包大很多
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -160,6 +164,8 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     // 按书封面取色
     implementation("androidx.palette:palette-ktx:1.0.0")
+    // 扫描版 PDF 文字识别：ML Kit 中文识别的内置模型版（模型打包进 App，不依赖谷歌服务；能认简繁中文和英文）
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // DataStore
     implementation(libs.datastore.preferences)

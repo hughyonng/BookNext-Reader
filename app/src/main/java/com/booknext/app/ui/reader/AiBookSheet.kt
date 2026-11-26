@@ -375,7 +375,7 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
                 snap == null -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
-                        Text("正在准备全文…（原版 PDF 请先切到「电子书」形态）", style = MaterialTheme.typography.bodyMedium)
+                        Text("正在准备全文…（扫描版 PDF 要先识别文字）", style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.height(24.dp))
                     return@Column

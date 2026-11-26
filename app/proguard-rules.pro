@@ -60,3 +60,7 @@
 -keep class com.booknext.app.ui.reader.epub.WavyStyle { *; }
 # AI 结果缓存表（Room 实体和 DAO 在 ai 包里）
 -keep class com.booknext.app.ai.AiCacheEntity { *; }
+
+# ML Kit 文字识别（扫描版 PDF）：库自带混淆规则；这里只压掉它引用、但安卓上用不到的类的警告
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**

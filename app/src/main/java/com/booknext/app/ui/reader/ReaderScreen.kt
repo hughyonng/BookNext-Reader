@@ -73,6 +73,11 @@ fun ReaderScreen(
     val zhProgress by viewModel.zhProgress.collectAsState()
     val zhAsk by viewModel.zhAsk.collectAsState()
     val message by viewModel.message.collectAsState()
+    // 扫描版 PDF 的文字识别进度（App 级后台任务，离开阅读页也在跑）
+    val ocrStates by com.booknext.app.pdf.ocr.PdfOcr.states.collectAsState()
+    // PDF 划线在当前形态里找不到原文的（笔记面板里标「未能定位」）
+    var unlocated by remember(bookId) { mutableStateOf<Set<String>>(emptySet()) }
+    var showOcr by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val activity = context as? android.app.Activity
@@ -168,12 +173,25 @@ fun ReaderScreen(
     val vertical = kind == "epub" && (bookLook.vertical ?: (autoVertical && !reflowOn))
     val accent = Color(BookAccent.accent(book?.coverColor, night))
     val p = pdf
+    val ocrState = ocrStates[bookId]
+    val ocrUi = if (fmt == "pdf" && p?.needsOcr == true) PdfOcrUi(
+        needed = true,
+        done = ocrState?.done ?: 0,
+        total = ocrState?.total ?: 0,
+        running = ocrState?.running == true,
+        error = ocrState?.error,
+        start = { viewModel.startOcr() },
+        pause = { viewModel.pauseOcr() },
+    ) else null
+    // 扫描版还没识别完：顶栏按钮变成「识别文字」入口；识别完就和文字版一样能转电子书
+    val ocrPending = ocrUi != null && !ocrUi.complete
     val pdfSwitch = if (fmt == "pdf" && p != null) PdfSwitch(
         reflow = reflowOn,
-        enabled = p.kind?.canReflow != false,
+        enabled = p.kind?.canReflow != false || ocrUi != null,
         reason = p.reason,
         progress = p.progress,
-        onToggle = { viewModel.togglePdfForm() },
+        onToggle = { if (ocrPending) showOcr = true else viewModel.togglePdfForm() },
+        label = if (ocrPending && !reflowOn) "识别文字" else null,
     ) else null
     val bridge = ReaderBridge(
         bookId = bookId,
@@ -226,6 +244,9 @@ fun ReaderScreen(
         ),
         panel = panelState,
         pdfStarts = p?.starts ?: emptyList(),
+        pdfOcr = ocrUi,
+        unlocated = unlocated,
+        reportUnlocated = { set -> if (set != unlocated) unlocated = set },
     )
 
     val bgHex = ReadThemes.hex(look.bg(sysDark))
@@ -441,6 +462,13 @@ fun ReaderScreen(
         }
     }
 
+    if (showOcr && ocrUi != null) {
+        OcrDialog(
+            ocr = ocrUi,
+            onConvert = { showOcr = false; viewModel.togglePdfForm() },
+            onDismiss = { showOcr = false },
+        )
+    }
     if (showRest) {
         AlertDialog(
             onDismissRequest = { showRest = false; restRound++ },
@@ -530,5 +558,45 @@ private fun ThoughtDialog(text: String, initial: String, onDismiss: () -> Unit, 
         },
         confirmButton = { TextButton(onClick = { onSave(note.trim()) }, enabled = note.isNotBlank()) { Text("保存") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 扫描版 PDF：识别文字的面板（开始 / 暂停 / 继续，识别完可以转电子书） */
+@Composable
+private fun OcrDialog(ocr: PdfOcrUi, onConvert: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("识别文字") },
+        text = {
+            Column {
+                Text("这是扫描版 PDF，页面是图片。在手机上把文字识别出来（不联网），识别完就能长按划词、搜索、朗读，也能转成电子书。",
+                    style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(12.dp))
+                val pct = if (ocr.total > 0) ocr.done.toFloat() / ocr.total else 0f
+                LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    when {
+                        ocr.complete -> "全部 ${ocr.total} 页已识别"
+                        ocr.running -> "正在识别：${ocr.done} / ${ocr.total} 页（可以离开去读别的，识别会在后台接着进行）"
+                        ocr.done > 0 -> "已识别 ${ocr.done} / ${ocr.total} 页，已暂停"
+                        else -> "共 ${ocr.total} 页，还没开始。大约每页 1～3 秒"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!ocr.error.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("上次识别出错：${ocr.error}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                ocr.complete -> TextButton(onClick = onConvert) { Text("转成电子书") }
+                ocr.running -> TextButton(onClick = ocr.pause) { Text("暂停") }
+                else -> TextButton(onClick = ocr.start) { Text(if (ocr.done > 0) "继续识别" else "开始识别") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }

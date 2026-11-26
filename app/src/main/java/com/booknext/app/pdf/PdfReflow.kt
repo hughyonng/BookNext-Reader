@@ -75,13 +75,17 @@ object PdfReflow {
         bookId: String,
         title: String,
         author: String,
+        /** 扫描版 / 文字层乱码的 PDF：按页给出文字识别的结果，用它代替 PDF 自带的文字（图片位置仍从 PDF 里取） */
+        ocr: ((Int) -> com.booknext.app.pdf.textlayer.PageText?)? = null,
         onProgress: (Float) -> Unit = {},
     ): Pair<File, List<Int>> {
         val raw = ArrayList<RawPage>()
         val outline = open(pdf).use { doc ->
             val n = doc.numberOfPages
             for (i in 0 until n) {
-                raw += dropBackground(PdfExtract.page(doc, i))
+                val base = PdfExtract.page(doc, i)
+                val page = if (ocr != null) com.booknext.app.pdf.ocr.OcrLayer.toRawPage(ocr(i), base) else base
+                raw += dropBackground(page)
                 if (i % 3 == 0) onProgress(0.75f * (i + 1) / n)
             }
             PdfExtract.outline(doc)

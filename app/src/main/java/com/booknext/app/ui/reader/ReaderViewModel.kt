@@ -77,6 +77,8 @@ class ReaderViewModel @Inject constructor(
         val starts: List<Int> = emptyList(),
         val progress: Float? = null,
         val error: String? = null,
+        /** 扫描版或文字层是乱码：要先在手机上识别文字（识别完才能划词、搜索、转电子书） */
+        val needsOcr: Boolean = false,
     )
     private val _pdf = MutableStateFlow<PdfInfo?>(null)
     val pdf: StateFlow<PdfInfo?> = _pdf
@@ -94,22 +96,49 @@ class ReaderViewModel @Inject constructor(
                 }
             val form = _bookLook.value.pdfForm ?: if (kind == com.booknext.app.pdf.reflow.PdfKind.TEXT) "reflow" else "original"
             val cached = com.booknext.app.pdf.PdfReflow.cached(appContext, b.bookId)
+            val needsOcr = needsOcr(kind)
+            if (needsOcr) {
+                val n = runCatching {
+                    android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                        android.graphics.pdf.PdfRenderer(fd).use { it.pageCount }
+                    }
+                }.getOrDefault(0)
+                com.booknext.app.pdf.ocr.PdfOcr.refresh(appContext, b.bookId, n)
+            }
             val jp = pendingJumpPage
             pendingJumpPage = null
             if (jp != null && cached != null) {
                 _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(altPos = com.booknext.app.pdf.reflow.ReflowLayout.sectionForPage(cached.second, jp)) }
             }
             _pdf.value = PdfInfo(kind = kind, reason = reasonOf(kind), form = if (cached != null) form else "original",
-                reflow = cached?.first, starts = cached?.second ?: emptyList())
+                reflow = cached?.first, starts = cached?.second ?: emptyList(), needsOcr = needsOcr)
             if (form == "reflow" && kind.canReflow && cached == null) buildReflow(file, switchWhenDone = true)
             if (_pdf.value?.form == "reflow") refreshZh()
         }
     }
 
     private fun reasonOf(k: com.booknext.app.pdf.reflow.PdfKind): String? = when (k) {
-        com.booknext.app.pdf.reflow.PdfKind.SCAN -> "这是扫描版 PDF（页面是图片，没有文字层），只能看原版"
-        com.booknext.app.pdf.reflow.PdfKind.GARBLED -> "这本 PDF 的文字层是乱码，转成电子书会看不懂，只能看原版"
+        com.booknext.app.pdf.reflow.PdfKind.SCAN -> "这是扫描版 PDF（页面是图片）：先在手机上识别文字，识别完就能划词、搜索、转电子书"
+        com.booknext.app.pdf.reflow.PdfKind.GARBLED -> "这本 PDF 的文字层是乱码：先在手机上重新识别文字，识别完就能划词、搜索、转电子书"
         else -> null
+    }
+
+    /** 扫描版、文字层是乱码的 PDF 要先识别文字 */
+    private fun needsOcr(k: com.booknext.app.pdf.reflow.PdfKind?): Boolean =
+        k == com.booknext.app.pdf.reflow.PdfKind.SCAN || k == com.booknext.app.pdf.reflow.PdfKind.GARBLED
+
+    private fun ocrComplete(bookId: String): Boolean = com.booknext.app.pdf.ocr.PdfOcr.states.value[bookId]?.complete == true
+
+    /** 扫描版：开始 / 继续识别文字（App 级后台进行，离开阅读页也接着识别） */
+    fun startOcr() {
+        val b = _book.value ?: return
+        val file = (state.value as? ReaderState.Ready)?.file ?: return
+        com.booknext.app.pdf.ocr.PdfOcr.start(appContext, b.bookId, file)
+    }
+
+    fun pauseOcr() {
+        val b = _book.value ?: return
+        com.booknext.app.pdf.ocr.PdfOcr.pause(b.bookId)
     }
 
     private fun buildReflow(file: File, switchWhenDone: Boolean) {
@@ -118,7 +147,10 @@ class ReaderViewModel @Inject constructor(
         reflowJob = viewModelScope.launch(Dispatchers.IO) {
             _pdf.value = (_pdf.value ?: PdfInfo()).copy(progress = 0f, error = null)
             try {
-                val (epub, starts) = com.booknext.app.pdf.PdfReflow.build(appContext, file, b.bookId, b.title, b.author) { p ->
+                // 扫描版 / 乱码版：用文字识别的结果代替 PDF 自带的文字
+                val ocr: ((Int) -> com.booknext.app.pdf.textlayer.PageText?)? =
+                    if (_pdf.value?.needsOcr == true) { i -> com.booknext.app.pdf.ocr.PdfOcr.cached(appContext, b.bookId, i) } else null
+                val (epub, starts) = com.booknext.app.pdf.PdfReflow.build(appContext, file, b.bookId, b.title, b.author, ocr = ocr) { p ->
                     _pdf.value = _pdf.value?.copy(progress = p)
                 }
                 val wantReflow = (_bookLook.value.pdfForm ?: "reflow") == "reflow"
@@ -151,7 +183,10 @@ class ReaderViewModel @Inject constructor(
             _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(pdfForm = "original") }
             _pdf.value = info.copy(form = "original")
         } else {
-            if (info.kind?.canReflow == false) return
+            if (info.kind?.canReflow == false && !(info.needsOcr && ocrComplete(b.bookId))) {
+                _message.value = info.reason ?: "这本 PDF 不能转成电子书"
+                return
+            }
             _bookLook.value = lookStore.updateBook(b.bookId) { it.copy(pdfForm = "reflow") }
             if (info.reflow != null) {
                 val page = _progress.value.toIntOrNull() ?: 0

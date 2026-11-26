@@ -75,6 +75,8 @@ object Excerpts {
         (m[KEY_PAGE] as? Number)?.toInt()?.takeIf { it > 0 }?.let { return it }
         Regex("""#b(\d+)_\d+""").find(locatorJson)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
         val href = MiniJson.str(m["href"]) ?: return null
+        // 原版 PDF 里存的位置（AI 读书「存入笔记」）：href 是 pdf:页码
+        Regex("""^pdf:(\d+)$""").find(href)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
         val idx = Regex("""ch(\d+)\.xhtml""").find(href)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         return sectionStarts.getOrNull(idx - 1)?.let { it + 1 }
     }

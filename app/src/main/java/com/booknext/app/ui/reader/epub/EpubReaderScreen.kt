@@ -211,9 +211,14 @@ private val NoSystemMenu = object : android.view.ActionMode.Callback {
     override fun onDestroyActionMode(mode: android.view.ActionMode) {}
 }
 
-private fun annotationDecorations(anns: List<com.booknext.app.data.local.db.AnnotationEntity>): List<Decoration> = anns.mapNotNull { a ->
+private fun annotationDecorations(
+    anns: List<com.booknext.app.data.local.db.AnnotationEntity>,
+    /** 原版 PDF 上划的线换成电子书里的位置（不是 PDF 电子书形态时为 null，这类划线不画） */
+    convert: ((com.booknext.app.data.local.db.AnnotationEntity) -> Locator?)? = null,
+): List<Decoration> = anns.mapNotNull { a ->
     if (!a.locatorJson.startsWith("{")) return@mapNotNull null
-    val loc = runCatching { Locator.fromJSON(org.json.JSONObject(a.locatorJson)) }.getOrNull() ?: return@mapNotNull null
+    val loc = (if (com.booknext.app.pdf.textlayer.PdfAnchor.isOriginal(a.locatorJson)) convert?.invoke(a)
+        else runCatching { Locator.fromJSON(org.json.JSONObject(a.locatorJson)) }.getOrNull()) ?: return@mapNotNull null
     val tint = HighlightStyles.colorOf(a).color
     val style: Decoration.Style = when (MarkKind.of(a.type)) {
         MarkKind.HIGHLIGHT -> Decoration.Style.Highlight(tint = tint)
@@ -221,6 +226,58 @@ private fun annotationDecorations(anns: List<com.booknext.app.data.local.db.Anno
         MarkKind.WAVY -> WavyStyle(tint)
     }
     Decoration(id = a.id, locator = loc, style = style)
+}
+
+/**
+ * 原版 PDF 上划的线 → PDF 电子书形态里对应那一节的 Readium 位置：带上原文和前后文，交给 Readium 在正文里找。
+ * [section] 是已经核对过原文在哪一节（null 时按页码推算）。
+ */
+private fun originalToLocator(a: com.booknext.app.data.local.db.AnnotationEntity, starts: List<Int>, section: Int?): Locator? {
+    val pub = epubPublicationRef ?: return null
+    val anchor = com.booknext.app.pdf.textlayer.PdfAnchor
+    val mark = anchor.parse(a.locatorJson, a.selectedText, starts) ?: return null
+    val sec = section ?: anchor.sectionOf(mark, starts)
+    val link = pub.readingOrder.firstOrNull { it.href.toString().substringAfterLast('/') == "ch${sec + 1}.xhtml" }
+        ?: pub.readingOrder.getOrNull(sec) ?: return null
+    val url = org.readium.r2.shared.util.Url(link.href.toString()) ?: return null
+    val (b, h, af) = anchor.reflowQuote(mark)
+    return Locator(href = url, mediaType = link.mediaType ?: MediaType.XHTML,
+        text = Locator.Text(before = b.takeLast(32), highlight = h, after = af.take(32)))
+}
+
+/**
+ * 原版划的线在电子书里分别落在哪一节：按页码推出一节，再在这一节（以及前后各一节）的正文里找原文。
+ * 返回「划线 id → 节序号」和找不到的划线 id。电子书是我们自己生成的（chN.xhtml），直接读 zip。
+ */
+private fun locateOriginalsInReflow(
+    epub: java.io.File,
+    anns: List<com.booknext.app.data.local.db.AnnotationEntity>,
+    starts: List<Int>,
+): Pair<Map<String, Int>, Set<String>> {
+    val anchor = com.booknext.app.pdf.textlayer.PdfAnchor
+    val found = HashMap<String, Int>()
+    val miss = HashSet<String>()
+    if (anns.isEmpty()) return found to miss
+    try {
+        java.util.zip.ZipFile(epub).use { zip ->
+            val texts = HashMap<Int, String>()
+            fun sectionText(i: Int): String = texts.getOrPut(i) {
+                val e = zip.entries().asSequence().firstOrNull { it.name.endsWith("/ch${i + 1}.xhtml") || it.name == "ch${i + 1}.xhtml" }
+                if (e == null) "" else anchor.xhtmlToText(zip.getInputStream(e).bufferedReader().readText())
+            }
+            val n = starts.size.coerceAtLeast(1)
+            for (a in anns) {
+                val mark = anchor.parse(a.locatorJson, a.selectedText, starts)
+                if (mark == null) { miss += a.id; continue }
+                val sec = anchor.sectionOf(mark, starts)
+                val hit = listOf(sec, sec - 1, sec + 1).filter { it in 0 until n }.firstOrNull { anchor.inSectionText(sectionText(it), mark) }
+                if (hit != null) found[a.id] = hit else miss += a.id
+            }
+        }
+    } catch (e: Exception) {
+        android.util.Log.w("BookNext", "核对原版划线失败", e)
+    }
+    return found to miss
 }
 
 /** 点击 / 手势设置：View 层的触摸回调里读这里（每次重组更新） */
@@ -471,9 +528,22 @@ fun EpubReaderScreen(
     // 划线显示在正文里（Readium decorations）；划线列表变了或换了文件就重新提交
     val anns = bridge?.annotations ?: emptyList()
     val annsNow = rememberUpdatedState(anns)
-    LaunchedEffect(anns, navReady) {
+    // PDF 电子书形态：原版里划的线也显示在这里（先核对原文在哪一节，找不到的告诉外层，笔记里标「未能定位」）
+    val reflowForm = bridge?.pdfSwitch?.reflow == true
+    val pdfStarts = bridge?.pdfStarts ?: emptyList()
+    var origSections by remember(file) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    LaunchedEffect(anns, file, reflowForm, pdfStarts) {
+        if (!reflowForm) return@LaunchedEffect
+        val originals = anns.filter { com.booknext.app.pdf.textlayer.PdfAnchor.isOriginal(it.locatorJson) }
+        val (secs, miss) = withContext(Dispatchers.IO) { locateOriginalsInReflow(file, originals, pdfStarts) }
+        origSections = secs
+        bridge?.reportUnlocated?.invoke(miss)
+    }
+    LaunchedEffect(anns, navReady, origSections) {
         val nav = epubNavigatorRef ?: return@LaunchedEffect
-        runCatching { nav.applyDecorations(annotationDecorations(anns), "highlights") }
+        val convert: ((com.booknext.app.data.local.db.AnnotationEntity) -> Locator?)? =
+            if (reflowForm) { a -> origSections[a.id]?.let { sec -> originalToLocator(a, pdfStarts, sec) } } else null
+        runCatching { nav.applyDecorations(annotationDecorations(anns, convert), "highlights") }
     }
     touch.onImage = { url ->
         scope.launch(Dispatchers.IO) {
@@ -780,7 +850,9 @@ fun EpubReaderScreen(
             onPageChange = { goChapter(it) },
             onNoteJump = { a ->
                 scope.launch(Dispatchers.Main) {
-                    val loc = runCatching { Locator.fromJSON(org.json.JSONObject(a.locatorJson)) }.getOrNull()
+                    val loc = if (com.booknext.app.pdf.textlayer.PdfAnchor.isOriginal(a.locatorJson))
+                        originalToLocator(a, pdfStarts, origSections[a.id])
+                    else runCatching { Locator.fromJSON(org.json.JSONObject(a.locatorJson)) }.getOrNull()
                     if (loc != null) epubNavigatorRef?.go(loc, animated = false)
                     else Toast.makeText(ctx, "这条笔记没有记下位置", Toast.LENGTH_SHORT).show()
                 }

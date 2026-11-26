@@ -295,6 +295,7 @@ fun ReaderToolbarOverlay(
 private fun PdfSwitchChip(s: PdfSwitch) {
     val label = when {
         s.progress != null -> "转换中 ${(s.progress * 100).toInt()}%"
+        s.label != null -> s.label
         s.reflow -> "原版"
         else -> "电子书"
     }
@@ -514,7 +515,7 @@ private fun NotesSheet(
                     )
                 }
                 itemsIndexed(g.items, key = { _, a -> a.id }) { _, a ->
-                    NoteItem(a, night, onClick = { onNoteJump(a) }, onCopy = { copy(a) },
+                    NoteItem(a, night, unlocated = a.id in (bridge?.unlocated ?: emptySet()), onClick = { onNoteJump(a) }, onCopy = { copy(a) },
                         onDelete = { bridge?.onDeleteAnnotation?.invoke(a.id) })
                 }
             }
@@ -534,7 +535,7 @@ private fun NotesSheet(
 
 /** 笔记面板里的一条：点它跳到正文，右边「复制（带出处）」「删除」 */
 @Composable
-private fun NoteItem(a: AnnotationEntity, night: Boolean, onClick: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit) {
+private fun NoteItem(a: AnnotationEntity, night: Boolean, unlocated: Boolean = false, onClick: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit) {
     val st = HighlightStyles.of(a)
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
         Box(Modifier.width(4.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(2.dp))
@@ -544,6 +545,9 @@ private fun NoteItem(a: AnnotationEntity, night: Boolean, onClick: () -> Unit, o
             Text(a.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
             if (a.note.isNotBlank()) Text("${HighlightStyles.noteLabel(a)}：${a.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             Text(st.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // PDF 划线在当前形态里找不到原文（例如原版划的线，电子书里那段文字被拆开了）：标出来，不悄悄丢掉
+            if (unlocated) Text("未能定位：当前形态里找不到这段原文，切换「原版 / 电子书」可以再看", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error)
         }
         IconButton(onClick = onCopy) { Icon(Icons.Default.ContentCopy, contentDescription = "复制这条笔记（带出处）") }
         IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除这条笔记") }

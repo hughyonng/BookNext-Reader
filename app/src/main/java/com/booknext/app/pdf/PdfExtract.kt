@@ -210,6 +210,43 @@ object PdfExtract {
         return out
     }
 
+    /**
+     * 一页的文字层（原版 PDF 长按选词、划线、朗读高亮用）：每个字的文字和位置，按行排好。
+     * 位置单位是 PDF 的点，原点左上；交给 [PageTextBuilder] 归一到 0～1。
+     * 粗体模拟（同一个字在几乎同一位置画两遍）只保留一个。
+     */
+    fun glyphs(doc: PDDocument, index: Int): com.booknext.app.pdf.textlayer.PageText {
+        val page = doc.getPage(index)
+        val (pw, ph) = pageSize(page)
+        val stripper = CharStripper().apply {
+            sortByPosition = false
+            startPage = index + 1
+            endPage = index + 1
+        }
+        try { stripper.getText(doc) } catch (_: Exception) { }
+        val raws = ArrayList<com.booknext.app.pdf.textlayer.RawGlyph>(stripper.chars.size)
+        val seen = HashSet<Long>()
+        for (tp in stripper.chars) {
+            val u = tp.unicode ?: continue
+            if (u.isBlank()) continue
+            var size = tp.fontSizeInPt
+            if (size < 2f || size > 200f) size = (tp.heightDir * 1.4f).coerceIn(4f, 72f)
+            val x0 = tp.xDirAdj
+            val base = tp.yDirAdj
+            val w = tp.widthDirAdj.coerceAtLeast(size * 0.25f)
+            // 同一个字、几乎同一个位置（半个点以内）出现第二次：是加粗用的重影，跳过
+            val key = (u.hashCode().toLong() shl 32) xor ((Math.round(x0 * 2f).toLong() shl 16) xor Math.round(base * 2f).toLong())
+            if (!seen.add(key)) continue
+            raws += com.booknext.app.pdf.textlayer.RawGlyph(
+                s = u,
+                x0 = x0, y0 = base - size * 0.85f,
+                x1 = x0 + w, y1 = base + size * 0.2f,
+                size = size,
+            )
+        }
+        return com.booknext.app.pdf.textlayer.PageTextBuilder.build(index, raws, pw, ph)
+    }
+
     /** 一页的纯文字（搜索、朗读用） */
     fun pageText(doc: PDDocument, index: Int): String = try {
         PDFTextStripper().apply {

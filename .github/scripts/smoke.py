@@ -714,17 +714,24 @@ if p:
     check("38-切回电子书", wait_any(["原版"], timeout=20, contains=False) is not None, "从原版切回电子书失败")
 go_home()
 
-# ---- PDF 扫描版：只能看原版，切换按钮置灰
+# ---- PDF 扫描版（第 3 轮第三批）：顶栏按钮是「识别文字」，点开识别面板，识别完可以转电子书
+# 示例扫描版只有棋盘格图片、没有字：这里只测流程（开始识别 → 3 页识别完 → 出现「转成电子书」、不闪退），识别效果要真机看
 open_book("39-导入扫描版PDF", "pdfscan.pdf", ["pdfscan", "扫描版", "第 1"], wait=40)
 show_toolbar()
-p = wait_any(["电子书"], timeout=20, contains=False)
+p = wait_any(["识别文字"], timeout=20, contains=False)
 if p:
     tap(p, 2)
-    show_toolbar()
-    check("40-扫描版PDF不能转电子书", find(text="原版") is None and find(text="电子书") is not None,
-          "扫描版点「电子书」后居然切换了")
+    dlg = wait_any(["开始识别", "继续识别"], timeout=6, contains=False)
+    shot("40-扫描版-识别文字面板")
+    check("40-扫描版PDF-识别文字入口", dlg is not None, "点顶栏「识别文字」没有弹出识别面板")
+    if dlg:
+        tap(dlg, 2)
+        done = wait_any(["转成电子书"], timeout=120, contains=False)
+        shot("40b-扫描版-识别完成")
+        check("40b-扫描版PDF-识别完成", done is not None and not record_crash("40b"), "3 页识别超过 2 分钟没完成，或识别时闪退")
+        tap_text("关闭", wait=1)
 else:
-    check("40-扫描版PDF不能转电子书", False, "扫描版顶栏没有「电子书」按钮")
+    check("40-扫描版PDF-识别文字入口", False, "扫描版顶栏没有「识别文字」按钮")
 go_home()
 
 # ---- 竖排
@@ -1382,5 +1389,50 @@ if open_settings():
           "AI 助手设置里没有指令管理")
     shot("112-AI设置-指令")
     go_home()
+
+# ---- 113～117. 第 3 轮第三批：原版 PDF 长按菜单、划线、原版 ⇄ 电子书划线互通
+open_book("113-打开文字版PDF-原版长按", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=40, shoot=False)
+show_toolbar()
+if wait_any(["原版"], timeout=60, contains=False) is not None:
+    tap(find(text="原版"), 4)
+hide_toolbar()
+time.sleep(2)
+# 原版页面是图片，无障碍树里没有文字：在页面上方三分之一处长按（示例 PDF 那里有正文）
+ok = select_text((W // 3, int(H * 0.22)))
+shot("113-原版PDF-长按菜单")
+check("113-原版PDF-长按出现长按菜单", ok and not record_crash("113"), "原版 PDF 长按后没有出现长按菜单")
+if ok:
+    yellow = find(desc="黄 · 重点")
+    tap(yellow, 2)
+    shot("114-原版PDF-划线")
+    check("114-原版PDF-划线不闪退", yellow is not None and not record_crash("114"), "长按菜单里没有颜色按钮，或划线时闪退")
+    # 笔记面板里能看到这条划线（原版也按页码分组）
+    if toolbar_tool("115-原版PDF-笔记面板", "笔记", ["第 "], then_back=False, timeout=8):
+        save_dump("115-原版PDF-笔记")
+        check("115b-原版PDF-笔记里没有未能定位", find(text="未能定位", contains=True) is None, "刚在原版划的线在笔记里显示「未能定位」")
+        close_sheet()
+    # 切到电子书：原版划的线要能在电子书里找到
+    show_toolbar()
+    tap(find(text="电子书"), 6)
+    wait_any(["原版"], timeout=30, contains=False)
+    time.sleep(3)
+    shot("116-电子书形态-原版划线")
+    if toolbar_tool("116-电子书形态-笔记面板", "笔记", ["第 "], then_back=False, timeout=8):
+        save_dump("116-电子书-笔记")
+        check("116-原版划线在电子书里能定位", find(text="未能定位", contains=True) is None and not record_crash("116"),
+              "原版划的线切到电子书后显示「未能定位」")
+        close_sheet()
+    # 切回原版，点刚才的划线：弹出带「删除」的菜单，删掉
+    show_toolbar()
+    tap(find(text="原版"), 4)
+    hide_toolbar()
+    time.sleep(2)
+    adb("shell", "input", "tap", str(W // 3), str(int(H * 0.22)))
+    time.sleep(2)
+    dl = find(desc="删除划线")
+    shot("117-原版PDF-点已有划线")
+    check("117-原版PDF-点已有划线出现删除", dl is not None, "点原版上已有的划线没有出现带「删除」的菜单")
+    tap(dl, 2)
+go_home()
 
 finish()

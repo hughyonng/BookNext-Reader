@@ -20,6 +20,12 @@ val ksAlias: String? = System.getenv("ANDROID_KEY_ALIAS")
 val llamaDir: String? = ((project.findProperty("llamaDir") as String?) ?: System.getenv("LLAMA_CPP_DIR"))?.takeIf { it.isNotBlank() }
 val withNative: Boolean = llamaDir != null && file("$llamaDir/CMakeLists.txt").exists()
 
+// 正式版按处理器拆成两个安装包（第 3 轮第 8 项加了本机 AI 的原生库，两份放一起会超过服务器 60 MB 上限）：
+//   arm64-v8a → 手机在线更新用（上传到书库服务器）；x86_64 → 只给 GitHub 上的虚拟手机测试正式版用。
+// 测试版、单元测试照旧打成一个包（同时含 arm64 和 x86_64）。按这次 Gradle 要跑的任务名判断是不是在打正式版。
+val buildingRelease: Boolean = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+val shippedAbis = listOf("arm64-v8a", "x86_64")
+
 android {
     namespace = "com.booknext.app"
     compileSdk = 35
@@ -34,14 +40,19 @@ android {
         versionName = "3.0.$ciVersionCode"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 只打 64 位手机（arm64）和 GitHub 上虚拟手机（x86_64）的原生库：文字识别带原生库，四种架构都打会让安装包大很多
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+        // 测试版：两种处理器放进同一个包；正式版改由下面的 splits 按处理器拆包（两者不能同时设置）
+        if (!buildingRelease) {
+            ndk {
+                abiFilters += shippedAbis
+            }
         }
         buildConfigField("boolean", "HAS_OFFLINE_MT", withNative.toString())
         if (withNative) {
             externalNativeBuild {
                 cmake {
                     arguments += listOf("-DLLAMA_DIR=$llamaDir", "-DANDROID_STL=c++_static")
+                    // 离线翻译引擎只编这两种处理器（llama.cpp 的 arm64 加速参数在 32 位上编不过）
+                    abiFilters += shippedAbis
                 }
             }
         }
@@ -52,6 +63,15 @@ android {
             cmake {
                 path = file("src/main/cpp/CMakeLists.txt")
             }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = buildingRelease
+            reset()
+            include(*shippedAbis.toTypedArray())
+            isUniversalApk = false
         }
     }
 
@@ -85,7 +105,9 @@ android {
         outputs.configureEach {
             val apk = (this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl)
             if (apk != null) {
-                apk.outputFileName = "BookNext-v${vName}-${name}.apk"
+                // 正式版按处理器拆包后，文件名带上处理器（arm64-v8a / x86_64），不然两个包重名
+                val abi = apk.getFilter("ABI")
+                apk.outputFileName = "BookNext-v${vName}-${name}" + (if (abi != null && !name.contains(abi)) "-$abi" else "") + ".apk"
             }
         }
     }
@@ -94,10 +116,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
         isCoreLibraryDesugaringEnabled = true
-    }
-
-    kotlinOptions {
-        jvmTarget = "21"
     }
 
     buildFeatures {
@@ -118,12 +136,22 @@ android {
     }
 
     packaging {
+        // 原生库压缩后放进安装包（装到手机上时系统再解压），安装包小很多；本机 AI 的 LiteRT-LM 和文字识别都有较大的原生库
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/DEPENDENCIES"
             excludes += "/META-INF/LICENSE*"
             excludes += "/META-INF/NOTICE*"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
     }
 }
 
@@ -189,6 +217,9 @@ dependencies {
     implementation("androidx.palette:palette-ktx:1.0.0")
     // 扫描版 PDF 文字识别：ML Kit 中文识别的内置模型版（模型打包进 App，不依赖谷歌服务；能认简繁中文和英文）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+
+    // 本机 AI（第 3 轮第 8 项）：谷歌 LiteRT-LM，在手机上跑 Gemma 4（模型在 App 里下载或自己导入，不打进安装包）
+    implementation(libs.litertlm.android)
 
     // DataStore
     implementation(libs.datastore.preferences)

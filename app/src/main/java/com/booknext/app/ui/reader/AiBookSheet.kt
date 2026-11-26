@@ -365,10 +365,10 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
             Spacer(Modifier.height(6.dp))
             when {
                 !vm.usable -> {
-                    Text("还没有连接 AI 助手。连接你自己的 AI 服务后，就能问这本书、看本章要点和前情提要。",
+                    Text("还没有可用的 AI：连接你自己的在线 AI 服务，或者下载本机模型（离线，Gemma 4）后，就能问这本书、看本章要点和前情提要。",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = onOpenAiSettings) { Text("去连接 AI") }
+                    Button(onClick = onOpenAiSettings) { Text("去设置 AI") }
                     Spacer(Modifier.height(24.dp))
                     return@Column
                 }

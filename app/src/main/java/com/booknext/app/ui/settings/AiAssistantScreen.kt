@@ -144,7 +144,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("连接你自己的 AI 服务，用于翻译、查词和 AI 解读。", style = MaterialTheme.typography.bodyLarge)
+            Text("连接你自己的 AI 服务，用于翻译、查词和 AI 解读；也可以在下面的「本机模型（离线）」里改用手机上的 Gemma 4。", style = MaterialTheme.typography.bodyLarge)
             Text("选中的文字只在你点按钮时才发给你选的服务；API Key 只加密保存在这台手机上，不会上传，也不进备份。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("选择服务（点一张卡片）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -257,7 +257,10 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 if (AiInstructions.BUILTIN.any { b -> instructions.none { it.id == b.id } })
                     TextButton(onClick = { vm.restoreBuiltins() }) { Text("恢复内置指令") }
             }
-            // 离线翻译（第 3 轮第 7 项）：模型下载、优先离线、允许流量下载
+            // 本机模型（第 3 轮第 8 项）：Gemma 4，在 App 里下载或自己下载后导入
+            HorizontalDivider()
+            LocalModelSection()
+            // 离线翻译（第 3 轮第 7 项）：模型下载、优先离线、允许流量下载、自己下载后导入
             HorizontalDivider()
             OfflineTranslateSection()
             Spacer(Modifier.height(24.dp))

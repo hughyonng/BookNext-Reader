@@ -239,13 +239,14 @@ class AssistantViewModel @Inject constructor(
     /** AI 翻译 / 查词；成功返回 null，失败返回原因 */
     private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, cfg: AiConfig, force: Boolean): String? {
         val kind = if (lookup) "lookup" else "translate"
-        val model = cfg.effectiveTranslateModel
-        val key = AiCacheKeys.of(kind, text, target, cfg.provider.id + "/" + model)
+        // 在线服务可以单独选翻译模型；选了本机模型（离线）时用本机 Gemma
+        val gen = aiEngine.translator()
+        val key = AiCacheKeys.of(kind, text, target, gen.cacheTag)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
         val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null
-        client.stream(AiClient.Target(cfg.baseUrl, settings.key(), model), msgs).collect { c ->
+        gen.stream(msgs).collect { c ->
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
                 is AiChunk.Failed -> failed = c
@@ -405,6 +406,8 @@ class AssistantViewModel @Inject constructor(
 
     fun connect() {
         val s = _setup.value
+        // 在面板里连接在线服务 = 改用在线服务（之前选了本机模型但还没下载时）
+        if (settings.config.value.local) settings.setUseLocal(false)
         if (s.provider.needsKey && s.key.isBlank()) { _setup.value = s.copy(message = "请先粘贴 API Key"); return }
         settings.selectProvider(s.provider)
         settings.save(s.base.ifBlank { s.provider.baseUrl }, s.model.ifBlank { s.provider.defaultModel }, settings.config.value.translateModel)
@@ -643,7 +646,7 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
         Spacer(Modifier.width(8.dp))
         FilterChip(selected = vm.engine == "google", onClick = { vm.setEngine("google") }, label = { Text("谷歌翻译") })
     }
-    if (st.engine == "ai" && cfg.usable) Text("使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
+    if (st.engine == "ai" && cfg.usable) Text(if (cfg.local) "使用本机模型（离线）· ${cfg.localLabel}" else "使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (st.engine == "offline") Text("离线翻译（腾讯混元模型）在本机运行，不联网",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -761,8 +764,21 @@ private fun ExplainPage(
 @Composable
 private fun QuickSetup(vm: AssistantViewModel, onOpenAiSettings: () -> Unit) {
     val s by vm.setup.collectAsState()
+    val cfg by vm.config.collectAsState()
     val ctx = LocalContext.current
     var more by remember { mutableStateOf(false) }
+    if (cfg.local && !cfg.localReady) {
+        // 选了本机模型（离线），但模型还没下载 / 导入好
+        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).semantics { contentDescription = "本机模型还没准备好" }) {
+            Column(Modifier.padding(12.dp)) {
+                Text("本机模型还没准备好", style = MaterialTheme.typography.titleSmall)
+                Text("你选的是「本机模型（离线）」，但「${cfg.localLabel}」还没下载或导入。可以去完整设置里下载（或自己下载后导入），" +
+                    "也可以在下面连接一个在线服务（会改用在线服务）。", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onOpenAiSettings) { Text("去下载本机模型") }
+            }
+        }
+    }
     Text("连接 AI 助手，三步就好", style = MaterialTheme.typography.titleMedium)
     Text("用你自己的 API Key；选中的文字只在你点按钮时才发给你选的服务，Key 只加密保存在这台手机上。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

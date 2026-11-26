@@ -411,8 +411,10 @@ time.sleep(15)
 screen_size()
 
 # ================================================================ 1. 正式版（混淆）：只有打了正式版时才测
-if os.path.exists("out/BookNext.apk"):
-    print(adb("install", "-r", "out/BookNext.apk", timeout=240))
+# 正式版按处理器拆了包：虚拟手机是 x86_64，装 x86_64 那个（和上传给手机的 arm64 包代码、混淆完全一样）
+REL_APK = "out/BookNext-x86_64.apk" if os.path.exists("out/BookNext-x86_64.apk") else "out/BookNext.apk"
+if os.path.exists(REL_APK):
+    print(adb("install", "-r", REL_APK, timeout=240))
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     check("00-正式版-启动到书架", wait_any(["书架还是空的", "导入书"], timeout=45) is not None and on_home(), fatal=True)
@@ -1282,7 +1284,8 @@ if open_settings():
         shot("100-AI助手设置")
         tap_text("DeepSeek", contains=True, wait=1.5)
         tap(find(desc="展开高级选项"), 1.5)
-        check("100-点卡片自动填地址", wait_any(["https://api.deepseek.com/v1"], timeout=5) is not None, "选 DeepSeek 后接口地址没自动填入")
+        # 第 3 轮第二批按官方文档把 DeepSeek 地址改成了 https://api.deepseek.com（不带 /v1）
+        check("100-点卡片自动填地址", wait_any(["https://api.deepseek.com"], timeout=5) is not None, "选 DeepSeek 后接口地址没自动填入")
         tap_text("连接并测试", wait=3)
         err = wait_any(["还没有填 API Key"], timeout=8)
         check("101-不填Key测试给中文错误", err is not None and not record_crash("101"), "不填 Key 点「连接并测试」没有中文提示")
@@ -1421,6 +1424,76 @@ if select_text(body_point()):
 else:
     check("119-选离线翻译但没下载时自动回退并说明", False, "长按没出现菜单")
 go_home()
+
+# ---- 121～125. 第 3 轮第五批：本机 AI（Gemma 4）和「自己下载模型」导入
+# 模型有 2～4 GB，虚拟手机不真下载，只测：设置里有这一节、说明页信息齐全、重新扫描不闪退、
+# 打开「用本机模型」但没下载时解读页给出说明，最后把开关关回去（不影响后面的测试）
+def guide_find(text, desc=False, contains=True, tries=6):
+    """在「自己下载模型」说明页（全屏面板）里往下找"""
+    for _ in range(tries):
+        p = find(desc=text, contains=contains) if desc else find(text=text, contains=contains)
+        if p and p[1] < H * 0.92:
+            return p
+        swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.45))
+    return None
+
+
+if open_settings():
+    tap(scroll_find("AI 助手"), 2)
+    sec = scroll_find("本机模型设置")
+    e4b = scroll_find("Gemma 4 E4B", contains=True)
+    shot("121-AI设置-本机模型")
+    check("121-AI设置-本机模型一节", sec is not None and e4b is not None, "AI 助手设置里没有「本机模型（离线）」或 Gemma 4 E4B")
+    check("121b-两个本机模型都在", scroll_find("Gemma 4 E2B", contains=True) is not None, "本机模型里没有 Gemma 4 E2B")
+    # 打开「用本机模型」：模型没下载，应提示还没下载或导入
+    sw = scroll_find("用本机模型")
+    tap(sw, 2)
+    check("121c-打开本机模型-没下载时提示", wait_any(["还没下载或导入"], timeout=6) is not None and not record_crash("121c"),
+          "打开「用本机模型」后没有提示模型还没下载，或闪退了")
+    # 本机模型的说明页
+    g = scroll_find("本机模型：自己下载模型 说明")
+    tap(g, 2)
+    ok = wait_any(["gemma-4-E4B-it.litertlm"], timeout=8)
+    save_dump("122-本机模型-说明页")
+    shot("122-本机模型-自己下载说明")
+    check("122-本机模型说明页-文件名", ok is not None, "说明页里没有准确文件名 gemma-4-E4B-it.litertlm")
+    check("122b-本机模型说明页-sha256和下载页",
+          guide_find("0b2a8980ce155fd97673d8e820b4d29d") is not None and guide_find("modelscope.cn/models/litert-community") is not None,
+          "说明页里缺 sha256 或魔搭下载页")
+    check("122c-本机模型说明页-文件夹", guide_find("Download/BookNext/models") is not None, "说明页里没写放到哪个文件夹")
+    r = guide_find("说明页 重新扫描", desc=True, contains=False)
+    tap(r, 2)
+    check("123-说明页重新扫描不闪退", r is not None and not record_crash("123"), "说明页里没有「重新扫描」或点了闪退")
+    check("123b-没授权文件夹时提示", wait_any(["还没有授权模型文件夹"], timeout=6) is not None, "没授权文件夹时点重新扫描没有提示")
+    # 离线翻译的说明页（同一套）
+    g2 = scroll_find("离线翻译：自己下载模型 说明", tries=10)
+    tap(g2, 2)
+    ok2 = wait_any(["Hy-MT3-1.8B-Q8_0.gguf"], timeout=8)
+    shot("124-离线翻译-自己下载说明")
+    check("124-离线翻译说明页-文件名", ok2 is not None, "离线翻译说明页里没有 Hy-MT3-1.8B-Q8_0.gguf")
+    check("124b-离线翻译说明页-只认gguf", guide_find(".gguf 文件") is not None, "离线翻译说明页没写只认 .gguf")
+    r2 = guide_find("说明页 重新扫描", desc=True, contains=False)
+    tap(r2, 2)
+    check("124c-离线翻译重新扫描不闪退", not record_crash("124c"), "离线翻译说明页点重新扫描闪退")
+    go_home()
+
+    # 解读：选了本机模型但没下载 → 解读页说明「本机模型还没准备好」，不闪退
+    open_book("125-本机模型-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+    if select_text(body_point()):
+        menu_action("AI 解读")
+        hint = wait_any(["本机模型还没准备好"], timeout=10)
+        shot("125-本机模型没下载-解读页")
+        check("125-本机模型没下载时解读页有说明", hint is not None and not record_crash("125"), "选了本机模型但没下载时，解读页没有说明或闪退了")
+        close_sheet()
+    else:
+        check("125-本机模型没下载时解读页有说明", False, "长按没出现菜单")
+    go_home()
+    # 关回去：后面的测试用在线（假）AI 服务
+    if open_settings():
+        tap(scroll_find("AI 助手"), 2)
+        tap(scroll_find("用本机模型"), 2)
+        check("125b-关掉本机模型", wait_any(["现在用：在线服务"], timeout=6) is not None, "关掉「用本机模型」后没有改回在线服务")
+        go_home()
 
 # ---- 113～117. 第 3 轮第三批：原版 PDF 长按菜单、划线、原版 ⇄ 电子书划线互通
 open_book("113-打开文字版PDF-原版长按", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=40, shoot=False)

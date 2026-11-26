@@ -10,7 +10,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import android.content.Context
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.booknext.app.offline.ModelFormat
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.offline.DownloadMath
 import com.booknext.app.offline.LlamaNative
@@ -26,9 +30,13 @@ import javax.inject.Inject
 
 @HiltViewModel
 class OfflineTranslateViewModel @Inject constructor(
+    @ApplicationContext ctx: Context,
     private val manager: OfflineModelManager,
     private val settings: AiSettings,
 ) : ViewModel() {
+    /** 自己下载模型后导入（只认 .gguf） */
+    val importer = ModelImporter(ctx, manager, ModelFormat.GGUF, viewModelScope)
+
     fun state(m: OfflineModel): StateFlow<ModelState> = manager.state(m)
     fun start(m: OfflineModel) { settings.offlineModelId = m.id; manager.start(m) }
     fun pause(m: OfflineModel) = manager.pause(m)
@@ -63,7 +71,13 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     vm.engineNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 
-    OfflineModels.ALL.forEach { m -> ModelCard(m, vm, onDelete = { confirmDelete = m }) }
+    OfflineModels.ALL.forEach { m ->
+        val st by vm.state(m).collectAsState()
+        ModelCardView(
+            m = m, st = st, descPrefix = "离线模型", usableHere = OfflineModels.usable(m),
+            onStart = { vm.start(m) }, onPause = { vm.pause(m) }, onCancel = { vm.cancel(m) }, onDelete = { confirmDelete = m },
+        )
+    }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -80,62 +94,13 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
         Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "允许用移动数据下载" })
     }
 
+    ModelImportPanel(vm.importer, "离线翻译：自己下载模型")
+
     confirmDelete?.let { m ->
         AlertDialog(onDismissRequest = { confirmDelete = null },
             title = { Text("删除离线翻译模型？") },
             text = { Text("删除后离线翻译不能用，要用时再下载（${m.sizeText}）。") },
             confirmButton = { TextButton(onClick = { vm.delete(m); confirmDelete = null }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } })
-    }
-}
-
-@Composable
-private fun ModelCard(m: OfflineModel, vm: OfflineTranslateViewModel, onDelete: () -> Unit) {
-    val st by vm.state(m).collectAsState()
-    OutlinedCard(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "离线模型 ${m.label}" }) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${m.label}（${m.sizeText}）", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                if (st is ModelState.Ready) Text("已下载", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            }
-            Text(m.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (!OfflineModels.usable(m)) {
-                Text("暂不提供：${m.unavailableReason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                return@Column
-            }
-            when (val s = st) {
-                is ModelState.Downloading -> {
-                    LinearProgressIndicator(progress = { DownloadMath.fraction(s.done, s.total) }, modifier = Modifier.fillMaxWidth())
-                    Text("正在从${s.source}下载 · ${DownloadMath.sizeLine(s.done, s.total)}" + (s.eta?.let { " · 还要$it" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.pause(m) }) { Text("暂停") }
-                        TextButton(onClick = { vm.cancel(m) }) { Text("取消") }
-                    }
-                }
-                is ModelState.Paused -> {
-                    LinearProgressIndicator(progress = { DownloadMath.fraction(s.done, s.total) }, modifier = Modifier.fillMaxWidth())
-                    Text("已暂停 · ${DownloadMath.sizeLine(s.done, s.total)}", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.start(m) }) { Text("继续") }
-                        TextButton(onClick = { vm.cancel(m) }) { Text("取消") }
-                    }
-                }
-                ModelState.Verifying -> {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text("正在校验文件…", style = MaterialTheme.typography.bodySmall)
-                }
-                ModelState.Ready -> OutlinedButton(onClick = onDelete) { Text("删除模型") }
-                is ModelState.Failed -> {
-                    Text(s.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = { vm.start(m) }) { Text(if (s.done > 0) "继续下载" else "下载") }
-                }
-                ModelState.NotDownloaded -> {
-                    Text("会占用${m.sizeText}，下载和校验时建议空出${OfflineModel.gbText(m.needSpaceBytes)}；默认只在 Wi-Fi 下载",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { vm.start(m) }, modifier = Modifier.semantics { contentDescription = "下载${m.label}" }) { Text("下载（${m.sizeText}）") }
-                }
-            }
-        }
     }
 }

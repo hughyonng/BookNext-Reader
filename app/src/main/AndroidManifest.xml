@@ -38,6 +38,14 @@
         android:hardwareAccelerated="true"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <!-- 本机 AI 用显卡算（LiteRT-LM GPU）：要读系统里的 OpenCL 驱动；没有也不影响安装，会自动改用处理器 -->
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

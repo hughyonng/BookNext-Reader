@@ -67,3 +67,19 @@
 
 # 离线翻译 JNI：原生代码按类名和方法名找 Java_com_booknext_app_offline_LlamaNative_*，不能混淆
 -keep class com.booknext.app.offline.LlamaNative { native <methods>; *; }
+
+# 本机 AI（LiteRT-LM，第 3 轮第 8 项）：原生代码（liblitertlm_jni.so）按类名、方法名、字段名回调 Kotlin 这边的类
+# （回调接口、Message / Contents 的 JSON 转换、配置类的 getter），库本身没有自带混淆规则，整个包保留，不然正式版一用就闪退
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep interface com.google.ai.edge.litertlm.** { *; }
+-dontwarn com.google.ai.edge.litertlm.**
+# LiteRT 运行时（libLiteRt.so、GPU 加速）同样按名字从原生代码调用
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn com.google.ai.edge.litert.**
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
+# LiteRT-LM 依赖的 Gson / kotlin-reflect：只在工具调用里用到反射，这里压掉缺类警告
+-dontwarn com.google.gson.**
+-dontwarn kotlin.reflect.jvm.internal.**
+# 我们自己包 LiteRT-LM 的一层（只是保险：类名出现在日志里便于查问题）
+-keepnames class com.booknext.app.localai.** { *; }

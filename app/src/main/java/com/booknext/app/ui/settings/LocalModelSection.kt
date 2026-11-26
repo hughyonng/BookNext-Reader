@@ -1,0 +1,133 @@
+package com.booknext.app.ui.settings
+
+import android.content.Context
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.booknext.app.ai.AiConfig
+import com.booknext.app.ai.AiSettings
+import com.booknext.app.localai.LocalLlm
+import com.booknext.app.localai.LocalModel
+import com.booknext.app.localai.LocalModelManager
+import com.booknext.app.localai.LocalModels
+import com.booknext.app.localai.LocalStatus
+import com.booknext.app.offline.ModelFormat
+import com.booknext.app.offline.ModelState
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import javax.inject.Inject
+
+@HiltViewModel
+class LocalModelViewModel @Inject constructor(
+    @ApplicationContext ctx: Context,
+    private val manager: LocalModelManager,
+    private val settings: AiSettings,
+    private val llm: LocalLlm,
+) : ViewModel() {
+    val config: StateFlow<AiConfig> = settings.config
+    val status: StateFlow<LocalStatus> = llm.status
+    val importer = ModelImporter(ctx, manager, ModelFormat.LITERTLM, viewModelScope)
+
+    fun state(m: LocalModel): StateFlow<ModelState> = manager.state(m)
+    fun start(m: LocalModel) { settings.localModelId = m.id; manager.start(m) }
+    fun pause(m: LocalModel) = manager.pause(m)
+    fun cancel(m: LocalModel) = manager.cancel(m)
+    fun delete(m: LocalModel) = manager.delete(m)
+
+    /** 改用这个模型（已下载好的）；换模型时先释放之前加载的 */
+    fun choose(m: LocalModel) { settings.localModelId = m.id; llm.release() }
+
+    val chosenId: String get() = LocalModels.chosen(settings.localModelId).id
+
+    /** 打开 / 关掉「用本机模型」；关掉时释放内存 */
+    fun setUseLocal(v: Boolean) { settings.setUseLocal(v); if (!v) llm.release() }
+
+    private val _metered = MutableStateFlow(settings.localAllowMetered)
+    val metered: StateFlow<Boolean> = _metered
+    fun setMetered(v: Boolean) { settings.localAllowMetered = v; _metered.value = v }
+
+    val gpuBroken: Boolean get() = settings.localGpuBroken
+    fun retryGpu() = llm.retryGpu()
+}
+
+/** 我的 → 设置 → AI 助手 里的「本机模型（离线）」一节（第 3 轮第 8 项） */
+@Composable
+fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
+    val cfg by vm.config.collectAsState()
+    val status by vm.status.collectAsState()
+    val metered by vm.metered.collectAsState()
+    var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
+    var gpuTick by remember { mutableIntStateOf(0) }
+
+    Text("本机模型（离线）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "本机模型设置" })
+    Text("在手机上直接跑谷歌 Gemma 4，不联网，选中的文字不离开手机。打开下面的开关后，划词解读、问这本书、章节工具、追问、查词和 AI 翻译都用本机模型；" +
+        "第一次用要加载几秒到十几秒。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("用本机模型（代替在线服务）", style = MaterialTheme.typography.bodyMedium)
+            Text(if (cfg.local) "现在用：本机模型 · ${cfg.localLabel}" else "现在用：在线服务 · ${cfg.provider.name}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = cfg.local, onCheckedChange = { vm.setUseLocal(it) }, modifier = Modifier.semantics { contentDescription = "用本机模型" })
+    }
+    if (cfg.local && !cfg.localReady) {
+        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+            Text("「${cfg.localLabel}」还没下载或导入，AI 功能暂时用不了：在下面下载，或自己下载后导入。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(10.dp))
+        }
+    }
+
+    LocalModels.ALL.forEach { m ->
+        val st by vm.state(m).collectAsState()
+        ModelCardView(
+            m = m, st = st, descPrefix = "本机模型", usableHere = m.available,
+            onStart = { vm.start(m) }, onPause = { vm.pause(m) }, onCancel = { vm.cancel(m) }, onDelete = { confirmDelete = m },
+            chosen = vm.chosenId == m.id, onChoose = { vm.choose(m) },
+        )
+    }
+
+    // 显卡 / 处理器
+    key(gpuTick) {
+        val line = when {
+            status.loading -> "正在加载本机模型…"
+            status.onGpu == true -> "已加载，正在用显卡算（快）"
+            status.onGpu == false -> "已加载，正在用处理器算" + if (vm.gpuBroken) "（这台手机的显卡跑不了）" else ""
+            vm.gpuBroken -> "上次显卡跑不了，之后会直接用处理器（慢一些）"
+            else -> "默认用显卡算；显卡不行时会自动改用处理器"
+        }
+        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.semantics { contentDescription = "本机模型运行状态" })
+        status.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
+        if (vm.gpuBroken) TextButton(onClick = { vm.retryGpu(); gpuTick++ }) { Text("再试显卡") }
+    }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
+            Text("默认只在 Wi-Fi 下载，模型有 2～4 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "本机模型允许用移动数据下载" })
+    }
+
+    ModelImportPanel(vm.importer, "本机模型：自己下载模型")
+
+    confirmDelete?.let { m ->
+        AlertDialog(onDismissRequest = { confirmDelete = null },
+            title = { Text("删除本机模型？") },
+            text = { Text("删除后本机模型不能用，要用时再下载或导入（${m.sizeText}）。") },
+            confirmButton = { TextButton(onClick = { vm.delete(m); confirmDelete = null }) { Text("删除") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } })
+    }
+}

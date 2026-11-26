@@ -123,12 +123,16 @@ jobs:
       - name: 校验正式版签名
         if: env.RELEASE == 'true'
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          # 正式版按处理器拆成两个包（arm64-v8a 给手机、x86_64 给虚拟手机），两个都要校验
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/verify.txt" 2>&1 || { cat "$RUNNER_TEMP/verify.txt"; exit 1; }
-          grep -iE "verified using v2|certificate SHA-256" "$RUNNER_TEMP/verify.txt"
-          # 必须是正式证书（G:\code\.secrets\booknext-reader-release.p12），防止误用调试签名发出去
-          grep -qi "6c5c26cda60cf26728e670affbd13287e557db81ed5a9db8b3abb9bc25cfca2e" "$RUNNER_TEMP/verify.txt" || { echo "::error::签名证书不对"; exit 1; }
+          ls -l app/build/outputs/apk/release/
+          for APK in app/build/outputs/apk/release/*.apk; do
+            echo "== $APK"
+            "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/verify.txt" 2>&1 || { cat "$RUNNER_TEMP/verify.txt"; exit 1; }
+            grep -iE "verified using v2|certificate SHA-256" "$RUNNER_TEMP/verify.txt"
+            # 必须是正式证书（G:\code\.secrets\booknext-reader-release.p12），防止误用调试签名发出去
+            grep -qi "6c5c26cda60cf26728e670affbd13287e557db81ed5a9db8b3abb9bc25cfca2e" "$RUNNER_TEMP/verify.txt" || { echo "::error::签名证书不对"; exit 1; }
+          done
 
       - name: 混淆缺少的规则（打包失败时看这里）
         if: failure() && env.RELEASE == 'true'
@@ -149,11 +153,22 @@ jobs:
           cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" debug/BookNext-debug.apk
           if [ "$RELEASE" = "true" ]; then
             mkdir -p out
-            cp "$(ls app/build/outputs/apk/release/*.apk | head -1)" out/BookNext.apk
+            ARM=$(ls app/build/outputs/apk/release/*arm64-v8a*.apk | head -1)
+            X86=$(ls app/build/outputs/apk/release/*x86_64*.apk | head -1)
+            test -n "$ARM" && test -n "$X86"
+            # 手机在线更新用 arm64-v8a 那个；x86_64 那个只给虚拟手机测试正式版
+            cp "$ARM" out/BookNext.apk
+            cp "$X86" out/BookNext-x86_64.apk
             echo "versionCode=$VC" > out/version.txt
+            SIZE=$(stat -c %s out/BookNext.apk)
+            echo "正式版（arm64-v8a，上传用）大小：$SIZE 字节（$((SIZE / 1048576)) MB）"
+            # 服务器单个安装包上限 60 MB：超了直接报错，不上传
+            if [ "$SIZE" -gt 62914560 ]; then echo "::error::正式版 $((SIZE / 1048576)) MB，超过服务器 60 MB 上限"; exit 1; fi
+            echo "正式版 arm64-v8a 里的原生库："
+            unzip -l out/BookNext.apk | grep -E '\.so$' || true
           fi
           ls -l debug out 2>/dev/null || true
-          # 原生库清单和大小（离线翻译的 libbnmt.so 应该在 arm64-v8a 和 x86_64 下各一份）
+          # 原生库清单和大小（离线翻译 libbnmt.so、本机 AI liblitertlm_jni.so 等应该在 arm64-v8a 和 x86_64 下各一份）
           unzip -l debug/BookNext-debug.apk | grep -E '\.so$' || true
 
       - name: 上传正式版 APK

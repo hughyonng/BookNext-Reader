@@ -243,7 +243,8 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
-          script: python3 .github/scripts/smoke.py
+          # -u：不缓冲输出，GitHub 页面上能实时看到每一项的进度（run 54 之前要等整个脚本结束才显示）
+          script: python3 -u .github/scripts/smoke.py
 
       - name: 保存截图和日志
         if: always()

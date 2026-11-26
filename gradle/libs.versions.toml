@@ -3,7 +3,12 @@ agp = "8.6.0"
 kotlin = "2.3.21"
 ksp = "2.3.4"
 hilt = "2.57.2"
-compose-bom = "2024.06.00"
+# Compose BOM 2024.06.00 → 2025.08.00（run 54 全面闪退的修复）：
+# LiteRT-LM 0.20.0 → litert 2.4.0 → litert-api 2.4.0 依赖 lifecycle-runtime 2.10.0，lifecycle 2.10 又要 compose runtime 1.9.0，
+# 于是 ui / foundation / runtime 被抬到 1.9.0，而 material3 1.2.1、水波纹 material-ripple 还停在 1.6.8；
+# foundation 1.9 不再接受旧版水波纹（PlatformRipple），带点击效果的控件一显示就崩。
+# 2025.08.00 正好是 foundation / ui / runtime 1.9.0（和现在安装包里实际用的一样）+ material3 1.3.2 + ripple 1.9.0，全部配套。
+compose-bom = "2025.08.00"
 room = "2.7.2"
 retrofit = "2.11.0"
 okhttp = "4.12.0"

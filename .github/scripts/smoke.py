@@ -994,7 +994,11 @@ def long_press(p, ms=1500):
 def body_point(words=("天下大势", "开篇第一句话")):
     hide_toolbar()
     for w in words:
-        n = find_node(text=w, contains=True) or find_node(desc=w, contains=True)
+        # 不能写成 a or b：没有子节点的 XML 元素当真假判断是 False，按文字找到了也会被当成没找到，
+        # 结果长按位置退回屏幕中间（run 54 的「80 长按位置 (360, 1200)」就是这样来的）
+        n = find_node(text=w, contains=True)
+        if n is None:
+            n = find_node(desc=w, contains=True)
         if n is not None:
             x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
             if y2 - y1 > 10:

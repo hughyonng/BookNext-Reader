@@ -76,6 +76,28 @@ class ReaderBridge(
     val searchVariants: (String) -> List<String>,
     /** 长按菜单的动作（见 SelectionMenu.kt） */
     val selection: SelectionHandlers? = null,
+    /** 听书：当前句、进度、高亮 / 跟随开关（EPUB 用来高亮和翻页跟随） */
+    val tts: TtsBridge? = null,
+    /**
+     * 工具栏当前开着的面板（目录 / 听书 / Aa / 笔记）。放在阅读页外层保存：
+     * 繁简转换完成、换成转换后的文件时阅读页会重建，面板仍然保持打开。
+     */
+    val panel: androidx.compose.runtime.MutableState<String?>? = null,
+    /** PDF：电子书形态每一节在原版的起始页（从 0 开始），笔记按页分组时用 */
+    val pdfStarts: List<Int> = emptyList(),
+)
+
+/** 听书相关的状态和操作（来自 TtsController） */
+class TtsBridge(
+    val current: TtsCurrent?,
+    val finished: TtsFinished?,
+    val stats: TtsStats?,
+    val highlight: Boolean,
+    val follow: Boolean,
+    val setHighlight: (Boolean) -> Unit,
+    val setFollow: (Boolean) -> Unit,
+    /** 开始朗读：文字、是否「从这里朗读」、在章 / 书里的位置、发起方标记 */
+    val start: (text: String, fromHere: Boolean, scope: TtsScope?, tag: String) -> Unit,
 )
 
 val LocalReaderBridge = compositionLocalOf<ReaderBridge?> { null }

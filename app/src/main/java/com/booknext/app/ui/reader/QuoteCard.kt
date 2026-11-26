@@ -61,9 +61,51 @@ data class QuoteData(
 /** 3 种版式：简洁（大字居中）、书页（模仿纸张，衬线字体）、封面（左侧放本书封面） */
 enum class QuoteLayout(val key: String, val label: String) { SIMPLE("simple", "简洁"), PAGE("page", "书页"), COVER("cover", "封面") }
 
+/** 卡片比例：宽都是 1080 像素，高按比例 */
+enum class QuoteRatio(val key: String, val label: String, val h: Int) {
+    PORTRAIT("3:4", "3:4", 1440), SQUARE("1:1", "1:1", 1080), STORY("9:16", "9:16", 1920);
+
+    companion object {
+        fun byKey(k: String?): QuoteRatio = entries.firstOrNull { it.key == k } ?: PORTRAIT
+    }
+}
+
+/** 卡片字体：跟随版式（简洁用黑体、书页和封面用宋体），或统一用黑体 / 宋体（都是手机系统字体） */
+enum class QuoteFont(val key: String, val label: String) {
+    AUTO("auto", "随版式"), SANS("sans", "黑体"), SERIF("serif", "宋体");
+
+    companion object {
+        fun byKey(k: String?): QuoteFont = entries.firstOrNull { it.key == k } ?: AUTO
+    }
+}
+
+/** 卡片选项：比例、字体、是否在角落显示日期 */
+data class QuoteOptions(
+    val ratio: QuoteRatio = QuoteRatio.PORTRAIT,
+    val font: QuoteFont = QuoteFont.AUTO,
+    val showDate: Boolean = false,
+    /** 显示的日期，例如 2026.11.26 */
+    val date: String = "",
+)
+
 object QuoteCards {
     const val W = 1080
     const val H = 1440
+
+    /** 卡片角落的日期：2026.11.26（month、day 从 1 开始） */
+    fun dateLabel(year: Int, month: Int, day: Int): String = "%d.%02d.%02d".format(year, month.coerceIn(1, 12), day.coerceIn(1, 31))
+
+    fun today(): String {
+        val c = java.util.Calendar.getInstance()
+        return dateLabel(c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1, c.get(java.util.Calendar.DAY_OF_MONTH))
+    }
+
+    /** 字体：AUTO 用版式自己的字体，否则换成选的那种，粗细保持版式原样 */
+    private fun face(layoutDefault: Typeface, style: Int, font: QuoteFont): Typeface = when (font) {
+        QuoteFont.AUTO -> Typeface.create(layoutDefault, style)
+        QuoteFont.SANS -> Typeface.create(Typeface.SANS_SERIF, style)
+        QuoteFont.SERIF -> Typeface.create(Typeface.SERIF, style)
+    }
     /** 超过这么多字就提示「建议少选一点」 */
     const val LONG = 300
 
@@ -92,23 +134,21 @@ object QuoteCards {
         StaticLayout.Builder.obtain(text, 0, text.length, paint, width).setAlignment(align).setMaxLines(maxLines)
             .setEllipsize(android.text.TextUtils.TruncateAt.END).setIncludePad(false).build()
 
-    fun render(d: QuoteData, layout: QuoteLayout): Bitmap {
+    fun render(d: QuoteData, layout: QuoteLayout, opts: QuoteOptions = QuoteOptions()): Bitmap {
+        // 高度随比例变；下面的排版都按这个高度算
+        @Suppress("LocalVariableName") val H = opts.ratio.h
+        val f = opts.font
         val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val base = d.color or (0xFF shl 24)
         val dark = luminance(base) < 0.55
         val quote = "\u201C" + d.text.trim() + "\u201D"
-        val source = buildString {
-            append("—— ")
-            if (d.author.isNotBlank()) append(d.author.trim()).append(" ")
-            append("《").append(d.title.trim()).append("》")
-            if (d.chapter.isNotBlank() && d.chapter.trim() != d.title.trim()) append(" · ").append(d.chapter.trim())
-        }
+        val source = Excerpts.source(d.title, d.author, d.chapter)
         when (layout) {
             QuoteLayout.SIMPLE -> {
                 c.drawColor(base)
                 val fg = if (dark) 0xFFFFFFFF.toInt() else 0xFF231F1A.toInt()
-                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = face(Typeface.SANS_SERIF, Typeface.BOLD, f) }
                 val area = W - 200
                 val thoughtH = if (d.thought.isNotBlank()) 260 else 0
                 val l = fitLayout(quote, tp, area, H - 520 - thoughtH, 76f, 34f, 1.35f)
@@ -126,7 +166,7 @@ object QuoteCards {
                 val fg = 0xFF2B2520.toInt()
                 val mark = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = base; textSize = 220f; typeface = Typeface.SERIF }
                 c.drawText("\u201C", 90f, 260f, mark)
-                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = Typeface.SERIF }
+                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = face(Typeface.SERIF, Typeface.NORMAL, f) }
                 val area = W - 220
                 val thoughtH = if (d.thought.isNotBlank()) 260 else 0
                 val l = fitLayout(d.text.trim(), tp, area, H - 600 - thoughtH, 64f, 30f, 1.55f)
@@ -134,7 +174,7 @@ object QuoteCards {
                 val line = Paint().apply { color = 0x33000000; strokeWidth = 2f }
                 val y = (300f + l.height + 60f).coerceAtMost(H - 220f - thoughtH)
                 c.drawLine(120f, y, W - 100f, y, line)
-                val sp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF6B6157.toInt(); textSize = 32f; typeface = Typeface.SERIF }
+                val sp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF6B6157.toInt(); textSize = 32f; typeface = face(Typeface.SERIF, Typeface.NORMAL, f) }
                 val s = staticText(source, sp, area, Layout.Alignment.ALIGN_OPPOSITE, 2)
                 c.save(); c.translate(120f, y + 30f); s.draw(c); c.restore()
                 drawThought(c, d.thought, fg, 120f, H - 80f - thoughtH, area, thoughtH)
@@ -157,7 +197,7 @@ object QuoteCards {
                 val st = staticText(d.title + if (d.author.isNotBlank()) "\n" + d.author else "", side, (panelW - 120f).toInt(), Layout.Alignment.ALIGN_NORMAL, 5)
                 c.save(); c.translate(60f, cr.bottom + 50f); st.draw(c); c.restore()
                 val fg = 0xFF231F1A.toInt()
-                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
+                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; typeface = face(Typeface.SERIF, Typeface.NORMAL, f) }
                 val area = (W - panelW - 140f).toInt()
                 val thoughtH = if (d.thought.isNotBlank()) 300 else 0
                 val l = fitLayout(quote, tp, area, H - 420 - thoughtH, 58f, 28f, 1.5f)
@@ -174,6 +214,8 @@ object QuoteCards {
         // 角落小字：BookNext
         val brand = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55000000; textSize = 24f }
         c.drawText("BookNext", W - 170f, H - 30f, brand)
+        // 左下角日期（可选）
+        if (opts.showDate && opts.date.isNotBlank()) c.drawText(opts.date, 60f, H - 30f, brand)
         return bmp
     }
 
@@ -233,6 +275,13 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
     var withThought by remember { mutableStateOf(false) }
     val pager = rememberPagerState { QuoteLayout.entries.size }
     val d = data.copy(thought = if (withThought) thought else "")
+    // 比例、字体、日期：记住上次的选择
+    val prefs = remember { SelectionMenuPrefs(ctx) }
+    var ratio by remember { mutableStateOf(QuoteRatio.byKey(prefs.quoteRatio)) }
+    var font by remember { mutableStateOf(QuoteFont.byKey(prefs.quoteFont)) }
+    var showDate by remember { mutableStateOf(prefs.quoteDate) }
+    val today = remember { QuoteCards.today() }
+    val opts = QuoteOptions(ratio, font, showDate, today)
     var busy by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<Bitmap?>(null) }
     val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -255,14 +304,20 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
             HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().height(380.dp), contentPadding = PaddingValues(horizontal = 48.dp),
                 pageSpacing = 12.dp) { page ->
                 val layout = QuoteLayout.entries[page]
-                val bmp by produceState<Bitmap?>(null, d, layout) { value = withContext(Dispatchers.Default) { QuoteCards.render(d, layout) } }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val bmp by produceState<Bitmap?>(null, d, layout, opts) { value = withContext(Dispatchers.Default) { QuoteCards.render(d, layout, opts) } }
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     val b = bmp
                     if (b != null) Image(b.asImageBitmap(), contentDescription = "版式：${layout.label}",
-                        modifier = Modifier.height(340.dp).aspectRatio(QuoteCards.W / QuoteCards.H.toFloat()).clip(RoundedCornerShape(10.dp)))
+                        modifier = Modifier.heightIn(max = 340.dp).aspectRatio(QuoteCards.W / ratio.h.toFloat()).clip(RoundedCornerShape(10.dp)))
                     else Box(Modifier.height(340.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     Text(layout.label, style = MaterialTheme.typography.labelMedium)
                 }
+            }
+            OptionChips("比例", QuoteRatio.entries, ratio, { it.label }) { ratio = it; prefs.quoteRatio = it.key }
+            OptionChips("字体", QuoteFont.entries, font, { it.label }) { font = it; prefs.quoteFont = it.key }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = showDate, onCheckedChange = { showDate = it; prefs.quoteDate = it })
+                Text("显示日期（$today）", style = MaterialTheme.typography.bodyMedium)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = withThought, onCheckedChange = { withThought = it })
@@ -275,7 +330,7 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
                 Button(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
-                        val b = withContext(Dispatchers.Default) { QuoteCards.render(d, QuoteLayout.entries[pager.currentPage]) }
+                        val b = withContext(Dispatchers.Default) { QuoteCards.render(d, QuoteLayout.entries[pager.currentPage], opts) }
                         busy = false
                         if (Build.VERSION.SDK_INT < 29 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                             pendingSave = b; perm.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE); return@launch
@@ -288,13 +343,26 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
                 OutlinedButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
-                        val b = withContext(Dispatchers.Default) { QuoteCards.render(d, QuoteLayout.entries[pager.currentPage]) }
+                        val b = withContext(Dispatchers.Default) { QuoteCards.render(d, QuoteLayout.entries[pager.currentPage], opts) }
                         busy = false
                         runCatching { QuoteCards.share(ctx, b) }.onFailure { Toast.makeText(ctx, "分享失败：${it.message}", Toast.LENGTH_SHORT).show() }
                         onMade(if (withThought) thought else "")
                     }
                 }) { Icon(Icons.Default.Share, null); Spacer(Modifier.width(6.dp)); Text("分享") }
             }
+        }
+    }
+}
+
+/** 一行选项小标签（比例、字体） */
+@Composable
+private fun <T> OptionChips(label: String, options: List<T>, selected: T, name: (T) -> String, onPick: (T) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(vertical = 2.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(40.dp))
+        options.forEach { o ->
+            FilterChip(selected = o == selected, onClick = { onPick(o) }, label = { Text(name(o)) },
+                modifier = Modifier.semantics { contentDescription = "$label：${name(o)}" + if (o == selected) "（当前）" else "" })
         }
     }
 }

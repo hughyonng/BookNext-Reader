@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.ReadingSessionEntity
 import com.booknext.app.ui.common.InkDark
@@ -129,6 +130,8 @@ fun ReaderToolbarOverlay(
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
+    /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
+    onNoteJump: (AnnotationEntity) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -141,7 +144,9 @@ fun ReaderToolbarOverlay(
     val barBg = bridge?.let { Color(it.look.bg(it.systemDark)) } ?: base.surface
     val barFg = bridge?.let { Color(it.look.fg(it.systemDark)) } ?: base.onSurface
 
-    var panel by remember { mutableStateOf<String?>(null) }
+    // 面板状态优先用阅读页外层保存的那一份（繁简转换完成后阅读页重建，面板保持打开）
+    val localPanel = remember { mutableStateOf<String?>(null) }
+    var panel by (bridge?.panel ?: localPanel)
     var showSearch by remember { mutableStateOf(false) }
     var showTtsSettings by remember { mutableStateOf(false) }
     BackHandler(enabled = panel != null || showSearch) { panel = null; showSearch = false }
@@ -254,10 +259,17 @@ fun ReaderToolbarOverlay(
                                     isLoading = state.isTtsLoading,
                                     ttsState = ttsState,
                                     onTtsStateChange = onTtsStateChange,
+                                    info = bridge?.tts?.stats?.let { TtsEstimate.line(it) },
+                                    // 高亮当前句、翻页跟随只对 EPUB（含 TXT、PDF 电子书形态）有效
+                                    highlight = bridge?.tts?.takeIf { bridge?.kind == "epub" }?.highlight,
+                                    onHighlight = { bridge?.tts?.setHighlight?.invoke(it) },
+                                    follow = bridge?.tts?.takeIf { bridge?.kind == "epub" }?.follow,
+                                    onFollow = { bridge?.tts?.setFollow?.invoke(it) },
                                 )
                             }
                             "aa" -> AaPanel(onOrientationChange = { key -> onOrientationChange(key); applyOrientation(activity, key) })
-                            "notes" -> NotesSheet(state, bridge, onBookmarkJump = { onPageChange(it); panel = null })
+                            "notes" -> NotesSheet(state, bridge, book, onBookmarkJump = { onPageChange(it); panel = null },
+                                onNoteJump = { onNoteJump(it); panel = null })
                         }
                     }
                 }
@@ -459,9 +471,32 @@ private fun TocSheet(
 }
 
 @Composable
-private fun NotesSheet(state: ReaderToolbarState, bridge: ReaderBridge?, onBookmarkJump: (Int) -> Unit) {
+private fun NotesSheet(
+    state: ReaderToolbarState,
+    bridge: ReaderBridge?,
+    book: BookEntity?,
+    onBookmarkJump: (Int) -> Unit,
+    onNoteJump: (AnnotationEntity) -> Unit,
+) {
     val anns = bridge?.annotations ?: emptyList()
     val night = bridge?.look?.isNight(bridge.systemDark) ?: false
+    val ctx = LocalContext.current
+    // PDF（原版和电子书形态）的笔记按原版页码分组；其他格式按时间倒序
+    val isPdf = bridge?.pdfSwitch != null
+    val starts = bridge?.pdfStarts ?: emptyList()
+    val groups = remember(anns, isPdf, starts) {
+        if (isPdf) Excerpts.groupByPage(anns.sortedBy { it.createdAt }) { Excerpts.pageOf(it.locatorJson, starts) }
+        else listOf(Excerpts.PageGroup(null, anns.sortedByDescending { it.createdAt }))
+    }
+    fun copy(a: AnnotationEntity) {
+        val text = Excerpts.copyText(
+            a.selectedText, a.note, book?.title ?: state.title, book?.author ?: "",
+            Excerpts.chapterOf(a.locatorJson), page = if (isPdf) Excerpts.pageOf(a.locatorJson, starts) else null,
+        )
+        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", text))
+        android.widget.Toast.makeText(ctx, "已复制（带出处）", android.widget.Toast.LENGTH_SHORT).show()
+    }
     Column {
         Text("笔记", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
         if (anns.isEmpty() && state.bookmarks.isEmpty()) {
@@ -469,18 +504,17 @@ private fun NotesSheet(state: ReaderToolbarState, bridge: ReaderBridge?, onBookm
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyColumn(Modifier.weight(1f, fill = false)) {
-            itemsIndexed(anns.sortedByDescending { it.createdAt }) { _, a ->
-                val st = HighlightStyles.of(a)
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Box(Modifier.width(4.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(2.dp))
-                        .background(Color(st.color).copy(alpha = if (st.underline) 1f else HighlightStyles.alpha(night) + 0.4f)))
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(a.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                        if (a.note.isNotBlank()) Text("${HighlightStyles.noteLabel(a)}：${a.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        Text(st.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { bridge?.onDeleteAnnotation?.invoke(a.id) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除这条笔记") }
+            groups.forEach { g ->
+                if (isPdf) item(key = "page_${g.page}") {
+                    Text(
+                        if (g.page != null) "第 ${g.page} 页" else "页码未知",
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 2.dp),
+                    )
+                }
+                itemsIndexed(g.items, key = { _, a -> a.id }) { _, a ->
+                    NoteItem(a, night, onClick = { onNoteJump(a) }, onCopy = { copy(a) },
+                        onDelete = { bridge?.onDeleteAnnotation?.invoke(a.id) })
                 }
             }
             if (state.bookmarks.isNotEmpty()) {
@@ -494,6 +528,24 @@ private fun NotesSheet(state: ReaderToolbarState, bridge: ReaderBridge?, onBookm
                 }
             }
         }
+    }
+}
+
+/** 笔记面板里的一条：点它跳到正文，右边「复制（带出处）」「删除」 */
+@Composable
+private fun NoteItem(a: AnnotationEntity, night: Boolean, onClick: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit) {
+    val st = HighlightStyles.of(a)
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
+        Box(Modifier.width(4.dp).heightIn(min = 40.dp).clip(RoundedCornerShape(2.dp))
+            .background(Color(st.color).copy(alpha = if (st.underline) 1f else HighlightStyles.alpha(night) + 0.4f)))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(a.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (a.note.isNotBlank()) Text("${HighlightStyles.noteLabel(a)}：${a.note}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            Text(st.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton(onClick = onCopy) { Icon(Icons.Default.ContentCopy, contentDescription = "复制这条笔记（带出处）") }
+        IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, contentDescription = "删除这条笔记") }
     }
 }
 

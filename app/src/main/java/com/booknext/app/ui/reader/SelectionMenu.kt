@@ -76,6 +76,17 @@ class SelectionMenuPrefs(ctx: Context) {
         get() = p.getBoolean("quote_mark", true)
         set(v) { p.edit().putBoolean("quote_mark", v).apply() }
 
+    /** 金句卡片：上次选的比例、字体、是否显示日期 */
+    var quoteRatio: String
+        get() = p.getString("quote_ratio", QuoteRatio.PORTRAIT.key) ?: QuoteRatio.PORTRAIT.key
+        set(v) { p.edit().putString("quote_ratio", v).apply() }
+    var quoteFont: String
+        get() = p.getString("quote_font", QuoteFont.AUTO.key) ?: QuoteFont.AUTO.key
+        set(v) { p.edit().putString("quote_font", v).apply() }
+    var quoteDate: Boolean
+        get() = p.getBoolean("quote_date", false)
+        set(v) { p.edit().putBoolean("quote_date", v).apply() }
+
     companion object {
         fun parseOrder(s: String?): List<MenuAction> {
             val saved = (s ?: "").split(',').mapNotNull { MenuAction.byKey(it.trim()) }.distinct()
@@ -221,7 +232,15 @@ fun SelectionMenu(
 
 /** 「从这里朗读」时底部的迷你播放条：暂停 / 继续、停止 */
 @Composable
-fun MiniTtsBar(playing: Boolean, paused: Boolean, onPauseResume: () -> Unit, onStop: () -> Unit, modifier: Modifier = Modifier) {
+fun MiniTtsBar(
+    playing: Boolean,
+    paused: Boolean,
+    onPauseResume: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** 一行进度：「本章 45% · 还要约 6 分钟　全书 12% · 约 5 小时」 */
+    info: String? = null,
+) {
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.inverseSurface,
@@ -232,7 +251,13 @@ fun MiniTtsBar(playing: Boolean, paused: Boolean, onPauseResume: () -> Unit, onS
         Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.RecordVoiceOver, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(if (paused) "已暂停" else if (playing) "正在朗读" else "准备朗读…", style = MaterialTheme.typography.labelLarge)
+            Column(Modifier.widthIn(max = 240.dp)) {
+                Text(if (paused) "已暂停" else if (playing) "正在朗读" else "准备朗读…", style = MaterialTheme.typography.labelLarge)
+                if (!info.isNullOrBlank()) {
+                    Text(info, fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp,
+                        modifier = Modifier.alpha(0.8f).semantics { contentDescription = "听书进度：$info" })
+                }
+            }
             Spacer(Modifier.width(8.dp))
             IconButton(onClick = onPauseResume) {
                 Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = if (paused) "继续朗读" else "暂停朗读")

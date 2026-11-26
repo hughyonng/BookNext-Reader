@@ -39,6 +39,11 @@ import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.ui.common.tnum
 import com.booknext.app.ui.reader.HighlightStyles
+import com.booknext.app.ui.reader.Excerpts
+import com.booknext.app.ui.reader.ReaderJump
+import com.booknext.app.pdf.PdfReflow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -47,7 +52,15 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
-data class NoteGroup(val book: BookEntity, val bookmarks: List<Int>, val notes: List<AnnotationEntity>)
+data class NoteGroup(
+    val book: BookEntity,
+    val bookmarks: List<Int>,
+    val notes: List<AnnotationEntity>,
+    /** PDF：按原版页码分好组的笔记（其他格式为 null） */
+    val pages: List<Excerpts.PageGroup<AnnotationEntity>>? = null,
+    /** PDF 电子书形态每一节在原版的起始页 */
+    val starts: List<Int> = emptyList(),
+)
 
 @HiltViewModel
 class NotesViewModel @Inject constructor(
@@ -55,6 +68,7 @@ class NotesViewModel @Inject constructor(
     annotationDao: AnnotationDao,
     private val uiPrefs: UiPrefs,
     private val backup: BackupService,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) : ViewModel() {
     private val _groups = MutableStateFlow<List<NoteGroup>>(emptyList())
     val groups: StateFlow<List<NoteGroup>> = _groups
@@ -67,7 +81,13 @@ class NotesViewModel @Inject constructor(
                 for (book in books.sortedByDescending { it.lastReadAt }) {
                     val marks = uiPrefs.observeBookmarks(book.bookId).first()
                     val notes = byBook[book.bookId].orEmpty().sortedBy { it.createdAt }
-                    if (marks.isNotEmpty() || notes.isNotEmpty()) out += NoteGroup(book, marks.sorted(), notes)
+                    if (marks.isEmpty() && notes.isEmpty()) continue
+                    if (book.format.equals("pdf", true) && notes.isNotEmpty()) {
+                        val starts = withContext(Dispatchers.IO) {
+                            runCatching { PdfReflow.cached(appContext, book.bookId)?.second }.getOrNull() ?: emptyList()
+                        }
+                        out += NoteGroup(book, marks.sorted(), notes, Excerpts.groupByPage(notes) { Excerpts.pageOf(it.locatorJson, starts) }, starts)
+                    } else out += NoteGroup(book, marks.sorted(), notes)
                 }
                 _groups.value = out
             }
@@ -133,7 +153,22 @@ fun NotesScreen(onOpenBook: (String) -> Unit, vm: NotesViewModel = hiltViewModel
                             }
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "打开这本书")
                         }
-                        g.notes.forEach { n -> NoteRow(n) { onOpenBook(g.book.bookId) } }
+                        val pages = g.pages
+                        if (pages == null) {
+                            g.notes.forEach { n -> NoteRow(n, onCopy = { copyNote(ctx, g, n) }) { onOpenBook(g.book.bookId) } }
+                        } else {
+                            // PDF：按页码分组，点一条直接打开到那一页
+                            pages.forEach { pg ->
+                                Text(if (pg.page != null) "第 ${pg.page} 页" else "页码未知", style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp))
+                                pg.items.forEach { n ->
+                                    NoteRow(n, onCopy = { copyNote(ctx, g, n) }) {
+                                        pg.page?.let { ReaderJump.set(g.book.bookId, it - 1) }
+                                        onOpenBook(g.book.bookId)
+                                    }
+                                }
+                            }
+                        }
                         if (g.bookmarks.isNotEmpty()) {
                             Text("书签：" + g.bookmarks.joinToString("、") { "第 ${it + 1} 处" },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -146,10 +181,19 @@ fun NotesScreen(onOpenBook: (String) -> Unit, vm: NotesViewModel = hiltViewModel
     }
 }
 
+/** 复制一条笔记：原文、想法和出处「——《书名》作者 · 章节 · 第 N 页」 */
+private fun copyNote(ctx: android.content.Context, g: NoteGroup, n: AnnotationEntity) {
+    val page = if (g.pages != null) Excerpts.pageOf(n.locatorJson, g.starts) else null
+    val text = Excerpts.copyText(n.selectedText, n.note, g.book.title, g.book.author, Excerpts.chapterOf(n.locatorJson), page)
+    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", text))
+    Toast.makeText(ctx, "已复制（带出处）", Toast.LENGTH_SHORT).show()
+}
+
 @Composable
-private fun NoteRow(n: AnnotationEntity, onClick: () -> Unit) {
+private fun NoteRow(n: AnnotationEntity, onCopy: () -> Unit, onClick: () -> Unit) {
     val style = HighlightStyles.of(n)
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
         Box(Modifier.width(4.dp).heightIn(min = 36.dp).clip(RoundedCornerShape(2.dp)).background(Color(style.color)))
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -158,6 +202,7 @@ private fun NoteRow(n: AnnotationEntity, onClick: () -> Unit) {
             Text("${style.label} · ${dateFmt.format(Date(n.createdAt))}", style = MaterialTheme.typography.labelSmall.tnum(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        IconButton(onClick = onCopy) { Icon(Icons.Default.ContentCopy, contentDescription = "复制这条笔记（带出处）") }
     }
 }
 

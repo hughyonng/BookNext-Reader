@@ -44,6 +44,9 @@ import com.booknext.app.ui.reader.SelectionMenu
 import com.booknext.app.ui.reader.SelectionMenuPrefs
 import com.booknext.app.ui.reader.SelectionPayload
 import com.booknext.app.ui.reader.HighlightStyles
+import com.booknext.app.ui.reader.TtsTag
+import com.booknext.app.ui.reader.TtsTags
+import androidx.compose.ui.graphics.toArgb
 import com.booknext.app.ai.MiniJson
 import com.booknext.app.ui.reader.look.Fonts
 import com.booknext.app.ui.reader.look.Look
@@ -79,6 +82,8 @@ private class SelInfo(
     val rect: android.graphics.RectF?,
     val before: String,
     val paragraph: String,
+    /** PDF 电子书形态：选区所在段落在原版的页码（段落编号 b页码_序号 里取，普通 EPUB 为 null） */
+    val page: Int? = null,
 )
 
 /** 选区前后的文字、所在段落（AI 解读只用前文，不发后文；「从这里朗读」才取后文） */
@@ -89,7 +94,9 @@ var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContai
 var n=r.startContainer;var el=n.nodeType==1?n:n.parentElement;
 while(el&&el!==document.body&&!/^(p|div|li|blockquote|h[1-6]|dd|dt|td|pre|figcaption)${'$'}/i.test(el.tagName))el=el.parentElement;
 var para=(el&&el!==document.body)?el.textContent:'';
-return JSON.stringify({text:s.toString(),before:before.slice(-3000),para:para.slice(0,3000),after:after});})()
+var pe=n.nodeType==1?n:n.parentElement;var pg=null;
+while(pe&&pe!==document.body){if(pe.id&&/^b\d+_\d+${'$'}/.test(pe.id)){pg=parseInt(pe.id.slice(1),10);break;}pe=pe.parentElement;}
+return JSON.stringify({text:s.toString(),before:before.slice(-3000),para:para.slice(0,3000),after:after,pg:pg});})()
 """
 
 /** 把选区扩大到整段（按块级元素找段落） */
@@ -123,8 +130,63 @@ class WavyStyle(override val tint: Int, override val isActive: Boolean = false) 
     }
 }
 
+/**
+ * 听书时正在读的那一句：[shown] 为 false 时只放一个看不见的占位（关掉高亮但仍要「跟着翻页」，
+ * 翻页前要知道这一句在不在屏幕上）。
+ */
+class TtsSentenceStyle(override val tint: Int, val shown: Boolean) : Decoration.Style, Decoration.Style.Tinted {
+    override fun describeContents(): Int = 0
+    override fun writeToParcel(dest: android.os.Parcel, flags: Int) { dest.writeInt(tint); dest.writeInt(if (shown) 1 else 0) }
+    override fun equals(other: Any?): Boolean = other is TtsSentenceStyle && other.tint == tint && other.shown == shown
+    override fun hashCode(): Int = tint * 31 + if (shown) 1 else 0
+    companion object {
+        @JvmField
+        val CREATOR = object : android.os.Parcelable.Creator<TtsSentenceStyle> {
+            override fun createFromParcel(p: android.os.Parcel) = TtsSentenceStyle(p.readInt(), p.readInt() == 1)
+            override fun newArray(size: Int) = arrayOfNulls<TtsSentenceStyle>(size)
+        }
+    }
+}
+
+/** 一次朗读最多取多少字（太长的章节分几次读完） */
+private const val TTS_MAX_CHARS = 60000
+
+/**
+ * 从屏幕上露出的第一个字开始，取到本章结尾的文字（往前补到这一句的开头）。
+ * 翻页模式下正文是分栏排的，caretRangeFromPoint 用的是屏幕坐标，所以能找到当前这一页的字。
+ */
+private fun ttsFromVisibleJs(maxChars: Int): String = """
+(function(){try{var W=innerWidth,H=innerHeight,r=null;var xs=[W*0.5,W*0.15,W*0.85,12,W-12];
+outer:for(var y=6;y<H*0.7;y+=14){for(var k=0;k<xs.length;k++){var c=document.caretRangeFromPoint(xs[k],y);
+if(c&&c.startContainer&&c.startContainer.nodeType==3&&document.body.contains(c.startContainer)&&c.startContainer.nodeValue.trim().length){r=c;break outer;}}}
+if(!r)return null;var a=document.createRange();a.setStart(r.startContainer,r.startOffset);a.setEnd(document.body,document.body.childNodes.length);
+var text=a.toString();var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);
+var head=b.toString().slice(-400);var m=Math.max(head.lastIndexOf('。'),head.lastIndexOf('！'),head.lastIndexOf('？'),head.lastIndexOf('.'),head.lastIndexOf('!'),head.lastIndexOf('?'),head.lastIndexOf('\n'));
+var all=(m>=0?head.slice(m+1):'')+text;var cut=all.length>$maxChars;
+return JSON.stringify({text:all.slice(0,$maxChars),cut:cut});}catch(e){return null;}})()
+"""
+
+/** 正在读的那一句的开头在不在屏幕上（不在就翻过去） */
+private const val TTS_VISIBLE_JS = """
+(function(){try{var g=window.readium&&readium.getDecorations?readium.getDecorations('tts'):null;
+if(!g||!g.items||!g.items.length||!g.items[0].range)return null;var rs=g.items[0].range.getClientRects();if(!rs.length)return null;
+var q=rs[0];return q.right>0&&q.left<innerWidth&&q.bottom>0&&q.top<innerHeight;}catch(e){return null;}})()
+"""
+
 private fun decorationTemplates(): HtmlDecorationTemplates {
     val t = HtmlDecorationTemplates.defaultTemplates(alpha = 0.35, lineWeight = 2)
+    t[TtsSentenceStyle::class] = HtmlDecorationTemplate(
+        layout = HtmlDecorationTemplate.Layout.BOXES,
+        element = { d ->
+            val s = d.style as? TtsSentenceStyle
+            if (s == null || !s.shown) "<div class=\"bn-tts-off\"/>"
+            else {
+                val c = s.tint
+                "<div class=\"bn-tts\" style=\"background-color:rgba(${(c shr 16) and 255},${(c shr 8) and 255},${c and 255},0.28)\"/>"
+            }
+        },
+        stylesheet = ".bn-tts{border-radius:3px;}",
+    )
     t[WavyStyle::class] = HtmlDecorationTemplate(
         layout = HtmlDecorationTemplate.Layout.BOXES,
         element = { d ->
@@ -449,9 +511,96 @@ fun EpubReaderScreen(
         }
     }
 
+    // ── 听书：从当前页开始读、正文里高亮当前句、翻页跟随、读完一章接着读下一章 ──
+    val ttsB = bridge?.tts
+    val fileKey = remember(file) { Integer.toHexString(file.absolutePath.hashCode()) }
+    var ttsPendingStart by remember { mutableStateOf<TtsTag?>(null) }
+
+    /** 开始朗读：[preset] 为 null 时从屏幕上露出的第一句读到本章结尾 */
+    fun startEpubTts(fromHere: Boolean, preset: String? = null, presetCut: Boolean = false) {
+        scope.launch(Dispatchers.Main) {
+            val ch = curChapter
+            var text = preset
+            var cut = presetCut
+            if (text == null) {
+                val j = parseJsJson(runCatching { evalInPage(ttsFromVisibleJs(TTS_MAX_CHARS)) }.getOrNull())
+                text = MiniJson.str(j?.get("text"))
+                cut = j?.get("cut") == true
+            }
+            if (text.isNullOrBlank()) {
+                // 取不到屏幕上的字（页面还没排好）：退回整章文字
+                text = epubSearchIndex?.firstOrNull { it.first == ch }?.second?.take(TTS_MAX_CHARS) ?: ttsChapterText
+                cut = false
+            }
+            if (text.isNullOrBlank()) {
+                Toast.makeText(ctx, "正在准备朗读，请稍候再试", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val tb = ttsB
+            if (tb == null) { onTtsRequest(text); return@launch }
+            val lengths = epubSearchIndex?.map { it.first to it.second.length } ?: emptyList()
+            tb.start(text, fromHere, TtsTags.scopeFor(lengths, ch, text.length), TtsTags.build(TtsTag(fileKey, ch, fromHere, cut)))
+        }
+    }
+
+    // 当前句：画在正文里（看不见的占位也画，用来判断要不要翻页），不在屏幕上就翻过去
+    val ttsCur = ttsB?.current
+    val ttsHighlightOn = ttsB?.highlight != false
+    val ttsFollowOn = ttsB?.follow != false
+    val ttsTint = (bridge?.accent ?: Color(0xFF3D6FB4)).toArgb()
+    LaunchedEffect(ttsCur, ttsHighlightOn, ttsFollowOn, navReady) {
+        val nav = epubNavigatorRef ?: return@LaunchedEffect
+        val tag = TtsTags.parse(ttsCur?.tag)
+        val link = tag?.let { epubPublicationRef?.readingOrder?.getOrNull(it.chapter) }
+        val url = link?.let { org.readium.r2.shared.util.Url(it.href.toString()) }
+        if (ttsCur == null || tag == null || tag.fileKey != fileKey || link == null || url == null) {
+            runCatching { nav.applyDecorations(emptyList(), "tts") }
+            return@LaunchedEffect
+        }
+        val loc = Locator(
+            href = url, mediaType = link.mediaType ?: MediaType.EPUB,
+            text = Locator.Text(before = ttsCur.before.ifEmpty { null }, highlight = ttsCur.text),
+        )
+        runCatching { nav.applyDecorations(listOf(Decoration(id = "tts", locator = loc, style = TtsSentenceStyle(ttsTint, ttsHighlightOn))), "tts") }
+        if (!ttsFollowOn) return@LaunchedEffect
+        delay(150)
+        val visible = runCatching { evalInPage(TTS_VISIBLE_JS) }.getOrNull()
+        if (visible != "true") runCatching { nav.go(loc, animated = false) }
+    }
+
+    // 一次朗读自然读完：太长被截断的在本章接着读，否则翻到下一章接着读（打开阅读页之前就读完的那次不算）
+    val ttsFin = ttsB?.finished
+    val staleFinished = remember { ttsFin?.session }
+    LaunchedEffect(ttsFin) {
+        val f = ttsFin ?: return@LaunchedEffect
+        if (f.session == staleFinished || !ttsFollowOn) return@LaunchedEffect
+        val tag = TtsTags.parse(f.tag) ?: return@LaunchedEffect
+        if (tag.fileKey != fileKey) return@LaunchedEffect
+        if (tag.cut) { ttsPendingStart = tag; return@LaunchedEffect }
+        val n = epubPublicationRef?.readingOrder?.size ?: return@LaunchedEffect
+        if (tag.chapter + 1 >= n) {
+            Toast.makeText(ctx, "全书读完了", Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+        ttsPendingStart = tag.copy(chapter = tag.chapter + 1, cut = false)
+        goChapter(tag.chapter + 1)
+    }
+    LaunchedEffect(ttsPendingStart, curChapter) {
+        val pending = ttsPendingStart ?: return@LaunchedEffect
+        if (curChapter != pending.chapter) return@LaunchedEffect
+        delay(800) // 等新的一章排好版，再取屏幕上的字
+        if (ttsPendingStart != pending) return@LaunchedEffect
+        ttsPendingStart = null
+        startEpubTts(pending.fromHere)
+    }
+
     val handlers = bridge?.selection
+    // PDF 电子书形态才记原版页码（普通 EPUB 的段落编号不代表页码）
+    val isReflow = bridge?.pdfSwitch?.reflow == true
     fun payloadOf(info: SelInfo) = SelectionPayload(
-        text = info.text, locatorJson = info.locatorJson, chapter = chapterTitle,
+        text = info.text,
+        locatorJson = com.booknext.app.ui.reader.Excerpts.tagLocator(info.locatorJson, chapterTitle, info.page.takeIf { isReflow }),
+        chapter = chapterTitle,
         before = info.before, paragraph = info.paragraph,
     )
     fun clearSel() {
@@ -472,12 +621,14 @@ fun EpubReaderScreen(
                 if (ok != "true") Toast.makeText(ctx, "这里找不到完整的段落", Toast.LENGTH_SHORT).show()
             }
             MenuAction.TTS -> scope.launch(Dispatchers.Main) {
-                val j = parseJsJson(runCatching { evalInPage(selCtxJs(20000)) }.getOrNull())
+                val j = parseJsJson(runCatching { evalInPage(selCtxJs(TTS_MAX_CHARS)) }.getOrNull())
                 val before = MiniJson.str(j?.get("before")) ?: info.before
                 val after = MiniJson.str(j?.get("after")) ?: ""
                 // 从选区所在的那一句开始往下读
                 val head = before.substring(before.indexOfLast { it in "。！？!?.\n" } + 1)
-                handlers?.onAction?.invoke(a, payloadOf(info).copy(fromHere = (head + info.text + after).trim()))
+                val text = (head + info.text + after).trim()
+                if (ttsB != null) startEpubTts(fromHere = true, preset = text, presetCut = after.length >= TTS_MAX_CHARS)
+                else handlers?.onAction?.invoke(a, payloadOf(info).copy(fromHere = text))
                 clearSel()
             }
             else -> {
@@ -560,9 +711,16 @@ fun EpubReaderScreen(
                         if (a == MenuAction.COPY || a == MenuAction.NOTE || a == MenuAction.TRANSLATE || a == MenuAction.AI || a == MenuAction.QUOTE)
                             handlers.onAction(a, payloadOf(info).copy(existing = existing))
                         if (a == MenuAction.COPY) {
+                            // 复制已有的划线 / 想法：带上出处「——《书名》作者 · 章节」
+                            val ex = com.booknext.app.ui.reader.Excerpts
+                            val clip = ex.copyText(
+                                existing.selectedText, existing.note, book?.title ?: title, book?.author ?: "",
+                                ex.chapterOf(existing.locatorJson).ifBlank { chapterTitle },
+                                page = if (isReflow) ex.pageOf(existing.locatorJson) else null,
+                            )
                             val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", existing.selectedText))
-                            Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("BookNext", clip))
+                            Toast.makeText(ctx, "已复制（带出处）", Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
@@ -598,12 +756,18 @@ fun EpubReaderScreen(
             onBrightnessChange = onBrightnessChange,
             onOrientationChange = onOrientationChange,
             onPageChange = { goChapter(it) },
+            onNoteJump = { a ->
+                scope.launch(Dispatchers.Main) {
+                    val loc = runCatching { Locator.fromJSON(org.json.JSONObject(a.locatorJson)) }.getOrNull()
+                    if (loc != null) epubNavigatorRef?.go(loc, animated = false)
+                    else Toast.makeText(ctx, "这条笔记没有记下位置", Toast.LENGTH_SHORT).show()
+                }
+            },
             onTtsStart = {
                 epubTtsPlaying = true
-                if (ttsChapterText.isNotBlank()) onTtsRequest(ttsChapterText)
-                else Toast.makeText(ctx, "正在准备朗读，请稍候再试", Toast.LENGTH_SHORT).show()
+                startEpubTts(fromHere = false)
             },
-            onTtsStop = { epubTtsPlaying = false; stopTts() },
+            onTtsStop = { epubTtsPlaying = false; ttsPendingStart = null; stopTts() },
             ttsState = ttsState,
             onTtsStateChange = onTtsStateChange,
             onOpenTtsSettings = onOpenTtsSettings,
@@ -1029,6 +1193,7 @@ private suspend fun openEpubPublication(
                                     rect = selection?.rect,
                                     before = MiniJson.str(j?.get("before")) ?: "",
                                     paragraph = MiniJson.str(j?.get("para")) ?: "",
+                                    page = (j?.get("pg") as? Number)?.toInt()?.takeIf { it > 0 },
                                 ))
                             }
                         }

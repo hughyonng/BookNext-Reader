@@ -56,6 +56,13 @@ fun ReaderScreen(
     val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
     val ttsPaused by viewModel.ttsPaused.collectAsState()
     val ttsFromHere by viewModel.ttsFromHere.collectAsState()
+    val ttsCurrent by viewModel.ttsCurrent.collectAsState()
+    val ttsFinished by viewModel.ttsFinished.collectAsState()
+    val ttsStats by viewModel.ttsStats.collectAsState()
+    val ttsHighlight by viewModel.ttsHighlight.collectAsState()
+    val ttsFollow by viewModel.ttsFollow.collectAsState()
+    // 工具栏开着的面板放在这里：繁简转换完成换文件、阅读页重建后面板不会自己收起
+    val panelState = remember { mutableStateOf<String?>(null) }
 
     val look by viewModel.look.collectAsState()
     val bookLook by viewModel.bookLook.collectAsState()
@@ -203,6 +210,14 @@ fun ReaderScreen(
                 }
             },
         ),
+        tts = TtsBridge(
+            current = ttsCurrent, finished = ttsFinished, stats = ttsStats,
+            highlight = ttsHighlight, follow = ttsFollow,
+            setHighlight = { viewModel.setTtsHighlight(it) }, setFollow = { viewModel.setTtsFollow(it) },
+            start = { text, fromHere, scope, tag -> viewModel.startTtsSession(text, fromHere, scope, tag) },
+        ),
+        panel = panelState,
+        pdfStarts = p?.starts ?: emptyList(),
     )
 
     val bgHex = ReadThemes.hex(look.bg(sysDark))
@@ -398,6 +413,7 @@ fun ReaderScreen(
             if (ttsFromHere && (ttsPlaying || ttsPaused)) {
                 MiniTtsBar(
                     playing = ttsPlaying, paused = ttsPaused,
+                    info = ttsStats?.let { TtsEstimate.line(it) },
                     onPauseResume = { viewModel.pauseOrResumeTts() },
                     onStop = { viewModel.stopTts() },
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp),

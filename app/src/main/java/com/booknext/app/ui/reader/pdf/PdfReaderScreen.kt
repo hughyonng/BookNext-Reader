@@ -294,6 +294,11 @@ fun PdfReaderScreen(
             onBrightnessChange = onBrightnessChange,
             onOrientationChange = onOrientationChange,
             onPageChange = { jump(it) },
+            onNoteJump = { a ->
+                val page = com.booknext.app.ui.reader.Excerpts.pageOf(a.locatorJson, bridge?.pdfStarts ?: emptyList())
+                if (page != null) jump(page - 1)
+                else Toast.makeText(ctx, "这条笔记认不出页码", Toast.LENGTH_SHORT).show()
+            },
             onTtsStart = {
                 if (hasText == false) Toast.makeText(ctx, "扫描版 PDF 没有文字层，不能朗读", Toast.LENGTH_LONG).show()
                 else scope.launch {

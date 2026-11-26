@@ -603,6 +603,12 @@ else:
     check("13-Aa面板-排版", False, "呼不出工具栏或底栏没有 Aa")
 
 toolbar_tool("16-听书面板", "听书", ["听书"], then_back=False)
+# 第 3 轮：听书面板里的「高亮正在读的句子」「跟着翻页」开关、进度和预计听完时间
+check("16b-听书-高亮和跟随开关", wait_any(["高亮正在读的句子"], timeout=4) is not None and find(text="跟着翻页", contains=True) is not None,
+      "听书面板里没有「高亮正在读的句子」「跟着翻页」开关")
+if wait_any(["本章 ", "已读 "], timeout=12) is None:
+    warnings.append("16c-听书进度：12 秒内没出现「本章 …% · 还要约…」（模拟器可能没有可用的朗读引擎，看截图）")
+shot("16c-听书面板-进度")
 tap_text("停止", desc_too=True)
 back()
 toolbar_tool("17-笔记面板", "笔记", ["书签", "划线", "想法", "长按文字"])
@@ -1069,7 +1075,12 @@ if ok:
     tap(c, 2.5)
     check("83-点颜色划线", c is not None and not menu_open(2), "找不到黄色按钮，或划线后菜单没关")
     shot("83b-划线后正文")
-    toolbar_tool("83c-笔记面板里有划线", "笔记", ["黄 · 重点"])
+    toolbar_tool("83c-笔记面板里有划线", "笔记", ["黄 · 重点"], then_back=False)
+    # 第 3 轮：笔记面板每条都有「复制（带出处）」
+    cp = find(desc="复制这条笔记（带出处）")
+    check("83d-笔记面板-复制带出处", cp is not None and not record_crash("83d"), "笔记面板里没有「复制这条笔记（带出处）」按钮")
+    tap(cp, 1.5)
+    back()
     # 点已有的划线：同一个菜单，带勾和删除
     hide_toolbar()
     save_dump("84a-点划线前")
@@ -1282,6 +1293,20 @@ if select_text(body_point()):
         if not find(desc=f"版式：{name}"):
             warnings.append(f"104-金句卡片：没找到版式「{name}」的图")
         swipe(int(W * 0.8), int(H * 0.55), int(W * 0.2), int(H * 0.55), 300)
+    # 第 3 轮：比例 3:4 / 1:1 / 9:16、显示日期
+    miss = []
+    for r in ["1:1", "9:16", "3:4"]:
+        c = find(desc=f"比例：{r}", contains=True)
+        if c is None:
+            miss.append(r)
+            continue
+        tap(c, 2)
+        shot("104b-金句卡片-比例" + r.replace(":", "x"))
+    dt = find(text="显示日期", contains=True)
+    tap(dt, 1.5)
+    shot("104c-金句卡片-显示日期")
+    check("104b-金句卡片-比例和日期", not miss and dt is not None and not record_crash("104b"), f"缺少比例 {miss} 或「显示日期」")
+    tap(dt, 1.0)  # 换回不显示日期
     adb("shell", "rm", "-rf", "/sdcard/Pictures/BookNext")
     tap_text("保存到相册", wait=4)
     ls = adb("shell", "ls", "/sdcard/Pictures/BookNext")
@@ -1294,5 +1319,21 @@ open_book("106-打开TXT-长按测试", "txtsample.txt", ["txtsample", "第一�
 ok = select_text(body_point(("天下大势",)))
 check("106-长按菜单-只有一个（TXT）", ok and no_system_menu(), "TXT 长按后没有我们的菜单，或还有系统菜单")
 go_home()
+
+# ---- 107. 第 3 轮：长按菜单设置改成按住拖动排序（默认顺序：写想法、复制、翻译、AI 解读……）
+if open_settings():
+    tap(scroll_find("长按菜单"), 2)
+    hc = wait_for(desc="按住拖动调整「复制」的位置", timeout=6)
+    ha = find(desc="按住拖动调整「AI 解读」的位置")
+    check("107-长按菜单设置-拖动把手", hc is not None and ha is not None, "长按菜单设置里没有拖动把手")
+    if hc and ha:
+        # 把「复制」拖到「AI 解读」下面一点：应排到「AI 解读」后面
+        swipe(hc[0], hc[1], hc[0], ha[1] + (ha[1] - hc[1]) // 4, 1500)
+        shot("107-长按菜单设置-拖动后")
+        hc2 = find(desc="按住拖动调整「复制」的位置")
+        ha2 = find(desc="按住拖动调整「AI 解读」的位置")
+        check("107b-拖动排序生效", hc2 is not None and ha2 is not None and hc2[1] > ha2[1], f"拖动后顺序没变（复制 {hc2}，AI 解读 {ha2}）")
+        tap_text("恢复默认顺序", wait=1.5)
+    go_home()
 
 finish()

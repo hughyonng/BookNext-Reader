@@ -155,6 +155,8 @@ class AiBookViewModel @Inject constructor(
         var excerpts = BookCorpus.search(q, pool, 6)
         // 追问常常省略主语：搜不到时带上上一个问题再搜一次
         if (excerpts.isEmpty() && history.isNotEmpty()) excerpts = BookCorpus.search(history.last().first + " " + q, pool, 6)
+        // 还是搜不到（笼统的问题，比如「到目前为止讲了什么？」）：用读到的位置附近、最近读过的几段，回答才有出处可跳
+        if (excerpts.isEmpty()) excerpts = BookCorpus.nearPosition(snap.passages, if (_guard.value) snap.pos else null, 6)
         val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, _guard.value)
         val idx = _turns.value.size
         _turns.value = _turns.value + AskTurn(q)

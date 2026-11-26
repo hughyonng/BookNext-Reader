@@ -19,6 +19,23 @@ class BookCorpusTest {
         BookChapter(2, "第三回", "宝玉挨打，众人来探望。"),
     )
 
+    @Test fun nearPositionFallsBackToRecentlyRead() {
+        val ps = BookCorpus.split(chapters(), 40)
+        // 读到第二回末尾：取已读部分的最后几段，不含第三回（防剧透）
+        val near = BookCorpus.nearPosition(ps, ReadPos(1, 1.0), 2)
+        assertEquals(2, near.size)
+        assertTrue(near.all { it.chapter <= 1 })
+        assertEquals(1, near.last().chapter)
+        // 一段都没读过、没有位置：取开头
+        assertEquals(ps.take(2), BookCorpus.nearPosition(ps, ReadPos(-1, 0.0), 2))
+        assertEquals(ps.take(3), BookCorpus.nearPosition(ps, null, 3))
+        // 边界：空书、k=0
+        assertTrue(BookCorpus.nearPosition(emptyList(), ReadPos(0, 0.5)).isEmpty())
+        assertTrue(BookCorpus.nearPosition(ps, ReadPos(0, 0.5), 0).isEmpty())
+        // 笼统问题关键词检索搜不到，正是要用兜底的场景
+        assertTrue(BookCorpus.search("到目前为止讲了什么？", ps).isEmpty())
+    }
+
     @Test fun cleanTextDecodesEntities() {
         assertEquals("a & b “c” 中", BookCorpus.cleanText("a &amp;  b &ldquo;c&rdquo;\n&#20013;"))
         assertEquals("x", BookCorpus.cleanText("  x &#99999999; "))

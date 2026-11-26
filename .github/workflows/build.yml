@@ -206,7 +206,8 @@ jobs:
     if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.emulator)) && !contains(github.event.head_commit.message, '[notest]')
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 127 项不再闪退后完整跑一遍超过 60 分钟（run 56 跑到第 116 项被强制停止，没有 summary），改 90 分钟
+    timeout-minutes: 90
     steps:
       - name: 检出代码
         uses: actions/checkout@v4

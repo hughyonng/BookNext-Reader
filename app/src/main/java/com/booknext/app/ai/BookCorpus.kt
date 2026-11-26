@@ -91,6 +91,19 @@ object BookCorpus {
     fun readOnly(passages: List<Passage>, pos: ReadPos?): List<Passage> =
         if (pos == null) passages else passages.filter { isRead(it, pos) }
 
+    /**
+     * 关键词检索什么都没搜到时用的兜底：读到的位置附近、最近读过的 [k] 段（按原文顺序）。
+     * 「到目前为止讲了什么？」「这一段什么意思」这类笼统问题里没有书里的词，BM25 一条也搜不出来，
+     * 以前会把「没有检索到相关段落」交给 AI，回答也就没有出处（run 56 第 109 项）。
+     * 没有阅读位置时取开头 [k] 段；一段都没读过（位置在最前面）时也取开头。
+     */
+    fun nearPosition(passages: List<Passage>, pos: ReadPos?, k: Int = 6): List<Passage> {
+        if (passages.isEmpty() || k <= 0) return emptyList()
+        if (pos == null) return passages.take(k)
+        val read = passages.filter { isRead(it, pos) }
+        return if (read.isEmpty()) passages.take(k) else read.takeLast(k)
+    }
+
     private val STOP = setOf(
         "the", "and", "for", "are", "was", "were", "this", "that", "with", "from", "have", "has", "had", "you", "his", "her",
         "she", "him", "they", "them", "what", "who", "how", "why", "when", "which", "not", "but", "its", "into", "about",

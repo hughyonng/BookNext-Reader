@@ -218,12 +218,16 @@ def record_crash(name):
 def check(name, ok, why="没有找到预期的界面", fatal=False):
     crashed = record_crash(name)
     shot(name)
+    # 每项都打印一行（配合 build.yml 的 python3 -u），跑的时候在 GitHub 页面上就能看到进度；超时被停也知道停在哪
     if crashed:
+        print(f"[失败] {name}：App 闪退或无响应", flush=True)
         return False
     if not ok:
         (failures if fatal else warnings).append(f"{name}：{why}")
+        print(f"[{'失败' if fatal else '警告'}] {name}：{why}", flush=True)
     else:
         notes.append(f"{name}：通过")
+        print(f"[通过] {name}", flush=True)
     return bool(ok)
 
 
@@ -946,15 +950,20 @@ def last_selection_center():
     """App 日志里最后一次「选中文字」的位置（相对正文区域）换成屏幕坐标：长按会吸附到最近的字，点划线要点在字上"""
     log = adb("logcat", "-d", "-s", "BookNext:I")
     m = None
-    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)", log):
+    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)(?:，网页=(\d+),(\d+))?", log):
         pass
-    top = None
-    for t in re.finditer(r"容器=\d+,(\d+)", log):
-        top = int(t.group(1))
     if not m:
         return None
-    l, t_, r, b = (float(v) for v in m.groups())
-    return (int((l + r) / 2), int((t_ + b) / 2) + (top if top is not None else 0))
+    l, t_, r, b = (float(v) for v in m.groups()[:4])
+    # 位置是相对正文网页的：加上同一行日志里网页在屏幕上的左上角（App 自 run 57 起记录）。
+    # 以前加的是「点划线判断」里的容器位置，容器比网页高出状态栏 + 边缘信息留白，run 56 点歪了约 117 像素，点到了上一行的注释
+    if m.group(5) is not None:
+        ox, oy = int(m.group(5)), int(m.group(6))
+    else:
+        ox, oy = 0, 0
+        for c in re.finditer(r"网页=(\d+),(\d+)", log):
+            ox, oy = int(c.group(1)), int(c.group(2))
+    return (int((l + r) / 2) + ox, int((t_ + b) / 2) + oy)
 
 
 def sheet_bounds():
@@ -1049,9 +1058,18 @@ def type_into(p, text):
     time.sleep(1)
 
 
+def keyboard_shown():
+    return "mInputShown=true" in adb("shell", "dumpsys", "input_method")
+
+
 def close_sheet():
-    back()
-    time.sleep(1)
+    """关面板：输入框带着键盘时，第一下返回只收起键盘（run 56 的 96 之后面板没关，97、98 长按落在面板上被跳过），
+    所以按到键盘收起、阅读助手 / AI 读书面板都不在了为止，最多 3 下。没有面板时和以前一样只按 1 下。"""
+    for _ in range(3):
+        back()
+        time.sleep(1)
+        if not keyboard_shown() and find_node(desc="阅读助手") is None and find_node(desc="AI 读书") is None:
+            break
 
 
 def no_system_menu():

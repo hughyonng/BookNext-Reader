@@ -1390,6 +1390,38 @@ if open_settings():
     shot("112-AI设置-指令")
     go_home()
 
+# ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
+if open_settings():
+    tap(scroll_find("AI 助手"), 2)
+    sec = scroll_find("离线翻译")
+    acc = scroll_find("更准确版", contains=True)
+    shot("118-AI设置-离线翻译")
+    check("118-AI设置-离线翻译一节", sec is not None and acc is not None, "AI 助手设置里没有「离线翻译」或更准确版")
+    check("118b-两个版本都在（102 种语言）", scroll_find("标准版", contains=True) is not None and find(text="102 种语言", contains=True) is not None,
+          "离线翻译里没有标准版，或没写支持 102 种语言")
+    check("118c-离线翻译引擎已编进安装包", find(text="这个版本的安装包里没有离线翻译引擎", contains=True) is None,
+          "安装包里没有离线翻译的原生库 libbnmt.so")
+    check("118d-离线翻译设置不闪退", not record_crash("118"), "打开离线翻译设置时闪退")
+    go_home()
+
+open_book("119-离线翻译-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+if select_text(body_point()):
+    menu_action("翻译")
+    wait_any(["阅读助手"], timeout=8)
+    tap(scroll_find("离线翻译"), 2)
+    # 没下载模型：自动换下一个引擎，并说明原因
+    hint = wait_any(["还没有下载离线翻译模型"], timeout=20)
+    shot("119-离线翻译-没下载时回退")
+    check("119-选离线翻译但没下载时自动回退并说明", hint is not None and not record_crash("119"),
+          "选「离线翻译」但没下载模型时，没有说明原因或闪退了")
+    # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）
+    tap(scroll_find("AI 助手"), 2)
+    check("120-切换翻译引擎不闪退", not record_crash("120"), "切换翻译引擎时闪退")
+    close_sheet()
+else:
+    check("119-选离线翻译但没下载时自动回退并说明", False, "长按没出现菜单")
+go_home()
+
 # ---- 113～117. 第 3 轮第三批：原版 PDF 长按菜单、划线、原版 ⇄ 电子书划线互通
 open_book("113-打开文字版PDF-原版长按", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=40, shoot=False)
 show_toolbar()

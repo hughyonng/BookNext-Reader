@@ -257,6 +257,9 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 if (AiInstructions.BUILTIN.any { b -> instructions.none { it.id == b.id } })
                     TextButton(onClick = { vm.restoreBuiltins() }) { Text("恢复内置指令") }
             }
+            // 离线翻译（第 3 轮第 7 项）：模型下载、优先离线、允许流量下载
+            HorizontalDivider()
+            OfflineTranslateSection()
             Spacer(Modifier.height(24.dp))
         }
     }

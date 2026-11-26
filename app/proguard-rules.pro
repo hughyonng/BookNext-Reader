@@ -64,3 +64,6 @@
 # ML Kit 文字识别（扫描版 PDF）：库自带混淆规则；这里只压掉它引用、但安卓上用不到的类的警告
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# 离线翻译 JNI：原生代码按类名和方法名找 Java_com_booknext_app_offline_LlamaNative_*，不能混淆
+-keep class com.booknext.app.offline.LlamaNative { native <methods>; *; }

@@ -52,6 +52,9 @@ import com.booknext.app.ai.Prompts
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.remote.TranslatorService
+import com.booknext.app.offline.OfflineTranslator
+import com.booknext.app.offline.TrEngine
+import com.booknext.app.offline.TranslateRouter
 import com.booknext.app.data.repository.AnnotationRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -71,7 +74,7 @@ data class TranslateUi(
     val chosen: String = "auto",
     /** 实际用的目标语言 */
     val target: String = "zh-CN",
-    /** 这次实际用的引擎：ai / google */
+    /** 这次实际用的引擎：ai / offline / google */
     val engine: String = "ai",
     val text: String = "",
     val loading: Boolean = false,
@@ -116,6 +119,8 @@ class AssistantViewModel @Inject constructor(
     /** AI 生成引擎（云端，以后加本机模型）；和下面的翻译引擎开关 engine 不是一回事 */
     private val aiEngine: AiEngine,
     private val instructionStore: AiInstructionStore,
+    /** 离线翻译（腾讯混元 Hy-MT3，模型在设置里下载） */
+    private val offline: OfflineTranslator,
     @ApplicationContext private val ctx: Context,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
@@ -186,6 +191,13 @@ class AssistantViewModel @Inject constructor(
     val engine: String get() = settings.engine
     val chosenTarget: String get() = settings.targetLang
 
+    /** 离线翻译现在能不能用（面板里提示用） */
+    fun offlineAvailability() = offline.availability()
+
+    /**
+     * 翻译 / 查词：按 TranslateRouter 排好的顺序一个个试（默认 AI 助手 → 离线翻译 → 谷歌翻译），
+     * 前一个不可用或出错就换下一个，并在译文下面说明换了谁、为什么。
+     */
     fun translate(force: Boolean) {
         val p = _payload.value ?: return
         trJob?.cancel()
@@ -194,52 +206,82 @@ class AssistantViewModel @Inject constructor(
         val chosen = settings.targetLang
         val target = Prompts.autoTarget(text, chosen)
         val cfg = config.value
-        val wantAi = settings.engine == "ai"
-        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，引擎=${settings.engine}，AI 可用=${cfg.usable}")
-        _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = if (wantAi && cfg.usable) "ai" else "google", loading = true)
+        val want = TrEngine.of(settings.engine)
+        val offAv = offline.availability()
+        val order = TranslateRouter.order(want, settings.preferOffline, cfg.usable, offAv.ready)
+        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，想用=${want.key}，顺序=${order.joinToString { it.key }}")
+        _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = order.first().key, loading = true)
         trJob = viewModelScope.launch {
-            if (wantAi && cfg.usable) {
-                val kind = if (lookup) "lookup" else "translate"
-                val model = cfg.effectiveTranslateModel
-                val key = AiCacheKeys.of(kind, text, target, cfg.provider.id + "/" + model)
-                if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return@launch }
-                val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
-                val sb = StringBuilder()
-                var failed: AiChunk.Failed? = null
-                client.stream(AiClient.Target(cfg.baseUrl, settings.key(), model), msgs).collect { c ->
-                    when (c) {
-                        is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
-                        is AiChunk.Failed -> failed = c
-                        AiChunk.Done -> {}
+            var why: String? = if (want == TrEngine.OFFLINE && !offAv.ready) offAv.reason else null
+            for (e in order) {
+                _tr.value = _tr.value.copy(engine = e.key, loading = true, text = "", error = null, fromCache = false,
+                    note = TranslateRouter.note(want, e, why))
+                val fail = when (e) {
+                    TrEngine.AI -> aiTranslate(p, text, target, lookup, cfg, force)
+                    TrEngine.OFFLINE -> offlineTranslate(text, target, force)
+                    TrEngine.GOOGLE -> googleTranslate(text, target, force)
+                }
+                if (fail == null) {
+                    if (e == TrEngine.OFFLINE && lookup) {
+                        val extra = "离线翻译只给译文；读音、例句要连接 AI 助手"
+                        _tr.value = _tr.value.copy(note = listOfNotNull(_tr.value.note, extra).joinToString("\n"))
                     }
+                    return@launch
                 }
-                val f = failed
-                if (f == null) {
-                    _tr.value = _tr.value.copy(loading = false)
-                    cache.put(key, kind, sb.toString())
-                } else if (f.partial) {
-                    _tr.value = _tr.value.copy(loading = false, note = f.message)
-                } else {
-                    // AI 出错：自动改用谷歌翻译
-                    googleTranslate(text, target, force, "AI 助手出错（${f.message}），已改用谷歌翻译")
-                }
-            } else {
-                googleTranslate(text, target, force, if (wantAi) "AI 助手未连接，已用谷歌翻译" else null)
+                why = fail
             }
+            _tr.value = _tr.value.copy(loading = false, error = why ?: "翻译失败")
         }
     }
 
-    private suspend fun googleTranslate(text: String, target: String, force: Boolean, note: String?) {
+    /** AI 翻译 / 查词；成功返回 null，失败返回原因 */
+    private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, cfg: AiConfig, force: Boolean): String? {
+        val kind = if (lookup) "lookup" else "translate"
+        val model = cfg.effectiveTranslateModel
+        val key = AiCacheKeys.of(kind, text, target, cfg.provider.id + "/" + model)
+        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
+        val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
+        val sb = StringBuilder()
+        var failed: AiChunk.Failed? = null
+        client.stream(AiClient.Target(cfg.baseUrl, settings.key(), model), msgs).collect { c ->
+            when (c) {
+                is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
+                is AiChunk.Failed -> failed = c
+                AiChunk.Done -> {}
+            }
+        }
+        val f = failed
+        return when {
+            f == null -> { _tr.value = _tr.value.copy(loading = false); cache.put(key, kind, sb.toString()); null }
+            // 已经出来一部分：保留，并说明中途断了
+            f.partial -> { _tr.value = _tr.value.copy(loading = false, note = f.message); null }
+            else -> "AI 助手出错（${f.message}）"
+        }
+    }
+
+    /** 离线翻译；成功返回 null，失败返回原因 */
+    private suspend fun offlineTranslate(text: String, target: String, force: Boolean): String? {
+        val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id)
+        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
+        return offline.translate(text, target).fold(
+            onSuccess = { out ->
+                if (out.isBlank()) "离线翻译没有给出结果"
+                else { _tr.value = _tr.value.copy(text = out, loading = false); cache.put(key, "translate", out); null }
+            },
+            onFailure = { it.message ?: "离线翻译失败" },
+        )
+    }
+
+    /** 谷歌翻译；成功返回 null，失败返回原因 */
+    private suspend fun googleTranslate(text: String, target: String, force: Boolean): String? {
         val key = AiCacheKeys.of("translate", text, target, "google")
-        _tr.value = _tr.value.copy(engine = "google", loading = true, text = "", note = note)
-        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return }
+        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
         val r = google.translate(text, target)
-        if (r.success) {
+        return if (r.success) {
             _tr.value = _tr.value.copy(text = r.text, loading = false)
             cache.put(key, "translate", r.text)
-        } else {
-            _tr.value = _tr.value.copy(loading = false, error = "谷歌翻译失败：${r.error}（需要手机能访问 Google）")
-        }
+            null
+        } else "谷歌翻译失败：${r.error}（需要手机能访问 Google）"
     }
 
     // ── 解读（完整版：一句话结论 + 按内容类型分角度展开 + 现场生成的追问建议）──
@@ -590,12 +632,23 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("翻译引擎", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(8.dp))
+    }
+    // 三个引擎一行放不下时可以左右滑
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         FilterChip(selected = vm.engine == "ai", onClick = { vm.setEngine("ai") }, label = { Text("AI 助手") })
+        Spacer(Modifier.width(8.dp))
+        FilterChip(selected = vm.engine == "offline", onClick = { vm.setEngine("offline") }, label = { Text("离线翻译") })
         Spacer(Modifier.width(8.dp))
         FilterChip(selected = vm.engine == "google", onClick = { vm.setEngine("google") }, label = { Text("谷歌翻译") })
     }
     if (st.engine == "ai" && cfg.usable) Text("使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (st.engine == "offline") Text("离线翻译（腾讯混元模型）在本机运行，不联网",
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (vm.engine == "offline") {
+        val av = remember(st.engine, st.loading) { vm.offlineAvailability() }
+        if (!av.ready) Text(av.reason ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+    }
 }
 
 private fun pinnedFromPrefs(ctx: Context): List<String> =

@@ -63,6 +63,41 @@ jobs:
       - name: 计算版本号
         run: echo "VC=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_ENV"
 
+      # 离线翻译：llama.cpp 的源码地址和提交写在 .github/llama-cpp.ref（换模型时改那里），源码不进仓库
+      - name: 读取 llama.cpp 版本
+        id: llama-ref
+        run: |
+          echo "repo=$(sed -n 's/^repo=//p' .github/llama-cpp.ref)" >> "$GITHUB_OUTPUT"
+          echo "ref=$(sed -n 's/^ref=//p' .github/llama-cpp.ref)" >> "$GITHUB_OUTPUT"
+          cat .github/llama-cpp.ref
+
+      - name: 缓存 llama.cpp 源码
+        id: llama-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llama.cpp
+          key: llama-src-${{ hashFiles('.github/llama-cpp.ref') }}
+
+      - name: 拉取 llama.cpp（离线翻译用）
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        env:
+          LLAMA_REPO: ${{ steps.llama-ref.outputs.repo }}
+          LLAMA_REF: ${{ steps.llama-ref.outputs.ref }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/llama.cpp"
+          cd "$RUNNER_TEMP/llama.cpp"
+          git init -q
+          git remote add origin "$LLAMA_REPO"
+          git fetch -q --depth 1 origin "$LLAMA_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: 设置原生编译环境
+        run: |
+          echo "LLAMA_CPP_DIR=$RUNNER_TEMP/llama.cpp" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_VERSION=$(basename "$ANDROID_NDK_LATEST_HOME")" >> "$GITHUB_ENV"
+          echo "NDK: $(basename "$ANDROID_NDK_LATEST_HOME")"
+
       - name: 单元测试
         run: gradle testDebugUnitTest -PversionCode=$VC --no-daemon --stacktrace
 
@@ -118,6 +153,8 @@ jobs:
             echo "versionCode=$VC" > out/version.txt
           fi
           ls -l debug out 2>/dev/null || true
+          # 原生库清单和大小（离线翻译的 libbnmt.so 应该在 arm64-v8a 和 x86_64 下各一份）
+          unzip -l debug/BookNext-debug.apk | grep -E '\.so$' || true
 
       - name: 上传正式版 APK
         if: env.RELEASE == 'true'

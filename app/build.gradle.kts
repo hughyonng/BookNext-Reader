@@ -15,9 +15,16 @@ val ksFile: String? = System.getenv("ANDROID_KS_FILE")?.takeIf { it.isNotBlank()
 val ksPass: String? = System.getenv("ANDROID_KS_PASS")
 val ksAlias: String? = System.getenv("ANDROID_KEY_ALIAS")
 
+// 离线翻译的原生库（llama.cpp + 腾讯 STQ 内核）：GitHub Actions 按固定提交拉取源码，路径放在 LLAMA_CPP_DIR。
+// 本机没有源码时不编原生部分，App 照常能编译，离线翻译显示「这个版本不含离线翻译引擎」。
+val llamaDir: String? = ((project.findProperty("llamaDir") as String?) ?: System.getenv("LLAMA_CPP_DIR"))?.takeIf { it.isNotBlank() }
+val withNative: Boolean = llamaDir != null && file("$llamaDir/CMakeLists.txt").exists()
+
 android {
     namespace = "com.booknext.app"
     compileSdk = 35
+    // NDK 版本：Actions 上用运行器里自带的最新 NDK（build.yml 传 ANDROID_NDK_VERSION），避免再下载
+    System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() }?.let { ndkVersion = it }
 
     defaultConfig {
         applicationId = "com.booknext.app"
@@ -29,6 +36,22 @@ android {
         // 只打 64 位手机（arm64）和 GitHub 上虚拟手机（x86_64）的原生库：文字识别带原生库，四种架构都打会让安装包大很多
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+        buildConfigField("boolean", "HAS_OFFLINE_MT", withNative.toString())
+        if (withNative) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DLLAMA_DIR=$llamaDir", "-DANDROID_STL=c++_static")
+                }
+            }
+        }
+    }
+
+    if (withNative) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+            }
         }
     }
 

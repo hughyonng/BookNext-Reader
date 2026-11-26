@@ -109,10 +109,26 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("target", "auto") ?: "auto"
         set(v) { prefs.edit().putString("target", v).apply() }
 
-    /** 翻译引擎：ai / google */
+    /** 翻译引擎：ai / offline / google */
     var engine: String
         get() = prefs.getString("engine", "ai") ?: "ai"
         set(v) { prefs.edit().putString("engine", v).apply() }
+
+    // ── 离线翻译（第 3 轮第 7 项）──
+    /** 优先用离线翻译（没网、坐飞机时也能翻）：顺序变成 离线 → AI → 谷歌 */
+    var preferOffline: Boolean
+        get() = prefs.getBoolean("offline.prefer", false)
+        set(v) { prefs.edit().putBoolean("offline.prefer", v).apply() }
+
+    /** 允许用移动数据下载离线模型（默认只在 Wi-Fi 下载） */
+    var offlineAllowMetered: Boolean
+        get() = prefs.getBoolean("offline.metered", false)
+        set(v) { prefs.edit().putBoolean("offline.metered", v).apply() }
+
+    /** 选用的离线模型 id（见 OfflineModels） */
+    var offlineModelId: String?
+        get() = prefs.getString("offline.model", null)
+        set(v) { prefs.edit().putString("offline.model", v).apply() }
 
     /** 「用其他应用」里固定到前面的 App（组件名） */
     var pinnedApps: List<String>

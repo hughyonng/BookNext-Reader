@@ -1,0 +1,138 @@
+package com.booknext.app.offline
+
+import android.app.ActivityManager
+import android.content.Context
+import android.util.Log
+import dagger.hilt.android.qualifiers.ApplicationContext
+import com.booknext.app.ai.AiSettings
+import com.booknext.app.ai.Prompts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
+
+/** 离线翻译现在能不能用；不能用时 [reason] 是给用户看的中文原因 */
+data class OfflineAvailability(val ready: Boolean, val reason: String? = null)
+
+/**
+ * 离线翻译引擎：腾讯混元 Hy-MT3 + llama.cpp（libbnmt.so）。
+ * 第一次翻译时才加载模型（约几秒），之后常驻，删除模型时释放。长文自动分段，一段一段翻。
+ * 在后台线程跑，协程取消时让原生代码尽快停下；任何错误都转成中文提示，不让 App 闪退。
+ */
+@Singleton
+class OfflineTranslator @Inject constructor(
+    @ApplicationContext private val ctx: Context,
+    private val models: OfflineModelManager,
+    private val settings: AiSettings,
+) {
+    private val lock = Mutex()
+    @Volatile private var handle = 0L
+    @Volatile private var loadedId: String? = null
+
+    init {
+        models.onModelRemoved = { m -> if (m.id == loadedId) release() }
+    }
+
+    /** 用户选的离线模型 */
+    val model: OfflineModel get() = OfflineModels.chosen(settings.offlineModelId)
+
+    fun availability(): OfflineAvailability = when (LlamaNative.status) {
+        NativeStatus.MissingLibrary -> OfflineAvailability(false, "这个版本不含离线翻译引擎")
+        NativeStatus.UnsupportedCpu -> OfflineAvailability(false, "这台手机的处理器太旧，跑不了离线翻译")
+        NativeStatus.Ready -> if (models.isReady(model)) OfflineAvailability(true)
+            else OfflineAvailability(false, "还没有下载离线翻译模型（设置 → AI 助手 → 离线翻译）")
+    }
+
+    /** 翻译；失败返回带中文原因的 Result.failure（取消照常抛 CancellationException） */
+    suspend fun translate(text: String, target: String): Result<String> = withContext(Dispatchers.Default) {
+        val av = availability()
+        if (!av.ready) return@withContext Result.failure(IllegalStateException(av.reason))
+        if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("离线翻译不支持译成「${Prompts.langName(target)}」"))
+        val chunks = HyMtPrompt.split(text)
+        if (chunks.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有文字可翻译"))
+        lock.withLock {
+            try {
+                val h = ensureLoaded()
+                val zh = Prompts.isMostlyChinese(text)
+                val parts = ArrayList<String>(chunks.size)
+                for (c in chunks) {
+                    coroutineContext.ensureActiveOrCancel(h)
+                    parts.add(generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)))
+                }
+                Result.success(parts.joinToString("\n").trim())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("BookNext", "离线翻译失败", e)
+                if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") release()
+                Result.failure(IllegalStateException(friendly(e)))
+            }
+        }
+    }
+
+    /** 一段：协程被取消时通知原生代码停下 */
+    private suspend fun generate(h: Long, prompt: String, maxTokens: Int): String {
+        val job = coroutineContext[Job]
+        val reg = job?.invokeOnCompletion { cause -> if (cause is CancellationException) LlamaNative.nativeCancel(h) }
+        try {
+            val bytes = LlamaNative.nativeGenerate(h, prompt, maxTokens) ?: ByteArray(0)
+            return HyMtPrompt.clean(String(bytes, Charsets.UTF_8))
+        } catch (e: RuntimeException) {
+            if (e.message == "cancelled") throw CancellationException("已取消")
+            throw e
+        } finally {
+            reg?.dispose()
+        }
+    }
+
+    private fun ensureLoaded(): Long {
+        val m = model
+        if (handle != 0L && loadedId == m.id) return handle
+        release()
+        // 内存只做友好提示、不拦截：低于建议值也照样加载，失败时 friendly() 再说明是内存的原因
+        lastAvail = availableMemory()
+        if (!OfflineModels.memoryEnough(lastAvail, m)) Log.w("BookNext", "离线翻译：可用内存 ${OfflineModel.gbText(lastAvail)} 低于建议值，照样尝试加载")
+        val threads = Runtime.getRuntime().availableProcessors().let { (it / 2).coerceIn(2, 4) }
+        handle = LlamaNative.nativeLoad(models.modelFile(m).absolutePath, threads, m.contextTokens)
+        loadedId = m.id
+        return handle
+    }
+
+    /** 系统报告的可用内存（字节）；读不到时当作够用 */
+    private fun availableMemory(): Long = runCatching {
+        val mi = ActivityManager.MemoryInfo()
+        (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
+        mi.availMem
+    }.getOrDefault(Long.MAX_VALUE)
+
+    /** 最近一次加载前读到的可用内存 */
+    @Volatile private var lastAvail = Long.MAX_VALUE
+
+    /** 释放模型（删除模型、加载失败、内存不够时） */
+    fun release() {
+        val h = handle
+        handle = 0L; loadedId = null
+        if (h != 0L) runCatching { LlamaNative.nativeFree(h) }
+    }
+
+    private fun kotlin.coroutines.CoroutineContext.ensureActiveOrCancel(h: Long) {
+        val job = this[Job]
+        if (job != null && !job.isActive) { LlamaNative.nativeCancel(h); throw CancellationException("已取消") }
+    }
+
+    private fun friendly(e: Throwable): String = when {
+        (e is OutOfMemoryError || e.message == "ctx_failed" || e.message == "load_failed") && !OfflineModels.memoryEnough(lastAvail, model) ->
+            "手机可用内存不够（${model.label}建议约${OfflineModel.gbText(model.minRamBytes)}，现在只有${OfflineModel.gbText(lastAvail)}）：" +
+                if (model.id == OfflineModels.STANDARD.id) "关掉一些应用后再试" else "关掉一些应用后再试，或在设置里改用标准版"
+        e is OutOfMemoryError || e.message == "ctx_failed" -> "手机内存不够，关掉一些应用后再试"
+        e.message == "load_failed" -> "离线翻译模型加载失败，文件可能坏了：请在设置里删除后重新下载"
+        e.message == "too_long" -> "这段文字太长，离线翻译放不下，请少选一些"
+        e.message == "decode_failed" -> "离线翻译出错了，请再试一次"
+        else -> "离线翻译出错：${e.message ?: e.javaClass.simpleName}"
+    }
+}

@@ -209,13 +209,15 @@ class AssistantViewModel @Inject constructor(
         val want = TrEngine.of(settings.engine)
         val offAv = offline.availability()
         val order = TranslateRouter.order(want, settings.preferOffline, cfg.usable, offAv.ready)
+        // 开了「优先离线」时，「本来想用的」就是离线翻译（说明回退原因时按它算）
+        val intended = if (settings.preferOffline && want == TrEngine.AI) TrEngine.OFFLINE else want
         android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，想用=${want.key}，顺序=${order.joinToString { it.key }}")
         _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = order.first().key, loading = true)
         trJob = viewModelScope.launch {
-            var why: String? = if (want == TrEngine.OFFLINE && !offAv.ready) offAv.reason else null
+            var why: String? = if (intended == TrEngine.OFFLINE && !offAv.ready) offAv.reason else null
             for (e in order) {
                 _tr.value = _tr.value.copy(engine = e.key, loading = true, text = "", error = null, fromCache = false,
-                    note = TranslateRouter.note(want, e, why))
+                    note = TranslateRouter.note(intended, e, why))
                 val fail = when (e) {
                     TrEngine.AI -> aiTranslate(p, text, target, lookup, cfg, force)
                     TrEngine.OFFLINE -> offlineTranslate(text, target, force)

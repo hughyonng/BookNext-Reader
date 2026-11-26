@@ -15,14 +15,15 @@ enum class TrEngine(val key: String, val label: String) {
  * 翻译引擎的先后顺序和回退（纯逻辑，可单元测试）。
  * - 默认：AI 助手 → 离线翻译 → 谷歌翻译；
  * - 设置里开了「优先离线」：离线翻译 → AI 助手 → 谷歌翻译；
- * - 面板里手动选了某个引擎：它排第一，后面按上面的顺序兜底；选「谷歌翻译」就只用谷歌（和以前一样）。
+ * - 面板里选了「离线翻译」：离线在前，AI 兜底；选「谷歌翻译」就只用谷歌（和以前一样）；
+ *   选「AI 助手」（默认值）时按上面两条走——也就是开了「优先离线」时离线仍然在前。
  * 不可用的（AI 没配置、离线模型没下载或手机不支持）直接跳过；谷歌永远在最后兜底。
  */
 object TranslateRouter {
     fun order(chosen: TrEngine, preferOffline: Boolean, aiUsable: Boolean, offlineReady: Boolean): List<TrEngine> {
         if (chosen == TrEngine.GOOGLE) return listOf(TrEngine.GOOGLE)
-        val base = if (preferOffline) listOf(TrEngine.OFFLINE, TrEngine.AI) else listOf(TrEngine.AI, TrEngine.OFFLINE)
-        val ordered = (listOf(chosen) + base).distinct()
+        // 面板里的引擎默认是「AI 助手」，所以开了「优先离线」时离线要排到 AI 前面；手动选了「离线翻译」同样离线在前
+        val ordered = if (preferOffline || chosen == TrEngine.OFFLINE) listOf(TrEngine.OFFLINE, TrEngine.AI) else listOf(TrEngine.AI, TrEngine.OFFLINE)
         val usable = ordered.filter { e ->
             when (e) {
                 TrEngine.AI -> aiUsable

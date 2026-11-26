@@ -113,7 +113,8 @@ class AssistantViewModel @Inject constructor(
     private val cache: AiCache,
     private val google: TranslatorService,
     private val annotations: AnnotationRepository,
-    private val engine: AiEngine,
+    /** AI 生成引擎（云端，以后加本机模型）；和下面的翻译引擎开关 engine 不是一回事 */
+    private val aiEngine: AiEngine,
     private val instructionStore: AiInstructionStore,
     @ApplicationContext private val ctx: Context,
 ) : ViewModel() {
@@ -264,7 +265,7 @@ class AssistantViewModel @Inject constructor(
         val msgs = ReadPrompts.explainMessages(p.text, bookCtx(p), kind, depth, cfg.customPrompt)
         _turns.value = listOf(ExplainTurn("解读"))
         turnInputs.clear(); turnInputs.add(msgs)
-        val gen = engine.chat()
+        val gen = aiEngine.chat()
         exJob = viewModelScope.launch {
             val key = explainKey(p, cfg, kind, depth, gen.cacheTag)
             if (!regenerate) cache.get(key)?.let {
@@ -309,7 +310,7 @@ class AssistantViewModel @Inject constructor(
     }
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
-        val gen = engine.chat()
+        val gen = aiEngine.chat()
         android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，${gen.label}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null

@@ -15,6 +15,8 @@ KEY = "test-key"
 PORT = 8765
 COUNTS = {"models": 0, "chat": 0, "explain": 0, "translate": 0, "lookup": 0, "followup": 0, "test": 0, "askbook": 0, "tool": 0, "unauthorized": 0}
 DELAY = 0.35
+# 每种请求最后一次的模型名和全部提示词（测试脚本用来核对「翻译单独用的模型」「自定义解读要求」「简要 / 详细」有没有生效）
+LAST = {}
 
 
 FOLLOW = ["\n【追问】", "\n- 假追问一？", "\n- 假追问二？", "\n- 假追问三？"]
@@ -93,6 +95,7 @@ class H(BaseHTTPRequestHandler):
         kind, parts = reply_for(req.get("messages", []))
         COUNTS["chat"] += 1
         COUNTS[kind] = COUNTS.get(kind, 0) + 1
+        LAST[kind] = {"model": req.get("model"), "text": "\n".join(m.get("content", "") for m in req.get("messages", []))}
         if not req.get("stream"):
             body = json.dumps({"id": "x", "object": "chat.completion", "model": req.get("model"),
                                "choices": [{"index": 0, "message": {"role": "assistant", "content": "".join(parts)}, "finish_reason": "stop"}]}).encode()

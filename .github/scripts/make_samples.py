@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """生成虚拟手机测试用的示例书（只用 Python 标准库）：
 samples/ 下：sample.epub（含注释和插图）、vertical.epub（竖排）、trad.epub（繁体）、
-pdfsample.pdf（文字版 6 页）、pdfscan.pdf（扫描版）、txtsample.txt、sample.mobi。"""
+pdfsample.pdf（文字版 6 页）、pdfscan.pdf（扫描版）、pdfenglish.pdf（英文两端对齐 + 脚注上标）、txtsample.txt、sample.mobi。"""
 import os
 import struct
 import zipfile
@@ -163,6 +163,96 @@ def pdf(path):
     pdf_doc(path, pages)
 
 
+# Helvetica 字宽（每 1000 单位，和 PDF 标准 14 字体一致），用来逐词定位
+HELV = {c: w for c, w in zip(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,;:-'?!()",
+    [556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500,
+     667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611,
+     556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 278, 278, 333, 191, 556, 278, 333, 333])}
+
+
+def helv_width(s, size):
+    return sum(HELV.get(c, 556) for c in s) * size / 1000.0
+
+
+EN_PARAS = [
+    "Over the following decade the franchise model grew four-fold, with new stores opening almost everywhere.{6} "
+    "Franchised outlets were cheaper to run than company stores, and owners worked harder because the profits were their own.",
+    "Much of the early advantage was lost. However, the company kept its brand, its suppliers and its training system, "
+    "and those proved harder to copy than anyone expected in 2000.{7} Competitors bought the buildings but not the habits.",
+    "Critics argued for a sweeping reform. The fact is, Japan had already tried a version of it; the results were mixed: "
+    "costs fell, quality slipped, and customers noticed within a year. Why did nobody learn from that? Nobody asked.",
+]
+
+
+def pdf_english(path):
+    """英文 PDF（第 3 轮英文排版修复的复测样本）：两页，两端对齐。
+    - 每个词单独定位、没有空格字符，词距只有 0.17 倍字号（两端对齐被压窄的样子），标点后面也一样窄：
+      修复前会粘成 four-fold,with、lost.However、reform.The、is,Japan；
+    - 脚注编号 {6}{7} 用 7 号字、基线抬高 4 点紧跟在词后面：修复后应变成上标 ⁶ ⁷，而不是混进正文；
+    - 期望的电子书：lang=en，CSS 有 text-align: justify 和 hyphens: auto。"""
+    size, left, right = 11.0, 72.0, 540.0
+    gap = 0.17 * size
+    pages, ops = [], []
+    y = 720
+
+    def new_page():
+        nonlocal ops, y
+        if ops:
+            pages.append(b"\n".join(ops))
+        n = len(pages) + 1
+        ops = [b"BT /F1 9 Tf 72 760 Td (English Layout Sample) Tj ET", b"BT /F1 9 Tf 300 30 Td (- %d -) Tj ET" % n]
+        y = 720
+
+    new_page()
+    ops.append(b"BT /F2 20 Tf 72 %d Td (Chapter One) Tj ET" % y)
+    y -= 40
+    for rep in range(4):
+        if rep == 2:
+            # 第二章另起一页
+            new_page()
+            ops.append(b"BT /F2 20 Tf 72 %d Td (Chapter Two) Tj ET" % y)
+            y -= 40
+        for para in EN_PARAS:
+            tokens = para.split(" ")
+            line = []
+            width = 0.0
+
+            def flush(last):
+                nonlocal y
+                x = left
+                # 两端对齐：除段末行外把剩余宽度平均分到词距里（但不超过 0.2 倍字号，保持「很窄」）
+                words = [w for w, _ in line]
+                natural = sum(helv_width(w.split("{")[0], size) for w in words)
+                g = gap if last or len(words) < 2 else min(0.2 * size, max(gap, (right - left - natural) / (len(words) - 1)))
+                for w, _ in line:
+                    base, _, note = w.partition("{")
+                    ops.append(b"BT /F1 %d Tf %.2f %d Td (%s) Tj ET" % (int(size), x, y, base.encode()))
+                    x += helv_width(base, size)
+                    if note:
+                        num = note.rstrip("}")
+                        ops.append(b"BT /F1 7 Tf %.2f %d Td (%s) Tj ET" % (x + 0.4, y + 4, num.encode()))
+                        x += helv_width(num, 7) + 0.4
+                    x += g
+                y -= 16 if not last else 26
+
+            for tok in tokens:
+                w = helv_width(tok.split("{")[0], size)
+                if line and width + gap + w > right - left:
+                    flush(False)
+                    line, width = [], 0.0
+                    if y < 70:
+                        new_page()
+                line.append((tok, w))
+                width += (gap if len(line) > 1 else 0) + w
+            if line:
+                flush(True)
+                if y < 70:
+                    new_page()
+    pages.append(b"\n".join(ops))
+    pdf_doc(path, pages)
+
+
 def pdf_scan(path):
     """扫描版 PDF：3 页只有图片、没有文字层，切换「电子书」按钮应置灰"""
     w, h = 300, 390
@@ -220,6 +310,7 @@ epub_vertical(os.path.join(OUT, "vertical.epub"))
 epub_trad(os.path.join(OUT, "trad.epub"))
 pdf(os.path.join(OUT, "pdfsample.pdf"))
 pdf_scan(os.path.join(OUT, "pdfscan.pdf"))
+pdf_english(os.path.join(OUT, "pdfenglish.pdf"))
 txt(os.path.join(OUT, "txtsample.txt"))
 mobi(os.path.join(OUT, "sample.mobi"))
 for f in sorted(os.listdir(OUT)):

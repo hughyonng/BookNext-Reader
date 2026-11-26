@@ -1393,6 +1393,55 @@ if open_settings():
     shot("112-AI设置-指令")
     go_home()
 
+# ---- 127. AI 高级选项（3.0.141 起就有，一直没有测试项）：翻译单独用的模型、简要 / 详细、自定义解读要求、清缓存
+# 用假 AI 服务记下的最后一次请求（fake_ai.LAST）核对：翻译请求用的是单独的模型，解读请求带上了自定义要求和「详细」的字数要求
+if open_settings():
+    tap(scroll_find("AI 助手"), 2)
+    tap(scroll_find("展开高级选项"), 1.5)
+    tf = scroll_find("翻译用的模型")
+    if tf:
+        type_into(tf, "fake-mini")
+    tap(scroll_find("详细"), 1.5)
+    cp = scroll_find("自定义解读要求")
+    if cp:
+        type_into(cp, "TESTCUSTOM-history")
+    adb("shell", "input", "keyevent", "4")   # 收起键盘
+    time.sleep(1)
+    clr = scroll_find("清除本机缓存的 AI 结果", contains=True)
+    tap(clr, 2)
+    shot("127-AI高级选项")
+    check("127-清除缓存", clr is not None and wait_any(["（0 条）"], timeout=6) is not None and not record_crash("127"),
+          "高级选项里点「清除本机缓存的 AI 结果」后没变成 0 条，或闪退了")
+    go_home()
+    open_book("127b-高级选项-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+    if select_text(body_point()):
+        menu_action("翻译")
+        wait_any(["【译文】", "fake translation"], timeout=20)
+        tr = fake_ai.LAST.get("translate", {})
+        check("127b-翻译用单独的模型", tr.get("model") == "fake-mini", "翻译请求用的模型是 %s，不是「翻译用的模型」里填的 fake-mini" % tr.get("model"))
+        tap(find(text="解读"), 2)
+        wait_any(["这是假的一句话结论"], timeout=25)
+        ex = fake_ai.LAST.get("explain", {}).get("text", "")
+        check("127c-解读带上自定义要求", "TESTCUSTOM-history" in ex, "解读请求里没有「自定义解读要求」的内容")
+        check("127d-解读按详细的字数要求", "500～800" in ex, "选了「详细」，解读请求里没有详细的字数要求")
+        close_sheet()
+    else:
+        check("127b-翻译用单独的模型", False, "长按没出现菜单")
+    go_home()
+    # 改回去，免得影响后面的测试
+    if open_settings():
+        tap(scroll_find("AI 助手"), 2)
+        tap(scroll_find("展开高级选项"), 1.5)
+        tf = scroll_find("翻译用的模型")
+        if tf:
+            type_into(tf, "")
+        tap(scroll_find("简要"), 1.5)
+        cp = scroll_find("自定义解读要求")
+        if cp:
+            type_into(cp, "")
+        adb("shell", "input", "keyevent", "4")
+        go_home()
+
 # ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
 if open_settings():
     tap(scroll_find("AI 助手"), 2)
@@ -1538,6 +1587,44 @@ if ok:
     shot("117-原版PDF-点已有划线")
     check("117-原版PDF-点已有划线出现删除", dl is not None, "点原版上已有的划线没有出现带「删除」的菜单")
     tap(dl, 2)
+go_home()
+
+# ---- 126. 英文 PDF 转电子书排版（3.0.142 的修复，一直没在虚拟手机上测）：单词不粘连、脚注变上标、两端对齐、英文 lang
+# 直接读 App 缓存里转好的电子书（files/reflow/<书 id>_r<版本>.epub），比看截图可靠
+import zipfile, io
+open_book("126-英文PDF-打开", "pdfenglish.pdf", ["English Layout Sample", "Chapter One", "franchise"], wait=45)
+time.sleep(6)
+names = [n for n in adb("shell", f"run-as {PKG} ls -t files/reflow").split() if n.endswith(".epub")]
+epub_bytes = b""
+if names:
+    r = subprocess.run(["adb", "exec-out", "run-as", PKG, "cat", f"files/reflow/{names[0]}"], capture_output=True, timeout=60)
+    epub_bytes = r.stdout
+body, css, opf = "", "", ""
+try:
+    z = zipfile.ZipFile(io.BytesIO(epub_bytes))
+    for n in z.namelist():
+        data = z.read(n).decode("utf-8", "replace")
+        if n.endswith((".xhtml", ".html")):
+            body += data
+        elif n.endswith(".css"):
+            css += data
+        elif n.endswith(".opf"):
+            opf += data
+    open(f"{OUT}/126-english.xhtml", "w").write(body[:200000])
+except Exception as e:
+    print("126 读电子书失败：", e, len(epub_bytes))
+plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))
+glued = [w for w in ["four-fold,with", "lost.However", "reform.The", "is,Japan", "mixed:costs"] if w in plain]
+check("126-英文PDF-转成了电子书", bool(body), "没读到 App 转好的英文电子书（files/reflow 里没有，或者读不出来）")
+check("126b-英文PDF-单词不粘连", bool(body) and not glued and "four-fold, with" in plain and "lost. However" in plain,
+      "转出来的电子书里单词还粘着：%s" % glued)
+check("126c-英文PDF-脚注变上标", bool(body) and ("⁶" in plain or "<sup>6</sup>" in body) and "everywhere.6 Franchised" not in plain,
+      "脚注编号没有变成上标（还混在正文里）")
+check("126d-英文PDF-两端对齐和英文", "justify" in (css + body) and ('lang="en"' in (opf + body) or "<dc:language>en" in opf),
+      "转出来的电子书没有两端对齐样式，或语言没标成英文")
+# 中文书不受影响：中文 EPUB 正文照常显示（中文 PDF 的语言判断由单元测试 ReflowLayoutTest 覆盖，示例 PDF 不嵌中文字体）
+go_home()
+open_book("126e-中文排版不变-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], wait=30)
 go_home()
 
 finish()

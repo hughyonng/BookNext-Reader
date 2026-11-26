@@ -229,6 +229,10 @@ dependencies {
     // Hilt
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // Hilt 2.57 自带的 Kotlin 元数据读取库只认到 2.2；项目现在用 Kotlin 2.3 编译（LiteRT-LM 要求），
+    // 给 Hilt 的处理器换一个新版读取库（谷歌 LiteRT-LM 官方说明里的做法），能读 2.3 / 2.4
+    ksp("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
+    annotationProcessor("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.21")
     implementation(libs.hilt.navigation.compose)
 
     // Test

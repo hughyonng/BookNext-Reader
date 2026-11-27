@@ -95,7 +95,7 @@ class BookRepository @Inject constructor(
             ?: throw IllegalStateException("书籍信息不存在")
         val path = entity.filePath
         if (path.isNullOrBlank() || !File(path).exists()) {
-            throw IllegalStateException("找不到这本书的文件，请重新导入（可以在 BookNext Cloud 里选「用 BookNext 打开」）")
+            throw IllegalStateException("找不到这本书的文件，请重新导入（可以在 BookNext Cloud 里选「用 BookNext Reader 打开」）")
         }
         prepareFile(entity, File(path))
     }

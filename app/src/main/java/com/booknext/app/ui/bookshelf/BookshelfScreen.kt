@@ -372,7 +372,7 @@ fun BookshelfScreen(
                         Text(
                             if (showFavoritesOnly) "还没有收藏的书籍"
                             else if (searchQuery.isNotEmpty()) "未找到匹配的书籍"
-                            else "书架还是空的\n点右上角 + 导入书籍，或在 BookNext Cloud 里选「用 BookNext 打开」",
+                            else "书架还是空的\n点右上角 + 导入书籍，或在 BookNext Cloud 里选「用 BookNext Reader 打开」",
                             modifier = Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -677,7 +677,7 @@ fun EmptyShelf(onImport: () -> Unit, onScanFolder: () -> Unit) {
             Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("扫描下载文件夹")
         }
         Spacer(Modifier.height(16.dp))
-        Text("也可以在 BookNext Cloud 里选「用 BookNext 打开」", style = MaterialTheme.typography.bodySmall,
+        Text("也可以在 BookNext Cloud 里选「用 BookNext Reader 打开」", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }

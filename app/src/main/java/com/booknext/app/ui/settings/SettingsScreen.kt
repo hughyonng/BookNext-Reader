@@ -167,7 +167,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Overlay) -> Unit = {}, vm: AppSe
             MeRow(Icons.Default.AutoAwesome, "AI 助手", "连接你自己的 AI 服务：翻译、查词、AI 解读") { onOpen(Overlay.AiAssistant) }
         }
         Group("朗读") {
-            MeRow(Icons.Default.RecordVoiceOver, "系统朗读引擎设置", "BookNext 使用手机自带的文字转语音") {
+            MeRow(Icons.Default.RecordVoiceOver, "系统朗读引擎设置", "BookNext Reader 使用手机自带的文字转语音") {
                 try { ctx.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 catch (_: Exception) { Toast.makeText(ctx, "打不开系统朗读设置", Toast.LENGTH_SHORT).show() }
             }
@@ -177,7 +177,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Overlay) -> Unit = {}, vm: AppSe
             MeRow(Icons.Default.Backup, "备份与恢复", null) { onOpen(Overlay.Backup) }
         }
         Group("关于") {
-            MeRow(Icons.Default.Info, "BookNext ${BuildConfig.VERSION_NAME}", "开源许可与致谢") { onOpen(Overlay.Licenses) }
+            MeRow(Icons.Default.Info, "BookNext Reader ${BuildConfig.VERSION_NAME}", "开源许可与致谢") { onOpen(Overlay.Licenses) }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -284,7 +284,7 @@ fun LicensesScreen(onBack: () -> Unit) {
         "LightRead（yzfly/LightRead）" to "PDF 重排与交互设计参考 · AGPL-3.0；BookNext 只借鉴了设计思路和判定规则，没有使用它的代码",
     )
     Page("关于与开源许可", onBack) {
-        Text("BookNext ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
+        Text("BookNext Reader ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
         Text("纯本地阅读器：书都存在手机上，不联网也能用（翻译、AI 助手和检查更新除外）。", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         val ctx = LocalContext.current

@@ -85,7 +85,7 @@ fun UpdateDialog() {
                     ReleaseText(st.release, current)
                     if (!Updater.canInstall(ctx)) {
                         Spacer(Modifier.height(8.dp))
-                        Text("第一次更新需要允许 BookNext「安装未知应用」：点「安装」会打开设置，打开开关后返回这里再点一次「安装」。", style = small, color = muted)
+                        Text("第一次更新需要允许 BookNext Reader「安装未知应用」：点「安装」会打开设置，打开开关后返回这里再点一次「安装」。", style = small, color = muted)
                     }
                 }
             },

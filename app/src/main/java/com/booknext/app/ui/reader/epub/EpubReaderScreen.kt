@@ -90,9 +90,10 @@ private class SelInfo(
 
 /** 选区前后的文字、所在段落（AI 解读只用前文，不发后文；「从这里朗读」才取后文） */
 private fun selCtxJs(maxAfter: Int): String = """
-(function(){var s=window.getSelection();if(!s||s.rangeCount==0||s.isCollapsed)return null;var r=s.getRangeAt(0);
-var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);var before=b.toString();
-var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContainer,r.endOffset);a.setEnd(document.body,document.body.childNodes.length);after=a.toString().slice(0,$maxAfter);}
+(function(){${BilingualProbe.BN_TXT_FN}
+var s=window.getSelection();if(!s||s.rangeCount==0||s.isCollapsed)return null;var r=s.getRangeAt(0);
+var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);var before=bnTxt(b);
+var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContainer,r.endOffset);a.setEnd(document.body,document.body.childNodes.length);after=bnTxt(a).slice(0,$maxAfter);}
 var n=r.startContainer;var el=n.nodeType==1?n:n.parentElement;
 while(el&&el!==document.body&&!/^(p|div|li|blockquote|h[1-6]|dd|dt|td|pre|figcaption)${'$'}/i.test(el.tagName))el=el.parentElement;
 var para=(el&&el!==document.body)?el.textContent:'';
@@ -158,12 +159,14 @@ private const val TTS_MAX_CHARS = 60000
  * 翻页模式下正文是分栏排的，caretRangeFromPoint 用的是屏幕坐标，所以能找到当前这一页的字。
  */
 private fun ttsFromVisibleJs(maxChars: Int): String = """
-(function(){try{var W=innerWidth,H=innerHeight,r=null;var xs=[W*0.5,W*0.15,W*0.85,12,W-12];
+(function(){try{${BilingualProbe.BN_TXT_FN}
+${BilingualProbe.BN_SKIP_FN}
+var W=innerWidth,H=innerHeight,r=null;var xs=[W*0.5,W*0.15,W*0.85,12,W-12];
 outer:for(var y=6;y<H*0.7;y+=14){for(var k=0;k<xs.length;k++){var c=document.caretRangeFromPoint(xs[k],y);
-if(c&&c.startContainer&&c.startContainer.nodeType==3&&document.body.contains(c.startContainer)&&c.startContainer.nodeValue.trim().length){r=c;break outer;}}}
+if(c&&c.startContainer&&c.startContainer.nodeType==3&&document.body.contains(c.startContainer)&&!bnSkip(c.startContainer)&&c.startContainer.nodeValue.trim().length){r=c;break outer;}}}
 if(!r)return null;var a=document.createRange();a.setStart(r.startContainer,r.startOffset);a.setEnd(document.body,document.body.childNodes.length);
-var text=a.toString();var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);
-var head=b.toString().slice(-400);var m=Math.max(head.lastIndexOf('。'),head.lastIndexOf('！'),head.lastIndexOf('？'),head.lastIndexOf('.'),head.lastIndexOf('!'),head.lastIndexOf('?'),head.lastIndexOf('\n'));
+var text=bnTxt(a);var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);
+var head=bnTxt(b).slice(-400);var m=Math.max(head.lastIndexOf('。'),head.lastIndexOf('！'),head.lastIndexOf('？'),head.lastIndexOf('.'),head.lastIndexOf('!'),head.lastIndexOf('?'),head.lastIndexOf('\n'));
 var all=(m>=0?head.slice(m+1):'')+text;var cut=all.length>$maxChars;
 return JSON.stringify({text:all.slice(0,$maxChars),cut:cut});}catch(e){return null;}})()
 """
@@ -220,7 +223,11 @@ se.scrollTop=se.scrollTop+q.top-innerHeight*0.25;return 'scroll';}catch(e){retur
  * 优先用 CSS Highlight API 上色（不改网页结构），不支持时叠一层半透明色块。[show] 为 false 时只找位置（用来判断要不要翻页）。
  */
 private fun ttsMarkJs(text: String, before: String, color: String, show: Boolean): String = """
-(function(t,b,col,show){try{var body=document.body;var full=body.textContent||'';
+(function(t,b,col,show){try{${BilingualProbe.BN_SKIP_FN}
+var body=document.body;var hasTr=!!document.querySelector('.bn-tr');
+var flt=hasTr?{acceptNode:function(n){return bnSkip(n)?2:1;}}:null;var full;
+if(hasTr){var w0=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,flt);var ps=[],n0;while((n0=w0.nextNode()))ps.push(n0.nodeValue);full=ps.join('');}
+else full=body.textContent||'';
 function sc(i){if(!b)return 0;var k=0,m=Math.min(b.length,i);while(k<m&&full.charCodeAt(i-1-k)===b.charCodeAt(b.length-1-k))k++;return k;}
 var last=typeof window.__bnTtsAt==='number'?window.__bnTtsAt:0;var best=-1,bs=-1,cnt=0,i=full.indexOf(t);
 while(i>=0&&cnt<500){var s=sc(i)*4+(i>=last?2:0);if(s>bs||(s===bs&&Math.abs(i-last)<Math.abs(best-last))){bs=s;best=i;}i=full.indexOf(t,i+1);cnt++;}
@@ -229,7 +236,7 @@ if(best<0){var h=t.slice(0,Math.min(24,t.length));i=full.indexOf(h,Math.max(0,la
 if(i>=0){best=i;how='head';t=full.substr(i,t.length);}}
 if(best<0)return JSON.stringify({ok:false,found:false});
 window.__bnTtsAt=best;var end=best+t.length;
-var w=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,null);var pos=0,sn=null,so=0,en=null,eo=0,nd;
+var w=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,flt);var pos=0,sn=null,so=0,en=null,eo=0,nd;
 while((nd=w.nextNode())){var L=nd.nodeValue.length;if(!sn&&pos+L>best){sn=nd;so=best-pos;}if(sn&&pos+L>=end){en=nd;eo=end-pos;break;}pos+=L;}
 if(!sn||!en)return JSON.stringify({ok:false,found:true,how:how});
 var r=document.createRange();r.setStart(sn,so);r.setEnd(en,eo);window.__bnTtsRange=r;
@@ -435,6 +442,44 @@ fun buildEpubPrefs(look: Look, sysDark: Boolean, vertical: Boolean): EpubPrefere
     )
 }
 
+/** 阅读区里所有的 WebView（翻页模式下前后章各有一个） */
+private fun allWebViews(root: android.view.View): List<WebView> {
+    val out = ArrayList<WebView>()
+    fun walk(v: android.view.View) {
+        if (v is WebView) out += v else if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+    }
+    walk(root)
+    return out
+}
+
+/**
+ * 第 4 轮 C0（只在测试版）：把双语小样的当前选择应用到这些网页。网页里已经是这个状态时脚本直接返回（翻页时不重复改），
+ * 真改了网页就写一行「双语小样：…」日志，并让阅读页重画划线（Readium 画框时还没有译文，位置会偏）。
+ */
+private fun applyBilingualProbe(webs: List<WebView>, s: BilingualProbe.State) {
+    if (!com.booknext.app.BuildConfig.DEBUG) return
+    val js = BilingualProbe.applyJs(s)
+    webs.forEach { w ->
+        runCatching {
+            w.evaluateJavascript(js) { raw ->
+                val line = BilingualProbe.describe(parseJsJson(raw))
+                if (line != null) {
+                    android.util.Log.i("BookNext", line)
+                    BilingualProbe.applied.value = BilingualProbe.applied.value + 1
+                }
+            }
+        }.onFailure { android.util.Log.w("BookNext", "双语小样：注入失败", it) }
+    }
+}
+
+/** 测试版：把当前网页里每条划线的位置写进日志（没有划线时不写） */
+private suspend fun logMarks(moment: String) {
+    if (!com.booknext.app.BuildConfig.DEBUG) return
+    val r = parseJsJson(runCatching { evalInPage(BilingualProbe.MARKS_DIAG_JS) }.getOrNull())
+    val n = (r?.get("n") as? Number)?.toInt() ?: 0
+    if (n > 0 || r?.get("err") != null) android.util.Log.i("BookNext", BilingualProbe.describeMarks(moment, r))
+}
+
 /** 找当前屏幕上露出面积最大的 WebView（翻页模式下每章各有一个） */
 private fun currentWebView(root: android.view.View): WebView? {
     val all = ArrayList<WebView>()
@@ -610,11 +655,27 @@ fun EpubReaderScreen(
         origSections = secs
         bridge?.reportUnlocated?.invoke(miss)
     }
-    LaunchedEffect(anns, navReady, origSections) {
+    // 第 4 轮 C0（只在测试版）：双语小样。改了选择就应用到所有网页；真改了网页（probeTick 加一）就重画划线
+    val probe by BilingualProbe.state.collectAsState()
+    val probeTick by BilingualProbe.applied.collectAsState()
+    LaunchedEffect(probe, navReady) {
+        if (!com.booknext.app.BuildConfig.DEBUG) return@LaunchedEffect
+        val root = epubContainerRef ?: return@LaunchedEffect
+        applyBilingualProbe(allWebViews(root), probe)
+    }
+    LaunchedEffect(anns, navReady, origSections, probeTick) {
         val nav = epubNavigatorRef ?: return@LaunchedEffect
         val convert: ((com.booknext.app.data.local.db.AnnotationEntity) -> Locator?)? =
             if (reflowForm) { a -> origSections[a.id]?.let { sec -> originalToLocator(a, pdfStarts, sec) } } else null
+        if (probeTick > 0) {
+            // 先记下 Readium 原来画的框和文字差多少，再清掉重画（看重画能不能把位置纠正过来）
+            delay(300)
+            logMarks("加或去译文后、重画前")
+            runCatching { nav.applyDecorations(emptyList(), "highlights") }
+        }
         runCatching { nav.applyDecorations(annotationDecorations(anns, convert), "highlights") }
+        // 测试版：划线画好后把每条的位置记进日志（划线、删划线、加 / 去译文后都会走到这里）
+        if (com.booknext.app.BuildConfig.DEBUG) { delay(800); logMarks(if (probeTick > 0) "重画后" else "划线更新后") }
     }
     touch.onImage = { url ->
         scope.launch(Dispatchers.IO) {
@@ -694,6 +755,8 @@ fun EpubReaderScreen(
                 Toast.makeText(ctx, "正在准备朗读，请稍候再试", Toast.LENGTH_SHORT).show()
                 return@launch
             }
+            if (com.booknext.app.BuildConfig.DEBUG) android.util.Log.i("BookNext",
+                "听书开始：取到 ${text.length} 字，含译文=${BilingualProbe.containsTranslation(text)}，双语=${BilingualProbe.state.value.key}")
             val tb = ttsB
             if (tb == null) { onTtsRequest(text); return@launch }
             val lengths = epubSearchIndex?.map { it.first to it.second.length } ?: emptyList()
@@ -1267,6 +1330,11 @@ private suspend fun openEpubPublication(
             }
             val list = ArrayList<WebView>(); all(container, list)
             list.forEach { it.evaluateJavascript(typographyJs(vertical), null) }
+            // 第 4 轮 C0（只在测试版）：新打开的一章也按双语小样的选择加 / 不加译文；再把划线位置记进日志
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                applyBilingualProbe(list, BilingualProbe.state.value)
+                scope.launch(Dispatchers.Main) { delay(1200); logMarks("打开或翻页后") }
+            }
         }, 250)
     }
 
@@ -1386,7 +1454,13 @@ private suspend fun openEpubPublication(
                                 // run 58 改加正文网页的位置（网页=…，比容器又低了约 117 像素的留白），又点低了。两个都记下来，脚本用容器
                                 val cl = IntArray(2).also { a -> runCatching { container.getLocationOnScreen(a) } }
                                 val wl = IntArray(2).also { a -> runCatching { currentWebView(container)?.getLocationOnScreen(a) } }
-                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，容器=${cl[0]},${cl[1]}，网页=${wl[0]},${wl[1]}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字")
+                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，容器=${cl[0]},${cl[1]}，网页=${wl[0]},${wl[1]}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字" +
+                                    (if (com.booknext.app.BuildConfig.DEBUG) "，含译文=${BilingualProbe.containsTranslation(text)}" +
+                                        "，段落含译文=${BilingualProbe.containsTranslation(MiniJson.str(j?.get("para")))}" +
+                                        "，前文含译文=${BilingualProbe.containsTranslation(MiniJson.str(j?.get("before")))}" +
+                                        "，定位前后文含译文=${BilingualProbe.containsTranslation(selection?.locator?.text?.before) || BilingualProbe.containsTranslation(selection?.locator?.text?.after)}" +
+                                        "，定位原文含译文=${BilingualProbe.containsTranslation(selection?.locator?.text?.highlight)}" +
+                                        "，内容=「${text.trim().take(20)}」，双语=${BilingualProbe.state.value.key}" else ""))
                                 onSelection(SelInfo(
                                     text = text.trim(),
                                     locatorJson = selection?.locator?.toJSON()?.toString() ?: "",

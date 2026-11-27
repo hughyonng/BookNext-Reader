@@ -23,7 +23,9 @@ class AiProvidersTest {
         assertFalse(AiProviders.OLLAMA.needsKey)
         assertEquals("接入点", AiProviders.DOUBAO.modelLabel)
         assertEquals("https://api.siliconflow.cn/v1", AiProviders.SILICONFLOW.baseUrl)
-        assertEquals("glm-4-flash", AiProviders.ZHIPU.defaultModel)
+        assertEquals("glm-4.7-flash", AiProviders.ZHIPU.defaultModel)
+        assertEquals("https://api.deepseek.com", AiProviders.DEEPSEEK.baseUrl)
+        assertEquals("deepseek-flash", AiProviders.DEEPSEEK.defaultModel)
         assertEquals(AiProviders.KIMI, AiProviders.byId("kimi"))
         assertNull(AiProviders.byId("nope"))
     }

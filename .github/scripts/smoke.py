@@ -197,6 +197,49 @@ def scroll_find(text, tries=6, contains=False):
     return None
 
 
+def scroll_find_visible(text, tries=10, contains=False):
+    """和 scroll_find 一样，但要求在屏幕中间可点的地方（run 60 的 124：按钮在屏幕最下面、被底部手势条挡住，点了没反应）。
+    run 64：页面已经滚到底、按钮在 y≈2013（0.84 H）再也滚不上去，原来的 0.82 上限让它一直找不到、一次都没点。
+    改为 0.88 以内都算可点（手势条在 0.98 附近）；滚到底也没进范围时，最后用找到的位置（只要不在最下面 7%）"""
+    last = None
+    for _ in range(tries):
+        p = find(text=text, contains=contains) or find(desc=text, contains=contains)
+        if p and H * 0.12 < p[1] < H * 0.88:
+            return p
+        if p:
+            last = p
+        swipe(W // 2, int(H * 0.7), W // 2, int(H * 0.45))
+    return last if last and last[1] < H * 0.93 else None
+
+
+def hide_keyboard():
+    """收起键盘（不关页面）：键盘还在时，下一次点的位置可能落在键盘上，字会继续打进上一个输入框（run 60 的 127）"""
+    for _ in range(2):
+        if not keyboard_shown():
+            return
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(1)
+
+
+def fill_field(label, text):
+    """把某个输入框（按标签 / 提示文字找）改成 text：先收起键盘、滚到屏幕中间再点，打完收起键盘，再读回核对。
+    「自定义解读要求」是占位文字，打字后就不见了，所以按内容核对：界面上有一个输入框的内容正好是 text"""
+    hide_keyboard()
+    p = scroll_find_visible(label)
+    if not p:
+        return False
+    type_into(p, text)
+    hide_keyboard()
+    if not text:
+        return True
+    for _ in range(3):
+        for n in nodes(dump()):
+            if "EditText" in n.get("class", "") and n.get("text", "") == text:
+                return True
+        swipe(W // 2, int(H * 0.45), W // 2, int(H * 0.6))
+    return False
+
+
 def record_crash(name):
     c = crash_log()
     a = anr_log()
@@ -218,12 +261,16 @@ def record_crash(name):
 def check(name, ok, why="没有找到预期的界面", fatal=False):
     crashed = record_crash(name)
     shot(name)
+    # 每项都打印一行（配合 build.yml 的 python3 -u），跑的时候在 GitHub 页面上就能看到进度；超时被停也知道停在哪
     if crashed:
+        print(f"[失败] {name}：App 闪退或无响应", flush=True)
         return False
     if not ok:
         (failures if fatal else warnings).append(f"{name}：{why}")
+        print(f"[{'失败' if fatal else '警告'}] {name}：{why}", flush=True)
     else:
         notes.append(f"{name}：通过")
+        print(f"[通过] {name}", flush=True)
     return bool(ok)
 
 
@@ -411,8 +458,10 @@ time.sleep(15)
 screen_size()
 
 # ================================================================ 1. 正式版（混淆）：只有打了正式版时才测
-if os.path.exists("out/BookNext.apk"):
-    print(adb("install", "-r", "out/BookNext.apk", timeout=240))
+# 正式版按处理器拆了包：虚拟手机是 x86_64，装 x86_64 那个（和上传给手机的 arm64 包代码、混淆完全一样）
+REL_APK = "out/BookNext-x86_64.apk" if os.path.exists("out/BookNext-x86_64.apk") else "out/BookNext.apk"
+if os.path.exists(REL_APK):
+    print(adb("install", "-r", REL_APK, timeout=240))
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
     check("00-正式版-启动到书架", wait_any(["书架还是空的", "导入书"], timeout=45) is not None and on_home(), fatal=True)
@@ -467,6 +516,8 @@ ok = wait_any(["书架还是空的", "导入书"], timeout=45) is not None
 check("01-启动直接进书架", ok and on_home(), "启动后没看到书架和底部三个标签", fatal=True)
 if failures:
     finish()
+
+# ---- 02～08. 主界面各页、设置页、关于、检查更新（本机只测部分项时，上面的安装和启动照常跑，这一段可以跳过）
 if has_any(OLD):
     failures.append("01-启动直接进书架：还出现了旧云盘的文字 %s" % [t for t in OLD if has_any([t])])
 check("02-空书架", has_any(["书架还是空的"]) and has_any(["导入书"]) and has_any(["扫描下载文件夹"]),
@@ -479,6 +530,18 @@ check("04-我的标签", wait_any(["阅读统计"], timeout=6) is not None and h
       "「我的」里缺少 阅读统计 / 设置 / 备份与恢复")
 
 # 设置页 + 界面浅色 / 深色
+def open_ai_settings():
+    """从设置页进 AI 助手设置。设置页上有两个「AI 助手」：红色小标题（点了没反应）和下面的卡片，
+    scroll_find("AI 助手") 找到的是小标题，所以 run 56、58 的 112、118～125、127 一直停在设置页（P11）。
+    改为点卡片里的说明文字（和第 100 项一样），并等 AI 助手页出现"""
+    p = scroll_find("连接你自己的 AI 服务", contains=True)
+    tap(p, 2)
+    ok = wait_any(["连接你自己的 AI 服务"], timeout=6) is not None and find(text="外观") is None
+    if not ok:
+        print("进 AI 助手设置失败", flush=True)
+    return ok
+
+
 def open_settings():
     go_tab("我的")
     p = find(text="设置")
@@ -603,6 +666,12 @@ else:
     check("13-Aa面板-排版", False, "呼不出工具栏或底栏没有 Aa")
 
 toolbar_tool("16-听书面板", "听书", ["听书"], then_back=False)
+# 第 3 轮：听书面板里的「高亮正在读的句子」「跟着翻页」开关、进度和预计听完时间
+check("16b-听书-高亮和跟随开关", wait_any(["高亮正在读的句子"], timeout=4) is not None and find(text="跟着翻页", contains=True) is not None,
+      "听书面板里没有「高亮正在读的句子」「跟着翻页」开关")
+if wait_any(["本章 ", "已读 "], timeout=12) is None:
+    warnings.append("16c-听书进度：12 秒内没出现「本章 …% · 还要约…」（模拟器可能没有可用的朗读引擎，看截图）")
+shot("16c-听书面板-进度")
 tap_text("停止", desc_too=True)
 back()
 toolbar_tool("17-笔记面板", "笔记", ["书签", "划线", "想法", "长按文字"])
@@ -708,17 +777,24 @@ if p:
     check("38-切回电子书", wait_any(["原版"], timeout=20, contains=False) is not None, "从原版切回电子书失败")
 go_home()
 
-# ---- PDF 扫描版：只能看原版，切换按钮置灰
+# ---- PDF 扫描版（第 3 轮第三批）：顶栏按钮是「识别文字」，点开识别面板，识别完可以转电子书
+# 示例扫描版只有棋盘格图片、没有字：这里只测流程（开始识别 → 3 页识别完 → 出现「转成电子书」、不闪退），识别效果要真机看
 open_book("39-导入扫描版PDF", "pdfscan.pdf", ["pdfscan", "扫描版", "第 1"], wait=40)
 show_toolbar()
-p = wait_any(["电子书"], timeout=20, contains=False)
+p = wait_any(["识别文字"], timeout=20, contains=False)
 if p:
     tap(p, 2)
-    show_toolbar()
-    check("40-扫描版PDF不能转电子书", find(text="原版") is None and find(text="电子书") is not None,
-          "扫描版点「电子书」后居然切换了")
+    dlg = wait_any(["开始识别", "继续识别"], timeout=6, contains=False)
+    shot("40-扫描版-识别文字面板")
+    check("40-扫描版PDF-识别文字入口", dlg is not None, "点顶栏「识别文字」没有弹出识别面板")
+    if dlg:
+        tap(dlg, 2)
+        done = wait_any(["转成电子书"], timeout=120, contains=False)
+        shot("40b-扫描版-识别完成")
+        check("40b-扫描版PDF-识别完成", done is not None and not record_crash("40b"), "3 页识别超过 2 分钟没完成，或识别时闪退")
+        tap_text("关闭", wait=1)
 else:
-    check("40-扫描版PDF不能转电子书", False, "扫描版顶栏没有「电子书」按钮")
+    check("40-扫描版PDF-识别文字入口", False, "扫描版顶栏没有「识别文字」按钮")
 go_home()
 
 # ---- 竖排
@@ -899,12 +975,20 @@ shot("71b-横屏-PDF工具栏")
 open_book("72-横屏-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
 time.sleep(6)
 hide_toolbar()
-ok = has_any(["天下大势", "开篇第一句话"])
+# run 62、64：截图里正文明明在，但 GitHub 的虚拟手机横屏后网页正文不进界面树（本机同一项能读到）→ 先多等，
+# 还读不到就看阅读页本身的文字（顶部章节名「第一章 开端」是原生控件，在界面树里）：在阅读页、显示的是第一章、没有报错，就算正文显示了
+ok = wait_any(["天下大势", "开篇第一句话"], timeout=10) is not None
 if not ok:
     # 横屏一页矮，插图放不下时会挪到下一页（正常分页），翻一页再看
     swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
     time.sleep(2)
-    ok = has_any(["天下大势", "开篇第一句话"])
+    ok = wait_any(["天下大势", "开篇第一句话"], timeout=10) is not None
+if not ok:
+    root = dump()
+    errs = [t for t in all_texts(root) if any(w in t for w in ERR_WORDS) and len(t) < 80]
+    if not on_home(root) and (has_any(["第一章 开端", "开端"], root) or in_reader(root)) and not errs:
+        ok = True
+        notes.append("72b-横屏-EPUB正文：网页正文不在界面树里，按章节名和截图判断（截图 72b）")
 check("72b-横屏-EPUB正文", ok, "横屏 EPUB 翻了一页还是看不到正文")
 set_rotation(0)
 go_home()
@@ -931,15 +1015,18 @@ def last_selection_center():
     """App 日志里最后一次「选中文字」的位置（相对正文区域）换成屏幕坐标：长按会吸附到最近的字，点划线要点在字上"""
     log = adb("logcat", "-d", "-s", "BookNext:I")
     m = None
-    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)", log):
+    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)(?:，容器=(\d+),(\d+))?", log):
         pass
-    top = None
-    for t in re.finditer(r"容器=\d+,(\d+)", log):
-        top = int(t.group(1))
     if not m:
         return None
-    l, t_, r, b = (float(v) for v in m.groups())
-    return (int((l + r) / 2), int((t_ + b) / 2) + (top if top is not None else 0))
+    l, t_, r, b = (float(v) for v in m.groups()[:4])
+    # 位置和长按菜单一样是相对阅读区（容器）的：加上同一行日志里的「容器=x,y」（App 自 run 59 起记录）。
+    # run 56 没有这个值（当 0，点高了约 117 像素，点到上一行的注释）；run 58 加的是正文网页的位置（点低了约 117 像素）
+    ox, oy = (int(m.group(5)), int(m.group(6))) if m.group(5) is not None else (0, 0)
+    # run 60（W1）：这个位置的「下」是错的（例：RectF(383, 1008, 430, 831)，下比上还小），用上下平均点到了字的上方约 90 像素。
+    # 截图核对：字的上沿 = 上 + 容器 y（1008 + 186 ≈ 1194，「必」实际在 1198～1248），所以改为用上沿往下半个字（字近似方块，取字宽的一半）
+    top = max(t_, b)
+    return (int((l + r) / 2) + ox, int(top + (r - l) / 2) + oy)
 
 
 def sheet_bounds():
@@ -979,7 +1066,11 @@ def long_press(p, ms=1500):
 def body_point(words=("天下大势", "开篇第一句话")):
     hide_toolbar()
     for w in words:
-        n = find_node(text=w, contains=True) or find_node(desc=w, contains=True)
+        # 不能写成 a or b：没有子节点的 XML 元素当真假判断是 False，按文字找到了也会被当成没找到，
+        # 结果长按位置退回屏幕中间（run 54 的「80 长按位置 (360, 1200)」就是这样来的）
+        n = find_node(text=w, contains=True)
+        if n is None:
+            n = find_node(desc=w, contains=True)
         if n is not None:
             x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds", "[0,0][0,0]")))
             if y2 - y1 > 10:
@@ -1030,9 +1121,18 @@ def type_into(p, text):
     time.sleep(1)
 
 
+def keyboard_shown():
+    return "mInputShown=true" in adb("shell", "dumpsys", "input_method")
+
+
 def close_sheet():
-    back()
-    time.sleep(1)
+    """关面板：输入框带着键盘时，第一下返回只收起键盘（run 56 的 96 之后面板没关，97、98 长按落在面板上被跳过），
+    所以按到键盘收起、阅读助手 / AI 读书面板都不在了为止，最多 3 下。没有面板时和以前一样只按 1 下。"""
+    for _ in range(3):
+        back()
+        time.sleep(1)
+        if not keyboard_shown() and find_node(desc="阅读助手") is None and find_node(desc="AI 读书") is None:
+            break
 
 
 def no_system_menu():
@@ -1069,14 +1169,25 @@ if ok:
     tap(c, 2.5)
     check("83-点颜色划线", c is not None and not menu_open(2), "找不到黄色按钮，或划线后菜单没关")
     shot("83b-划线后正文")
-    toolbar_tool("83c-笔记面板里有划线", "笔记", ["黄 · 重点"])
+    toolbar_tool("83c-笔记面板里有划线", "笔记", ["黄 · 重点"], then_back=False)
+    # 第 3 轮：笔记面板每条都有「复制（带出处）」
+    cp = find(desc="复制这条笔记（带出处）")
+    check("83d-笔记面板-复制带出处", cp is not None and not record_crash("83d"), "笔记面板里没有「复制这条笔记（带出处）」按钮")
+    tap(cp, 1.5)
+    back()
     # 点已有的划线：同一个菜单，带勾和删除
     hide_toolbar()
     save_dump("84a-点划线前")
     hp = last_selection_center() or pt
-    print("84 点划线位置", hp, "（长按位置", pt, "）")
-    tap(hp, 2.5)
-    d = wait_for(desc="删除划线", timeout=5)
+    d = None
+    # 依次试：按日志算出的字的位置、长按的位置（划线就在长按的那个字上）；没点中时 App 会切换工具栏，先收起再试下一个
+    for i, cand in enumerate([hp, pt] if hp != pt else [pt]):
+        print("84 点划线位置", cand, "（第", i + 1, "次；长按位置", pt, "）", flush=True)
+        tap(cand, 2.5)
+        d = wait_for(desc="删除划线", timeout=5)
+        if d:
+            break
+        hide_toolbar()
     save_dump("84b-点划线后")
     shot("84-点已有划线")
     if d:
@@ -1210,6 +1321,15 @@ if select_text(body_point()):
         save_dump("93-解读")
         shot("93b-AI解读-完成")
         check("93-AI解读-边生成边显示", partial and done is not None, "没看到逐段出现的解读（partial=%s, done=%s）" % (partial, done is not None))
+        # 第 3 轮第二批：解读完整版（一句话结论、追问建议、简要/详细、做金句卡片）
+        if done:
+            time.sleep(4)
+            one = wait_any(["这是假的一句话结论"], timeout=8)
+            fu = sheet_find("假追问一？")
+            check("93c-AI解读-一句话和追问建议", one is not None and fu is not None, "解读完成后没看到「一句话」结论或追问建议")
+            check("93d-AI解读-简要详细和金句卡片", find(text="简要") is not None and find(text="详细") is not None
+                  and sheet_find("做金句卡片") is not None, "解读页里没有「简要 / 详细」或「做金句卡片」")
+            save_dump("93c-解读完整版")
         if done:
             tap(sheet_find("说得更简单"), 1)
             check("94-换问法", wait_any(["更简单的说法"], timeout=15) is not None and wait_any(["【完】"], timeout=10) is not None,
@@ -1255,7 +1375,8 @@ if open_settings():
         shot("100-AI助手设置")
         tap_text("DeepSeek", contains=True, wait=1.5)
         tap(find(desc="展开高级选项"), 1.5)
-        check("100-点卡片自动填地址", wait_any(["https://api.deepseek.com/v1"], timeout=5) is not None, "选 DeepSeek 后接口地址没自动填入")
+        # 第 3 轮第二批按官方文档把 DeepSeek 地址改成了 https://api.deepseek.com（不带 /v1）
+        check("100-点卡片自动填地址", wait_any(["https://api.deepseek.com"], timeout=5) is not None, "选 DeepSeek 后接口地址没自动填入")
         tap_text("连接并测试", wait=3)
         err = wait_any(["还没有填 API Key"], timeout=8)
         check("101-不填Key测试给中文错误", err is not None and not record_crash("101"), "不填 Key 点「连接并测试」没有中文提示")
@@ -1282,6 +1403,20 @@ if select_text(body_point()):
         if not find(desc=f"版式：{name}"):
             warnings.append(f"104-金句卡片：没找到版式「{name}」的图")
         swipe(int(W * 0.8), int(H * 0.55), int(W * 0.2), int(H * 0.55), 300)
+    # 第 3 轮：比例 3:4 / 1:1 / 9:16、显示日期
+    miss = []
+    for r in ["1:1", "9:16", "3:4"]:
+        c = find(desc=f"比例：{r}", contains=True)
+        if c is None:
+            miss.append(r)
+            continue
+        tap(c, 2)
+        shot("104b-金句卡片-比例" + r.replace(":", "x"))
+    dt = find(text="显示日期", contains=True)
+    tap(dt, 1.5)
+    shot("104c-金句卡片-显示日期")
+    check("104b-金句卡片-比例和日期", not miss and dt is not None and not record_crash("104b"), f"缺少比例 {miss} 或「显示日期」")
+    tap(dt, 1.0)  # 换回不显示日期
     adb("shell", "rm", "-rf", "/sdcard/Pictures/BookNext")
     tap_text("保存到相册", wait=4)
     ls = adb("shell", "ls", "/sdcard/Pictures/BookNext")
@@ -1293,6 +1428,316 @@ go_home()
 open_book("106-打开TXT-长按测试", "txtsample.txt", ["txtsample", "第一章", "天下大势"])
 ok = select_text(body_point(("天下大势",)))
 check("106-长按菜单-只有一个（TXT）", ok and no_system_menu(), "TXT 长按后没有我们的菜单，或还有系统菜单")
+go_home()
+
+# ---- 107. 第 3 轮：长按菜单设置改成按住拖动排序（默认顺序：写想法、复制、翻译、AI 解读……）
+if open_settings():
+    tap(scroll_find("长按菜单"), 2)
+    hc = wait_for(desc="按住拖动调整「复制」的位置", timeout=6)
+    ha = find(desc="按住拖动调整「AI 解读」的位置")
+    check("107-长按菜单设置-拖动把手", hc is not None and ha is not None, "长按菜单设置里没有拖动把手")
+    if hc and ha:
+        # 把「复制」拖到「AI 解读」下面一点：应排到「AI 解读」后面
+        swipe(hc[0], hc[1], hc[0], ha[1] + (ha[1] - hc[1]) // 4, 1500)
+        shot("107-长按菜单设置-拖动后")
+        hc2 = find(desc="按住拖动调整「复制」的位置")
+        ha2 = find(desc="按住拖动调整「AI 解读」的位置")
+        check("107b-拖动排序生效", hc2 is not None and ha2 is not None and hc2[1] > ha2[1], f"拖动后顺序没变（复制 {hc2}，AI 解读 {ha2}）")
+        tap_text("恢复默认顺序", wait=1.5)
+    go_home()
+
+# ---- 108～111. 第 3 轮第二批：AI 读书（问这本书 / 本章要点 / 前情提要 / 人物关系），AI 已在 92 连上假服务
+open_book("108-打开EPUB-AI读书", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+time.sleep(4)
+if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=False, timeout=10):
+    shot("108-AI读书")
+    c0 = dict(fake_ai.COUNTS)
+    tap(sheet_find("到目前为止讲了什么？"), 1)
+    ans = wait_any(["答案在这里"], timeout=20)
+    wait_any(["【问书完】"], timeout=15)
+    time.sleep(2)
+    shot("109-问这本书-回答")
+    save_dump("109-问这本书")
+    cite = sheet_find("跳到出处 1", desc=True)
+    check("109-问这本书-回答带出处", ans is not None and fake_ai.COUNTS.get("askbook", 0) > c0.get("askbook", 0) and cite is not None,
+          "问这本书没有回答，或回答下面没有可点的出处")
+    if cite:
+        tap(cite, 3)
+        check("109b-问这本书-点出处回到正文", in_reader() and find(text="问这本书") is None and not record_crash("109b"), "点出处后没有回到正文")
+    if toolbar_tool("110-AI读书-再次打开", "AI", ["问这本书"], then_back=False, timeout=10):
+        check("110-问这本书-历史对话", wait_any(["历史对话（1）"], timeout=5) is not None, "问过一次后历史对话里没有记录")
+        for tab, step in [("本章要点", "111a"), ("前情提要", "111b"), ("人物关系", "111c")]:
+            tap(find(text=tab), 1)
+            ok = wait_any(["【工具完】"], timeout=20) is not None
+            shot(f"{step}-AI读书-{tab}")
+            check(f"{step}-AI读书-{tab}", ok and not record_crash(step), f"「{tab}」没有生成结果")
+        check("111d-人物关系-表格", find(text="假人物") is not None, "人物关系的表格没有画出来")
+        close_sheet()
+go_home()
+
+# ---- 112. AI 助手设置：解读面板里的指令（新建 / 排序 / 删除）
+if open_settings():
+    open_ai_settings()
+    sec = scroll_find("解读面板里的指令")
+    check("112-AI设置-指令管理", sec is not None and scroll_find("新建指令") is not None and find(desc="指令 说得更简单") is not None,
+          "AI 助手设置里没有指令管理")
+    shot("112-AI设置-指令")
+    go_home()
+
+# ---- 127. AI 高级选项（3.0.141 起就有，一直没有测试项）：翻译单独用的模型、简要 / 详细、自定义解读要求、清缓存
+# 用假 AI 服务记下的最后一次请求（fake_ai.LAST）核对：翻译请求用的是单独的模型，解读请求带上了自定义要求和「详细」的字数要求
+if open_settings():
+    open_ai_settings()
+    tap(scroll_find("展开高级选项"), 1.5)
+    # run 60（W3～W5）：打完「翻译用的模型」键盘没收，后面点「详细」「自定义解读要求」都落在键盘上，
+    # 「TESTCUSTOM-history」被打进了「翻译用的模型」（截图 127），所以 127b～127d 测的其实是没设好的状态。
+    # 改为每个输入框单独填、收键盘、读回核对；设置没填上时单独报出来，不和 App 的问题混在一起
+    ok_tm = fill_field("翻译用的模型", "fake-mini")
+    hide_keyboard()
+    tap(scroll_find_visible("详细"), 1.5)
+    ok_cp = fill_field("自定义解读要求", "TESTCUSTOM-history")
+    ok_tm = ok_tm and fill_field("翻译用的模型", "fake-mini")  # 再核对一次，确认没被后面的输入改掉
+    if not (ok_tm and ok_cp):
+        warnings.append(f"127-前置设置：没填上（翻译用的模型={ok_tm}，自定义解读要求={ok_cp}），127b～127d 结果不算数")
+        print(f"[警告] 127-前置设置：翻译用的模型={ok_tm}，自定义解读要求={ok_cp}", flush=True)
+    hide_keyboard()
+    clr = scroll_find("清除本机缓存的 AI 结果", contains=True)
+    tap(clr, 2)
+    shot("127-AI高级选项")
+    check("127-清除缓存", clr is not None and wait_any(["（0 条）"], timeout=6) is not None and not record_crash("127"),
+          "高级选项里点「清除本机缓存的 AI 结果」后没变成 0 条，或闪退了")
+    go_home()
+    open_book("127b-高级选项-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+    if select_text(body_point()):
+        # 长按只选中一个字，翻译页签会变成「查词」，发出去的是查词请求（run 60 的 127b 读的是「翻译」请求，所以是 None）。
+        # 查词和翻译都用「翻译用的模型」（AiEngine.translator()），先清掉旧记录，再看这次发出去的是哪一种
+        fake_ai.LAST.pop("translate", None)
+        fake_ai.LAST.pop("lookup", None)
+        menu_action("翻译")
+        wait_any(["【译文】", "fake translation", "【查词】"], timeout=20)
+        time.sleep(1)
+        tr = fake_ai.LAST.get("translate") or fake_ai.LAST.get("lookup") or {}
+        check("127b-翻译用单独的模型", tr.get("model") == "fake-mini", "翻译 / 查词请求用的模型是 %s，不是「翻译用的模型」里填的 fake-mini" % tr.get("model"))
+        tap(find(text="解读"), 2)
+        wait_any(["这是假的一句话结论"], timeout=25)
+        ex = fake_ai.LAST.get("explain", {}).get("text", "")
+        check("127c-解读带上自定义要求", "TESTCUSTOM-history" in ex, "解读请求里没有「自定义解读要求」的内容")
+        check("127d-解读按详细的字数要求", "500～800" in ex, "选了「详细」，解读请求里没有详细的字数要求")
+        close_sheet()
+    else:
+        check("127b-翻译用单独的模型", False, "长按没出现菜单")
+    go_home()
+    # 改回去，免得影响后面的测试
+    if open_settings():
+        open_ai_settings()
+        tap(scroll_find("展开高级选项"), 1.5)
+        fill_field("翻译用的模型", "")
+        hide_keyboard()
+        tap(scroll_find_visible("简要"), 1.5)
+        fill_field("自定义解读要求", "")
+        hide_keyboard()
+        go_home()
+
+# ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
+if open_settings():
+    open_ai_settings()
+    sec = scroll_find("离线翻译")
+    acc = scroll_find("更准确版", contains=True)
+    shot("118-AI设置-离线翻译")
+    check("118-AI设置-离线翻译一节", sec is not None and acc is not None, "AI 助手设置里没有「离线翻译」或更准确版")
+    check("118b-两个版本都在（102 种语言）", scroll_find("标准版", contains=True) is not None and find(text="102 种语言", contains=True) is not None,
+          "离线翻译里没有标准版，或没写支持 102 种语言")
+    check("118c-离线翻译引擎已编进安装包", find(text="这个版本的安装包里没有离线翻译引擎", contains=True) is None,
+          "安装包里没有离线翻译的原生库 libbnmt.so")
+    check("118d-离线翻译设置不闪退", not record_crash("118"), "打开离线翻译设置时闪退")
+    go_home()
+
+open_book("119-离线翻译-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+if select_text(body_point()):
+    menu_action("翻译")
+    wait_any(["阅读助手"], timeout=8)
+    tap(scroll_find("离线翻译"), 2)
+    # 没下载模型：自动换下一个引擎，并说明原因
+    hint = wait_any(["还没有下载离线翻译模型"], timeout=20)
+    shot("119-离线翻译-没下载时回退")
+    check("119-选离线翻译但没下载时自动回退并说明", hint is not None and not record_crash("119"),
+          "选「离线翻译」但没下载模型时，没有说明原因或闪退了")
+    # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）。原来这里误调了设置页的 open_ai_settings（run 60 日志「进 AI 助手设置失败」），
+    # 应该在翻译面板里点「AI 助手」这个引擎
+    # run 62：上下拖着找会把引擎那一行拖出屏幕；引擎按钮就在刚点的「离线翻译」旁边，先原地找，再在面板里往上拖着找
+    eng = find(text="AI 助手") or sheet_find("AI 助手")
+    if eng:
+        tap(eng, 2)
+    else:
+        print("120：翻译面板里没找到「AI 助手」引擎按钮", flush=True)
+    check("120-切换翻译引擎不闪退", not record_crash("120"), "切换翻译引擎时闪退")
+    close_sheet()
+else:
+    check("119-选离线翻译但没下载时自动回退并说明", False, "长按没出现菜单")
+go_home()
+
+# ---- 121～125. 第 3 轮第五批：本机 AI（Gemma 4）和「自己下载模型」导入
+# 模型有 2～4 GB，虚拟手机不真下载，只测：设置里有这一节、说明页信息齐全、重新扫描不闪退、
+# 打开「用本机模型」但没下载时解读页给出说明，最后把开关关回去（不影响后面的测试）
+def guide_find(text, desc=False, contains=True, tries=6):
+    """在「自己下载模型」说明页（全屏面板）里往下找"""
+    for _ in range(tries):
+        p = find(desc=text, contains=contains) if desc else find(text=text, contains=contains)
+        if p and p[1] < H * 0.92:
+            return p
+        swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.45))
+    return None
+
+
+if open_settings():
+    open_ai_settings()
+    sec = scroll_find("本机模型设置")
+    e4b = scroll_find("Gemma 4 E4B", contains=True)
+    shot("121-AI设置-本机模型")
+    check("121-AI设置-本机模型一节", sec is not None and e4b is not None, "AI 助手设置里没有「本机模型（离线）」或 Gemma 4 E4B")
+    check("121b-两个本机模型都在", scroll_find("Gemma 4 E2B", contains=True) is not None, "本机模型里没有 Gemma 4 E2B")
+    # 打开「用本机模型」：模型没下载，应提示还没下载或导入
+    sw = scroll_find("用本机模型")
+    tap(sw, 2)
+    check("121c-打开本机模型-没下载时提示", wait_any(["还没下载或导入"], timeout=6) is not None and not record_crash("121c"),
+          "打开「用本机模型」后没有提示模型还没下载，或闪退了")
+    # 本机模型的说明页
+    g = scroll_find("本机模型：自己下载模型 说明")
+    tap(g, 2)
+    ok = wait_any(["gemma-4-E4B-it.litertlm"], timeout=8)
+    save_dump("122-本机模型-说明页")
+    shot("122-本机模型-自己下载说明")
+    check("122-本机模型说明页-文件名", ok is not None, "说明页里没有准确文件名 gemma-4-E4B-it.litertlm")
+    check("122b-本机模型说明页-sha256和下载页",
+          guide_find("0b2a8980ce155fd97673d8e820b4d29d") is not None and guide_find("modelscope.cn/models/litert-community") is not None,
+          "说明页里缺 sha256 或魔搭下载页")
+    check("122c-本机模型说明页-文件夹", guide_find("Download/BookNext/models") is not None, "说明页里没写放到哪个文件夹")
+    r = guide_find("说明页 重新扫描", desc=True, contains=False)
+    tap(r, 2)
+    check("123-说明页重新扫描不闪退", r is not None and not record_crash("123"), "说明页里没有「重新扫描」或点了闪退")
+    check("123b-没授权文件夹时提示", wait_any(["还没有授权模型文件夹"], timeout=6) is not None, "没授权文件夹时点重新扫描没有提示")
+    # 离线翻译的说明页（同一套）
+    # run 62：本机模型的说明页（全屏面板）这时还开着，先关掉再找离线翻译的按钮（否则点到的是面板，说明页没打开）
+    for _ in range(3):
+        if find(desc="自己下载模型说明") is None:
+            break
+        back()
+        time.sleep(1.5)
+    ok2 = None
+    for _ in range(2):
+        g2 = scroll_find_visible("离线翻译：自己下载模型 说明")
+        tap(g2, 2)
+        ok2 = wait_any(["Hy-MT3-1.8B-Q8_0.gguf"], timeout=8)
+        if ok2 or g2 is None:
+            break
+    shot("124-离线翻译-自己下载说明")
+    check("124-离线翻译说明页-文件名", ok2 is not None, "离线翻译说明页里没有 Hy-MT3-1.8B-Q8_0.gguf")
+    check("124b-离线翻译说明页-只认gguf", guide_find(".gguf 文件") is not None, "离线翻译说明页没写只认 .gguf")
+    r2 = guide_find("说明页 重新扫描", desc=True, contains=False)
+    tap(r2, 2)
+    check("124c-离线翻译重新扫描不闪退", not record_crash("124c"), "离线翻译说明页点重新扫描闪退")
+    go_home()
+
+    # 解读：选了本机模型但没下载 → 解读页说明「本机模型还没准备好」，不闪退
+    open_book("125-本机模型-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
+    if select_text(body_point()):
+        menu_action("AI 解读")
+        hint = wait_any(["本机模型还没准备好"], timeout=10)
+        shot("125-本机模型没下载-解读页")
+        check("125-本机模型没下载时解读页有说明", hint is not None and not record_crash("125"), "选了本机模型但没下载时，解读页没有说明或闪退了")
+        close_sheet()
+    else:
+        check("125-本机模型没下载时解读页有说明", False, "长按没出现菜单")
+    go_home()
+    # 关回去：后面的测试用在线（假）AI 服务
+    if open_settings():
+        open_ai_settings()
+        # run 62：开关在屏幕最下面（手势条那里），点了没反应；要滚到屏幕中间再点
+        tap(scroll_find_visible("用本机模型"), 2)
+        check("125b-关掉本机模型", wait_any(["现在用：在线服务"], timeout=6) is not None, "关掉「用本机模型」后没有改回在线服务")
+        go_home()
+
+# ---- 113～117. 第 3 轮第三批：原版 PDF 长按菜单、划线、原版 ⇄ 电子书划线互通
+open_book("113-打开文字版PDF-原版长按", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=40, shoot=False)
+show_toolbar()
+if wait_any(["原版"], timeout=60, contains=False) is not None:
+    tap(find(text="原版"), 4)
+hide_toolbar()
+time.sleep(2)
+# 原版页面是图片，无障碍树里没有文字：在页面上方三分之一处长按（示例 PDF 那里有正文）
+ok = select_text((W // 3, int(H * 0.22)))
+shot("113-原版PDF-长按菜单")
+check("113-原版PDF-长按出现长按菜单", ok and not record_crash("113"), "原版 PDF 长按后没有出现长按菜单")
+if ok:
+    yellow = find(desc="黄 · 重点")
+    tap(yellow, 2)
+    shot("114-原版PDF-划线")
+    check("114-原版PDF-划线不闪退", yellow is not None and not record_crash("114"), "长按菜单里没有颜色按钮，或划线时闪退")
+    # 笔记面板里能看到这条划线（原版也按页码分组）
+    if toolbar_tool("115-原版PDF-笔记面板", "笔记", ["第 "], then_back=False, timeout=8):
+        save_dump("115-原版PDF-笔记")
+        check("115b-原版PDF-笔记里没有未能定位", find(text="未能定位", contains=True) is None, "刚在原版划的线在笔记里显示「未能定位」")
+        close_sheet()
+    # 切到电子书：原版划的线要能在电子书里找到
+    show_toolbar()
+    tap(find(text="电子书"), 6)
+    wait_any(["原版"], timeout=30, contains=False)
+    time.sleep(3)
+    shot("116-电子书形态-原版划线")
+    if toolbar_tool("116-电子书形态-笔记面板", "笔记", ["第 "], then_back=False, timeout=8):
+        save_dump("116-电子书-笔记")
+        check("116-原版划线在电子书里能定位", find(text="未能定位", contains=True) is None and not record_crash("116"),
+              "原版划的线切到电子书后显示「未能定位」")
+        close_sheet()
+    # 切回原版，点刚才的划线：弹出带「删除」的菜单，删掉
+    show_toolbar()
+    tap(find(text="原版"), 4)
+    hide_toolbar()
+    time.sleep(2)
+    adb("shell", "input", "tap", str(W // 3), str(int(H * 0.22)))
+    time.sleep(2)
+    dl = find(desc="删除划线")
+    shot("117-原版PDF-点已有划线")
+    check("117-原版PDF-点已有划线出现删除", dl is not None, "点原版上已有的划线没有出现带「删除」的菜单")
+    tap(dl, 2)
+go_home()
+
+# ---- 126. 英文 PDF 转电子书排版（3.0.142 的修复，一直没在虚拟手机上测）：单词不粘连、脚注变上标、两端对齐、英文 lang
+# 直接读 App 缓存里转好的电子书（files/reflow/<书 id>_r<版本>.epub），比看截图可靠
+import zipfile, io
+open_book("126-英文PDF-打开", "pdfenglish.pdf", ["English Layout Sample", "Chapter One", "franchise"], wait=45)
+time.sleep(6)
+names = [n for n in adb("shell", f"run-as {PKG} ls -t files/reflow").split() if n.endswith(".epub")]
+epub_bytes = b""
+if names:
+    r = subprocess.run(["adb", "exec-out", "run-as", PKG, "cat", f"files/reflow/{names[0]}"], capture_output=True, timeout=60)
+    epub_bytes = r.stdout
+body, css, opf = "", "", ""
+try:
+    z = zipfile.ZipFile(io.BytesIO(epub_bytes))
+    for n in z.namelist():
+        data = z.read(n).decode("utf-8", "replace")
+        if n.endswith((".xhtml", ".html")):
+            body += data
+        elif n.endswith(".css"):
+            css += data
+        elif n.endswith(".opf"):
+            opf += data
+    open(f"{OUT}/126-english.xhtml", "w").write(body[:200000])
+except Exception as e:
+    print("126 读电子书失败：", e, len(epub_bytes))
+plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))
+glued = [w for w in ["four-fold,with", "lost.However", "reform.The", "is,Japan", "mixed:costs"] if w in plain]
+check("126-英文PDF-转成了电子书", bool(body), "没读到 App 转好的英文电子书（files/reflow 里没有，或者读不出来）")
+check("126b-英文PDF-单词不粘连", bool(body) and not glued and "four-fold, with" in plain and "lost. However" in plain,
+      "转出来的电子书里单词还粘着：%s" % glued)
+check("126c-英文PDF-脚注变上标", bool(body) and ("⁶" in plain or "<sup>6</sup>" in body) and "everywhere.6 Franchised" not in plain,
+      "脚注编号没有变成上标（还混在正文里）")
+check("126d-英文PDF-两端对齐和英文", "justify" in (css + body) and ('lang="en"' in (opf + body) or "<dc:language>en" in opf),
+      "转出来的电子书没有两端对齐样式，或语言没标成英文")
+# 中文书不受影响：中文 EPUB 正文照常显示（中文 PDF 的语言判断由单元测试 ReflowLayoutTest 覆盖，示例 PDF 不嵌中文字体）
+go_home()
+open_book("126e-中文排版不变-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], wait=30)
 go_home()
 
 finish()

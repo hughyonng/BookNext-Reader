@@ -28,10 +28,22 @@ data class AiConfig(
     /** concise / medium / detailed */
     val detail: String = "medium",
     val customPrompt: String = "",
+    /** AI 来源选的是「本机模型（离线）」（第 3 轮第 8 项）；false = 在线服务 */
+    val local: Boolean = false,
+    /** 选的本机模型已经下载 / 导入好、校验过 */
+    val localReady: Boolean = false,
+    /** 选的本机模型名字，例如「Gemma 4 E4B」 */
+    val localLabel: String = "",
 ) {
-    /** 能不能直接用（不保证一定能连上） */
-    val usable: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || !provider.needsKey)
+    /** 在线服务配置齐不齐（不保证一定能连上） */
+    val cloudUsable: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || !provider.needsKey)
+
+    /** 现在能不能用 AI：选了本机模型时看模型是否就绪，否则看在线服务配置 */
+    val usable: Boolean get() = if (local) localReady else cloudUsable
     val effectiveTranslateModel: String get() = translateModel.ifBlank { model }
+
+    /** 给用户看的「现在用的是谁」，例如「本机模型 · Gemma 4 E4B」或「硅基流动 · Qwen…」 */
+    val engineLabel: String get() = if (local) "本机模型 · $localLabel" else "${provider.name} · $model"
 }
 
 /**
@@ -64,6 +76,9 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         connected = prefs.getBoolean("p.${p.id}.ok", false),
         detail = prefs.getString("detail", "medium") ?: "medium",
         customPrompt = prefs.getString("custom", "") ?: "",
+        local = prefs.getBoolean("local.use", false),
+        localReady = localReadyIds().contains(com.booknext.app.localai.LocalModels.chosen(localModelId).id),
+        localLabel = com.booknext.app.localai.LocalModels.chosen(localModelId).label,
     )
 
     fun selectProvider(p: AiProvider) {
@@ -109,15 +124,70 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("target", "auto") ?: "auto"
         set(v) { prefs.edit().putString("target", v).apply() }
 
-    /** 翻译引擎：ai / google */
+    /** 翻译引擎：ai / offline / google */
     var engine: String
         get() = prefs.getString("engine", "ai") ?: "ai"
         set(v) { prefs.edit().putString("engine", v).apply() }
+
+    // ── 离线翻译（第 3 轮第 7 项）──
+    /** 优先用离线翻译（没网、坐飞机时也能翻）：顺序变成 离线 → AI → 谷歌 */
+    var preferOffline: Boolean
+        get() = prefs.getBoolean("offline.prefer", false)
+        set(v) { prefs.edit().putBoolean("offline.prefer", v).apply() }
+
+    /** 允许用移动数据下载离线模型（默认只在 Wi-Fi 下载） */
+    var offlineAllowMetered: Boolean
+        get() = prefs.getBoolean("offline.metered", false)
+        set(v) { prefs.edit().putBoolean("offline.metered", v).apply() }
+
+    /** 选用的离线模型 id（见 OfflineModels） */
+    var offlineModelId: String?
+        get() = prefs.getString("offline.model", null)
+        set(v) { prefs.edit().putString("offline.model", v).apply() }
+
+    // ── 本机 AI（第 3 轮第 8 项）──
+    /** 用本机模型（离线）代替在线服务：解读、问书、章节工具、追问、查词、AI 翻译都走本机 */
+    fun setUseLocal(v: Boolean) {
+        prefs.edit().putBoolean("local.use", v).apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    /** 选用的本机模型 id（见 LocalModels）；改了以后刷新「能不能用」 */
+    var localModelId: String?
+        get() = prefs.getString("local.model", null)
+        set(v) { prefs.edit().putString("local.model", v).apply(); _config.value = configFor(_config.value.provider) }
+
+    /** 已经下载 / 导入好、校验过的本机模型（由本机模型管理器维护） */
+    fun localReadyIds(): Set<String> = (prefs.getString("local.ready", "") ?: "").split('|').filter { it.isNotBlank() }.toSet()
+
+    fun setLocalReady(id: String, ready: Boolean) {
+        val cur = localReadyIds()
+        val next = if (ready) cur + id else cur - id
+        if (next == cur) return
+        prefs.edit().putString("local.ready", next.sorted().joinToString("|")).apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    /** 允许用移动数据下载本机模型（默认只在 Wi-Fi 下载；模型有 2～4 GB） */
+    var localAllowMetered: Boolean
+        get() = prefs.getBoolean("local.metered", false)
+        set(v) { prefs.edit().putBoolean("local.metered", v).apply() }
+
+    /** 显卡算不了（之前试过失败）：之后直接用处理器，不再每次先试显卡；设置里可以「再试显卡」 */
+    var localGpuBroken: Boolean
+        get() = prefs.getBoolean("local.gpu_broken", false)
+        set(v) { prefs.edit().putBoolean("local.gpu_broken", v).apply() }
 
     /** 「用其他应用」里固定到前面的 App（组件名） */
     var pinnedApps: List<String>
         get() = (prefs.getString("pinned", "") ?: "").split('|').filter { it.isNotBlank() }
         set(v) { prefs.edit().putString("pinned", v.distinct().joinToString("|")).apply() }
+
+    /** 解读面板里的「简要 / 详细」：没选过时按旧的「解读详细程度」推一个 */
+    var explainDepth: String
+        get() = prefs.getString("depth", null)
+            ?: if (prefs.getString("detail", "medium") == "detailed") "detailed" else "brief"
+        set(v) { prefs.edit().putString("depth", v).apply() }
 
     companion object {
         const val PREFS = "ai_assistant"

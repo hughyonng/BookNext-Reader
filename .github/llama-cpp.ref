@@ -1,0 +1,5 @@
+# 离线翻译用的 llama.cpp 源码版本（GitHub Actions 按这里拉取并缓存，源码不进仓库）。
+# 换版本时只改这里和 app/src/main/java/com/booknext/app/offline/OfflineModels.kt 的 BUILT_LLAMA_REF（单元测试会核对两处一致）。
+# 当前：ggml-org/llama.cpp 主线正式版 v1.0.0（b12359），支持混元 hunyuan-dense 架构；Hy-MT3 官方说明就是用主线编译。
+repo=https://github.com/ggml-org/llama.cpp.git
+ref=b1b770d90d94cad9e9ea5b993bdbc383a522fb28

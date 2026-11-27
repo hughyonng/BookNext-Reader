@@ -43,7 +43,23 @@ data class PdfSwitch(
     /** 正在转换：0～1 */
     val progress: Float? = null,
     val onToggle: () -> Unit = {},
+    /** 按钮上显示的字（扫描版还没识别完时是「识别文字」）；null 用默认的「电子书 / 原版」 */
+    val label: String? = null,
 )
+
+/** 扫描版 PDF 的文字识别：进度和操作（阅读页、识别面板用） */
+data class PdfOcrUi(
+    /** 这本 PDF 需要识别（扫描版，或文字层是乱码） */
+    val needed: Boolean,
+    val done: Int,
+    val total: Int,
+    val running: Boolean,
+    val error: String? = null,
+    val start: () -> Unit = {},
+    val pause: () -> Unit = {},
+) {
+    val complete: Boolean get() = total > 0 && done >= total
+}
 
 /**
  * 阅读页各部分共享的状态和操作（由 ReaderScreen 提供），
@@ -76,6 +92,36 @@ class ReaderBridge(
     val searchVariants: (String) -> List<String>,
     /** 长按菜单的动作（见 SelectionMenu.kt） */
     val selection: SelectionHandlers? = null,
+    /** 听书：当前句、进度、高亮 / 跟随开关（EPUB 用来高亮和翻页跟随） */
+    val tts: TtsBridge? = null,
+    /**
+     * 工具栏当前开着的面板（目录 / 听书 / Aa / 笔记）。放在阅读页外层保存：
+     * 繁简转换完成、换成转换后的文件时阅读页会重建，面板仍然保持打开。
+     */
+    val panel: androidx.compose.runtime.MutableState<String?>? = null,
+    /** PDF：电子书形态每一节在原版的起始页（从 0 开始），笔记按页分组时用 */
+    val pdfStarts: List<Int> = emptyList(),
+    /** 打开「AI 读书」面板（问这本书、本章要点、前情提要、人物关系）；为 null 时工具栏不显示 AI 按钮 */
+    val openAiBook: (() -> Unit)? = null,
+    /** 扫描版 PDF 的文字识别（不是 PDF 或不需要识别时为 null） */
+    val pdfOcr: PdfOcrUi? = null,
+    /** PDF：在当前形态（原版 / 电子书）里找不到原文的划线 id，笔记面板里标「未能定位」 */
+    val unlocated: Set<String> = emptySet(),
+    /** 阅读页算出哪些划线找不到原文后告诉外层 */
+    val reportUnlocated: (Set<String>) -> Unit = {},
+)
+
+/** 听书相关的状态和操作（来自 TtsController） */
+class TtsBridge(
+    val current: TtsCurrent?,
+    val finished: TtsFinished?,
+    val stats: TtsStats?,
+    val highlight: Boolean,
+    val follow: Boolean,
+    val setHighlight: (Boolean) -> Unit,
+    val setFollow: (Boolean) -> Unit,
+    /** 开始朗读：文字、是否「从这里朗读」、在章 / 书里的位置、发起方标记 */
+    val start: (text: String, fromHere: Boolean, scope: TtsScope?, tag: String) -> Unit,
 )
 
 val LocalReaderBridge = compositionLocalOf<ReaderBridge?> { null }

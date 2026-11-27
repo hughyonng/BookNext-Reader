@@ -1,0 +1,373 @@
+package com.booknext.app.ai
+
+import com.booknext.app.ui.reader.MdBlock
+import com.booknext.app.ui.reader.MdBlocks
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 第 3 轮第二批：AI 解读完整版、问这本书、章节工具、自定义指令、保存对话 */
+class BookCorpusTest {
+    private fun chapters() = listOf(
+        BookChapter(0, "第一回", "贾宝玉衔玉而生。林黛玉进贾府，见过外祖母。"),
+        BookChapter(1, "第二回", "刘姥姥进大观园，闹出许多笑话。众人大笑。"),
+        BookChapter(2, "第三回", "宝玉挨打，众人来探望。"),
+    )
+
+    @Test fun nearPositionFallsBackToRecentlyRead() {
+        val ps = BookCorpus.split(chapters(), 40)
+        // 读到第二回末尾：取已读部分的最后几段，不含第三回（防剧透）
+        val near = BookCorpus.nearPosition(ps, ReadPos(1, 1.0), 2)
+        assertEquals(2, near.size)
+        assertTrue(near.all { it.chapter <= 1 })
+        assertEquals(1, near.last().chapter)
+        // 一段都没读过、没有位置：取开头
+        assertEquals(ps.take(2), BookCorpus.nearPosition(ps, ReadPos(-1, 0.0), 2))
+        assertEquals(ps.take(3), BookCorpus.nearPosition(ps, null, 3))
+        // 边界：空书、k=0
+        assertTrue(BookCorpus.nearPosition(emptyList(), ReadPos(0, 0.5)).isEmpty())
+        assertTrue(BookCorpus.nearPosition(ps, ReadPos(0, 0.5), 0).isEmpty())
+        // 笼统问题关键词检索搜不到，正是要用兜底的场景
+        assertTrue(BookCorpus.search("到目前为止讲了什么？", ps).isEmpty())
+    }
+
+    @Test fun cleanTextDecodesEntities() {
+        assertEquals("a & b “c” 中", BookCorpus.cleanText("a &amp;  b &ldquo;c&rdquo;\n&#20013;"))
+        assertEquals("x", BookCorpus.cleanText("  x &#99999999; "))
+        assertEquals("", BookCorpus.cleanText("   "))
+    }
+
+    @Test fun splitKeepsAllTextAndBreaksAtSentenceEnd() {
+        val text = "一二三四五六七八九。".repeat(100)
+        val ps = BookCorpus.split(listOf(BookChapter(0, "", text)), 360)
+        assertEquals(text, ps.joinToString("") { it.text })
+        assertTrue(ps.all { it.text.length <= 360 + 180 })
+        assertTrue(ps.dropLast(1).all { it.text.endsWith("。") })
+        assertEquals(ps.indices.toList(), ps.map { it.id })
+        assertEquals(0.0, ps.first().progression, 1e-9)
+    }
+
+    @Test fun splitSkipsEmptyChaptersAndRejectsTinySize() {
+        assertTrue(BookCorpus.split(listOf(BookChapter(0, "", "  "))).isEmpty())
+        assertTrue(BookCorpus.split(emptyList()).isEmpty())
+        val failed = runCatching { BookCorpus.split(chapters(), 10) }.isFailure
+        assertTrue(failed)
+    }
+
+    @Test fun spoilerGuardOnlyKeepsReadPassages() {
+        val ps = BookCorpus.split(chapters())
+        val pos = ReadPos(1, 0.0)
+        val read = BookCorpus.readOnly(ps, pos)
+        assertTrue(read.all { it.chapter <= 1 })
+        assertTrue(read.any { it.chapter == 1 })
+        assertFalse(read.any { it.chapter == 2 })
+        assertEquals(ps, BookCorpus.readOnly(ps, null))
+        assertFalse(BookCorpus.isRead(ps.last(), ReadPos(0, 1.0)))
+    }
+
+    @Test fun tokensChineseBigramsAndWords() {
+        assertEquals(listOf("红楼", "楼梦"), BookCorpus.tokens("红楼梦"))
+        assertEquals(listOf("人"), BookCorpus.tokens("人"))
+        assertEquals(listOf("hello", "world", "cat"), BookCorpus.tokens("Hello, World! the cat"))
+        assertEquals(listOf("2026"), BookCorpus.tokens("2026"))
+        assertTrue(BookCorpus.tokens("？！，。").isEmpty())
+        assertFalse("什么" in BookCorpus.tokens("这是什么"))
+    }
+
+    @Test fun searchRanksRelevantPassageFirst() {
+        val ps = BookCorpus.split(chapters())
+        assertEquals(0, BookCorpus.search("林黛玉进贾府", ps).first().chapter)
+        assertEquals(1, BookCorpus.search("刘姥姥", ps).first().chapter)
+        assertTrue(BookCorpus.search("火星探测器", ps).isEmpty())
+        assertTrue(BookCorpus.search("", ps).isEmpty())
+        assertTrue(BookCorpus.search("宝玉", emptyList()).isEmpty())
+        assertEquals(1, BookCorpus.search("宝玉", ps, 1).size)
+        // 防剧透：只在第一回里搜，第三回的「宝玉挨打」不会出现
+        val guarded = BookCorpus.search("宝玉挨打", BookCorpus.readOnly(ps, ReadPos(0, 1.0)))
+        assertTrue(guarded.all { it.chapter == 0 })
+    }
+
+    private fun hundreds(n: Int) = (0 until n).map { Passage(it, 0, "", it * 100, "字".repeat(100), n * 100) }
+
+    @Test fun sampleEvenlyRespectsBudgetAndOrder() {
+        val ps = hundreds(10)
+        val s = BookCorpus.sampleEvenly(ps, 300)
+        assertEquals(listOf(0, 3, 6), s.map { it.id })
+        assertTrue(s.sumOf { it.text.length } <= 300)
+        assertEquals(ps, BookCorpus.sampleEvenly(ps, 5000))
+        assertTrue(BookCorpus.sampleEvenly(emptyList(), 100).isEmpty())
+        assertTrue(BookCorpus.sampleEvenly(ps, 0).isEmpty())
+    }
+
+    @Test fun recapKeepsMostRecentPassage() {
+        val r = BookCorpus.recapMaterial(hundreds(10), 400)
+        assertEquals(9, r.last().id)
+        assertEquals(listOf(0, 3, 6, 9), r.map { it.id })
+        assertTrue(BookCorpus.recapMaterial(emptyList(), 400).isEmpty())
+    }
+
+    @Test fun chapterMaterialStopsAtReadPosition() {
+        val ps = hundreds(10)
+        val m = BookCorpus.chapterMaterial(ps, 0, ReadPos(0, 0.5), 10_000)
+        assertTrue(m.all { it.progression <= 0.5 })
+        assertEquals(6, m.size)
+        assertEquals(10, BookCorpus.chapterMaterial(ps, 0, null, 10_000).size)
+        assertTrue(BookCorpus.chapterMaterial(ps, 3, null, 10_000).isEmpty())
+    }
+
+    @Test fun txtBlocksAndPositions() {
+        val lines = (0 until 250).map { "第 $it 行。" }
+        val ch = BookCorpus.txtChapters(lines, listOf(0 to "第一章", 130 to "第二章"), 120)
+        assertEquals(3, ch.size)
+        assertEquals(listOf("第一章", "第一章", "第二章"), ch.map { it.title })
+        assertTrue(ch[0].text.startsWith("第 0 行。"))
+        val pos = BookCorpus.txtPos(130, 120)
+        assertEquals(1, pos.chapter)
+        assertEquals(130, BookCorpus.txtLine(pos.chapter, pos.progression, 250, 120))
+        assertEquals(249, BookCorpus.txtLine(9, 1.0, 250, 120))
+        assertEquals(0, BookCorpus.txtLine(0, 0.0, 0, 120))
+        assertEquals("开头", BookCorpus.txtChapters(listOf("a"), emptyList()).first().title)
+    }
+}
+
+class AiCorpusTest {
+    @Test fun publishPositionTitlesAndClear() {
+        AiCorpus.clear()
+        AiCorpus.publish("book1", listOf(BookChapter(0, "", "甲&amp;乙。", "ch1.xhtml"), BookChapter(1, "", "丙。")))
+        val s = AiCorpus.state.value
+        assertNotNull(s)
+        assertEquals("甲&乙。", s!!.chapters[0].text)
+        assertEquals("第 1 节", s.chapterTitle(0))
+        assertEquals("ch1.xhtml", s.href(0))
+        assertEquals("", s.href(1))
+        AiCorpus.setTitles(mapOf(0 to "楔子"))
+        assertEquals("楔子", AiCorpus.state.value!!.chapterTitle(0))
+        assertEquals("楔子", AiCorpus.state.value!!.passages.first().title)
+        AiCorpus.position(1, 1.7)
+        assertEquals(ReadPos(1, 1.0), AiCorpus.state.value!!.pos)
+        AiCorpus.clear("other")
+        assertNotNull(AiCorpus.state.value)
+        AiCorpus.clear("book1")
+        assertNull(AiCorpus.state.value)
+    }
+
+    @Test fun unavailableGeneratorFails() = runBlocking {
+        val chunks = UnavailableGenerator("没连接").stream(emptyList()).toList()
+        assertEquals(listOf<AiChunk>(AiChunk.Failed("没连接", false)), chunks)
+    }
+}
+
+class ReadPromptsTest {
+    @Test fun detectKinds() {
+        assertEquals(ContentKind.FOREIGN, ReadPrompts.detectKind("To be, or not to be, that is the question."))
+        assertEquals(ContentKind.CLASSICAL, ReadPrompts.detectKind("学而时习之，不亦说乎？有朋自远方来，不亦乐乎？"))
+        assertEquals(ContentKind.CLASSICAL, ReadPrompts.detectKind("床前明月光，疑是地上霜。举头望明月，低头思故乡。"))
+        assertEquals(ContentKind.NOVEL, ReadPrompts.detectKind("“你来了？”他笑道。“我等你很久了。”她说道。"))
+        assertEquals(ContentKind.NONFICTION, ReadPrompts.detectKind("因此，市场的本质是一种信息机制，经济学家认为价格反映了供求。"))
+        assertEquals(ContentKind.GENERAL, ReadPrompts.detectKind("今天天气很好"))
+        assertEquals(ContentKind.GENERAL, ReadPrompts.detectKind("   "))
+        assertEquals(ContentKind.NOVEL, ReadPrompts.detectKind("他走了。", title = "三国演义"))
+    }
+
+    @Test fun verseNeedsEvenShortLines() {
+        assertTrue(ReadPrompts.isVerse("白日依山尽，黄河入海流。"))
+        assertFalse(ReadPrompts.isVerse("白日依山尽"))
+        assertFalse(ReadPrompts.isVerse("我们今天去了公园，玩得很开心。"))
+    }
+
+    @Test fun explainMessagesFormat() {
+        val ctx = Prompts.BookCtx("红楼梦", "曹雪芹", "第三回", "前文".repeat(1000), "所在段落")
+        val msgs = ReadPrompts.explainMessages("满纸荒唐言", ctx, ContentKind.CLASSICAL, ExplainDepth.DETAILED, "多讲背景")
+        assertEquals(2, msgs.size)
+        val sys = msgs[0].content
+        val user = msgs[1].content
+        assertTrue(sys.contains("不透露"))
+        assertTrue(sys.contains("多讲背景"))
+        assertTrue(user.contains("《红楼梦》"))
+        assertTrue(user.contains("**一句话**"))
+        assertTrue(user.contains(ReadPrompts.FOLLOW_MARK))
+        assertTrue(user.contains(ReadPrompts.angles(ContentKind.CLASSICAL)))
+        assertTrue(user.contains("500～800"))
+        assertTrue(user.contains("【所在段落】"))
+        // 前文最多约 1500 字
+        assertTrue(user.length < 2500)
+        val brief = ReadPrompts.explainMessages("x", Prompts.BookCtx(), ContentKind.GENERAL, ExplainDepth.BRIEF)
+        assertTrue(brief[1].content.contains("220 字"))
+        assertFalse(brief[0].content.contains("长期要求"))
+    }
+
+    @Test fun parseAnswerSplitsParts() {
+        val raw = "**一句话**：人生在于选择。\n\n**人物**\n内容A\n\n【追问】\n- 问题一？\n- 问题二？\n3. 问题三？\n- 问题四"
+        val p = ReadPrompts.parseAnswer(raw)
+        assertEquals("人生在于选择。", p.oneLine)
+        assertTrue(p.body.startsWith("**人物**"))
+        assertFalse(p.body.contains("追问"))
+        assertEquals(listOf("问题一？", "问题二？", "问题三？"), p.followUps)
+    }
+
+    @Test fun parseAnswerVariants() {
+        val p = ReadPrompts.parseAnswer("**一句话：**要点\n正文\n**追问**：\n1、甲问题\n2）乙问题")
+        assertEquals("要点", p.oneLine)
+        assertEquals("正文", p.body)
+        assertEquals(listOf("甲问题", "乙问题"), p.followUps)
+        val none = ReadPrompts.parseAnswer("只有正文")
+        assertEquals("", none.oneLine)
+        assertEquals("只有正文", none.body)
+        assertTrue(none.followUps.isEmpty())
+        assertEquals(ParsedAnswer("", "", emptyList()), ReadPrompts.parseAnswer(""))
+    }
+
+    @Test fun visiblePartHidesFollowUps() {
+        assertEquals("abc", ReadPrompts.visiblePart("abc\n【追"))
+        assertEquals("abc", ReadPrompts.visiblePart("abc\n【追问】\n- x"))
+        assertEquals("abc", ReadPrompts.visiblePart("abc"))
+    }
+
+    @Test fun followUpMessagesAppendQuestion() {
+        val h = listOf(ChatMessage("system", "s"), ChatMessage("user", "u"), ChatMessage("assistant", "a"))
+        val m = ReadPrompts.followUpMessages(h, " 为什么？ ")
+        assertEquals(4, m.size)
+        assertTrue(m.last().content.startsWith("为什么？"))
+        assertTrue(ReadPrompts.instructionMessages(h, "说简单点").last().content.contains(ReadPrompts.FOLLOW_MARK))
+    }
+
+    @Test fun citationsParsed() {
+        assertEquals(listOf(1, 3, 2), ReadPrompts.citations("如[1]所说，又见【3】和[2,5]、[1]", 4))
+        assertEquals(listOf(2, 4), ReadPrompts.citations("[2、4]", 4))
+        assertTrue(ReadPrompts.citations("没有引用", 4).isEmpty())
+        assertTrue(ReadPrompts.citations("[1]", 0).isEmpty())
+    }
+
+    @Test fun askBookMessagesGuardAndHistory() {
+        val ps = BookCorpus.split(listOf(BookChapter(0, "第一回", "林黛玉进贾府。")))
+        val history = (1..6).map { "问$it" to "答$it" }
+        val m = ReadPrompts.askBookMessages("红楼梦", "曹雪芹", "黛玉是谁", ps, history, spoilerGuard = true)
+        assertEquals(1 + 8 + 1, m.size)
+        assertTrue(m[0].content.contains("绝对不要提后面"))
+        assertEquals("问3", m[1].content)
+        assertTrue(m.last().content.contains("[1]（第一回）林黛玉进贾府。"))
+        assertTrue(m.last().content.contains("【问题】\n黛玉是谁"))
+        val open = ReadPrompts.askBookMessages("", "", "q", emptyList(), emptyList(), spoilerGuard = false)
+        assertFalse(open[0].content.contains("绝对不要提后面"))
+        assertTrue(open.last().content.contains("没有检索到相关段落"))
+    }
+
+    @Test fun toolMessagesIncludeMaterial() {
+        val ps = BookCorpus.split(listOf(BookChapter(0, "第一回", "林黛玉进贾府。")))
+        for (t in ReadPrompts.Tool.entries) {
+            val m = ReadPrompts.toolMessages(t, "红楼梦", "", "第一回", ps)
+            assertTrue(m.last().content.contains("林黛玉进贾府。"))
+        }
+        assertTrue(ReadPrompts.toolMessages(ReadPrompts.Tool.RECAP, "", "", "", ps).last().content.contains("不要提后面"))
+        assertTrue(ReadPrompts.toolMessages(ReadPrompts.Tool.PEOPLE, "", "", "", ps).last().content.contains("表格"))
+    }
+
+    @Test fun depthFromKey() {
+        assertEquals(ExplainDepth.DETAILED, ExplainDepth.of("detailed"))
+        assertEquals(ExplainDepth.BRIEF, ExplainDepth.of(null))
+        assertEquals(ExplainDepth.BRIEF, ExplainDepth.of("nope"))
+    }
+}
+
+class AiInstructionsTest {
+    @Test fun decodeFallsBackToBuiltins() {
+        assertEquals(AiInstructions.BUILTIN, AiInstructions.decode(null))
+        assertEquals(AiInstructions.BUILTIN, AiInstructions.decode(""))
+        assertEquals(AiInstructions.BUILTIN, AiInstructions.decode("not json"))
+        assertTrue(AiInstructions.decode("[]").isEmpty())
+    }
+
+    @Test fun roundTrip() {
+        val list = AiInstructions.upsert(AiInstructions.BUILTIN, null, "考点梳理", "整理成考点")
+        val back = AiInstructions.decode(AiInstructions.encode(list))
+        assertEquals(list, back)
+        assertFalse(back.last().builtin)
+        assertTrue(back.first().builtin)
+    }
+
+    @Test fun decodeSkipsBrokenItems() {
+        val raw = """[{"id":"a","name":"好","prompt":"做"},{"id":"b","name":"","prompt":"x"},{"name":"无id","prompt":"x"},{"id":"a","name":"重复","prompt":"y"}]"""
+        val l = AiInstructions.decode(raw)
+        assertEquals(listOf("a"), l.map { it.id })
+    }
+
+    @Test fun validateRules() {
+        val l = AiInstructions.BUILTIN
+        assertEquals("请填写名称", AiInstructions.validate(" ", "x", l, null))
+        assertEquals("请填写要 AI 做什么", AiInstructions.validate("名", " ", l, null))
+        assertNotNull(AiInstructions.validate("一二三四五六七八九十一二三", "x", l, null))
+        assertEquals("已经有同名的指令了", AiInstructions.validate("讲讲背景", "x", l, null))
+        assertNull(AiInstructions.validate("讲讲背景", "x", l, "b.background"))
+        val full = (1..AiInstructions.MAX_COUNT).fold(emptyList<AiInstruction>()) { acc, i -> AiInstructions.upsert(acc, null, "n$i", "p") }
+        assertNotNull(AiInstructions.validate("新的", "p", full, null))
+        assertNull(AiInstructions.validate("新的", "p", full, full.first().id))
+    }
+
+    @Test fun editMoveRemoveRestore() {
+        val l = AiInstructions.BUILTIN
+        val edited = AiInstructions.upsert(l, "b.simple", "  更简单 ", " 简单点 ")
+        assertEquals("更简单", edited.first().name)
+        assertEquals("简单点", edited.first().prompt)
+        val moved = AiInstructions.move(l, 0, 99)
+        assertEquals("b.simple", moved.last().id)
+        assertEquals(l, AiInstructions.move(l, -1, 2))
+        assertEquals(l, AiInstructions.move(l, 2, 2))
+        val removed = AiInstructions.remove(l, "b.style")
+        assertEquals(l.size - 1, removed.size)
+        val restored = AiInstructions.restoreBuiltins(removed)
+        assertEquals(l.size, restored.size)
+        assertEquals("b.style", restored.last().id)
+    }
+}
+
+class AiChatsTest {
+    @Test fun roundTripWithCites() {
+        val c = SavedChat("id1", "黛玉是谁", listOf(
+            ChatTurn("黛玉是谁", "林黛玉 [1]", listOf(CiteRef(1, 0, 0.5, "第三回", "林黛玉进贾府"), CiteRef(2, 1, 1.0, "", ""))),
+        ), 123L)
+        val back = AiChats.decode(AiChats.encode(listOf(c)))
+        assertEquals(listOf(c), back)
+    }
+
+    @Test fun decodeGarbage() {
+        assertTrue(AiChats.decode(null).isEmpty())
+        assertTrue(AiChats.decode("{}").isEmpty())
+        assertTrue(AiChats.decode("""[{"id":"x","turns":[]}, 3]""").isEmpty())
+        val one = AiChats.decode("""[{"id":"x","turns":[{"q":"问"}]}]""")
+        assertEquals("问", one.first().title)
+        assertEquals("", one.first().turns.first().answer)
+    }
+
+    @Test fun upsertKeepsNewestFirstAndLimit() {
+        var list = emptyList<SavedChat>()
+        for (i in 1..5) list = AiChats.upsert(list, SavedChat("c$i", "t", listOf(ChatTurn("q", "a")), i.toLong()), keep = 3)
+        assertEquals(listOf("c5", "c4", "c3"), list.map { it.id })
+        list = AiChats.upsert(list, SavedChat("c3", "t", listOf(ChatTurn("q", "a")), 99), keep = 3)
+        assertEquals("c3", list.first().id)
+        assertEquals(3, list.size)
+        assertEquals(2, AiChats.remove(list, "c4").size)
+    }
+
+    @Test fun titles() {
+        assertEquals("短问题", AiChats.titleFor(" 短问题 "))
+        assertEquals("未命名对话", AiChats.titleFor(""))
+        assertEquals(19, AiChats.titleFor("一".repeat(30)).length)
+    }
+}
+
+class MdBlocksTest {
+    @Test fun tablesAndParagraphs() {
+        val b = MdBlocks.parse("前言\n| 人物 | 身份 |\n|---|:---:|\n| 宝玉 | 公子 |\n结尾")
+        assertEquals(3, b.size)
+        assertEquals(MdBlock.Para("前言"), b[0])
+        assertEquals(MdBlock.Table(listOf(listOf("人物", "身份"), listOf("宝玉", "公子"))), b[1])
+        assertEquals(MdBlock.Para("结尾"), b[2])
+        assertTrue(MdBlocks.parse("").isEmpty())
+        assertEquals(listOf(MdBlock.Para("普通 | 竖线")), MdBlocks.parse("普通 | 竖线"))
+    }
+}

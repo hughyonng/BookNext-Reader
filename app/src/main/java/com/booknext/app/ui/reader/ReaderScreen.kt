@@ -34,6 +34,7 @@ fun ReaderScreen(
     onOpenAiSettings: () -> Unit = {},
     viewModel: ReaderViewModel = hiltViewModel(),
     assistant: AssistantViewModel = hiltViewModel(),
+    aiBook: AiBookViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val book by viewModel.book.collectAsState()
@@ -56,6 +57,13 @@ fun ReaderScreen(
     val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
     val ttsPaused by viewModel.ttsPaused.collectAsState()
     val ttsFromHere by viewModel.ttsFromHere.collectAsState()
+    val ttsCurrent by viewModel.ttsCurrent.collectAsState()
+    val ttsFinished by viewModel.ttsFinished.collectAsState()
+    val ttsStats by viewModel.ttsStats.collectAsState()
+    val ttsHighlight by viewModel.ttsHighlight.collectAsState()
+    val ttsFollow by viewModel.ttsFollow.collectAsState()
+    // 工具栏开着的面板放在这里：繁简转换完成换文件、阅读页重建后面板不会自己收起
+    val panelState = remember { mutableStateOf<String?>(null) }
 
     val look by viewModel.look.collectAsState()
     val bookLook by viewModel.bookLook.collectAsState()
@@ -65,6 +73,11 @@ fun ReaderScreen(
     val zhProgress by viewModel.zhProgress.collectAsState()
     val zhAsk by viewModel.zhAsk.collectAsState()
     val message by viewModel.message.collectAsState()
+    // 扫描版 PDF 的文字识别进度（App 级后台任务，离开阅读页也在跑）
+    val ocrStates by com.booknext.app.pdf.ocr.PdfOcr.states.collectAsState()
+    // PDF 划线在当前形态里找不到原文的（笔记面板里标「未能定位」）
+    var unlocated by remember(bookId) { mutableStateOf<Set<String>>(emptySet()) }
+    var showOcr by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val activity = context as? android.app.Activity
@@ -79,10 +92,16 @@ fun ReaderScreen(
     var thoughtFor by remember { mutableStateOf<SelectionPayload?>(null) }
     var assistantOpen by remember { mutableStateOf(false) }
     var quoteFor by remember { mutableStateOf<SelectionPayload?>(null) }
+    // 从 AI 解读「做金句卡片」进来时卡片上预填的想法（一句话结论）
+    var quoteThought by remember { mutableStateOf("") }
+    // AI 读书面板（问这本书 / 本章要点 / 前情提要 / 人物关系）
+    var aiBookOpen by remember { mutableStateOf(false) }
     val menuPrefs = remember { SelectionMenuPrefs(context) }
     var showRest by remember { mutableStateOf(false) }
     var restRound by remember { mutableIntStateOf(0) }
 
+    // 离开阅读页时清掉内存里的全文索引（AI 读书用）
+    DisposableEffect(bookId) { onDispose { com.booknext.app.ai.AiCorpus.clear() } }
     LaunchedEffect(bookId) {
         viewModel.loadBook(bookId)
         viewModel.loadAnnotations(bookId)
@@ -154,12 +173,25 @@ fun ReaderScreen(
     val vertical = kind == "epub" && (bookLook.vertical ?: (autoVertical && !reflowOn))
     val accent = Color(BookAccent.accent(book?.coverColor, night))
     val p = pdf
+    val ocrState = ocrStates[bookId]
+    val ocrUi = if (fmt == "pdf" && p?.needsOcr == true) PdfOcrUi(
+        needed = true,
+        done = ocrState?.done ?: 0,
+        total = ocrState?.total ?: 0,
+        running = ocrState?.running == true,
+        error = ocrState?.error,
+        start = { viewModel.startOcr() },
+        pause = { viewModel.pauseOcr() },
+    ) else null
+    // 扫描版还没识别完：顶栏按钮变成「识别文字」入口；识别完就和文字版一样能转电子书
+    val ocrPending = ocrUi != null && !ocrUi.complete
     val pdfSwitch = if (fmt == "pdf" && p != null) PdfSwitch(
         reflow = reflowOn,
-        enabled = p.kind?.canReflow != false,
+        enabled = p.kind?.canReflow != false || ocrUi != null,
         reason = p.reason,
         progress = p.progress,
-        onToggle = { viewModel.togglePdfForm() },
+        onToggle = { if (ocrPending) showOcr = true else viewModel.togglePdfForm() },
+        label = if (ocrPending && !reflowOn) "识别文字" else null,
     ) else null
     val bridge = ReaderBridge(
         bookId = bookId,
@@ -179,6 +211,7 @@ fun ReaderScreen(
         accent = accent,
         onPercent = { viewModel.savePercent(it) },
         charsPerMinute = 400,
+        openAiBook = { aiBook.open(bookId, book?.title ?: "", book?.author ?: ""); aiBookOpen = true },
         searchVariants = { viewModel.searchVariants(it) },
         selection = SelectionHandlers(
             onMark = { pl, kind, color ->
@@ -197,12 +230,23 @@ fun ReaderScreen(
                         assistant.open(pl, if (a == MenuAction.AI) "explain" else "translate", bookId, book?.title ?: "", book?.author ?: "")
                         assistantOpen = true
                     }
-                    MenuAction.QUOTE -> quoteFor = pl
+                    MenuAction.QUOTE -> { quoteThought = ""; quoteFor = pl }
                     MenuAction.TTS -> viewModel.startTtsFromHere(pl.fromHere.ifBlank { pl.text })
                     else -> {}
                 }
             },
         ),
+        tts = TtsBridge(
+            current = ttsCurrent, finished = ttsFinished, stats = ttsStats,
+            highlight = ttsHighlight, follow = ttsFollow,
+            setHighlight = { viewModel.setTtsHighlight(it) }, setFollow = { viewModel.setTtsFollow(it) },
+            start = { text, fromHere, scope, tag -> viewModel.startTtsSession(text, fromHere, scope, tag) },
+        ),
+        panel = panelState,
+        pdfStarts = p?.starts ?: emptyList(),
+        pdfOcr = ocrUi,
+        unlocated = unlocated,
+        reportUnlocated = { set -> if (set != unlocated) unlocated = set },
     )
 
     val bgHex = ReadThemes.hex(look.bg(sysDark))
@@ -398,6 +442,7 @@ fun ReaderScreen(
             if (ttsFromHere && (ttsPlaying || ttsPaused)) {
                 MiniTtsBar(
                     playing = ttsPlaying, paused = ttsPaused,
+                    info = ttsStats?.let { TtsEstimate.line(it) },
                     onPauseResume = { viewModel.pauseOrResumeTts() },
                     onStop = { viewModel.stopTts() },
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp),
@@ -417,6 +462,13 @@ fun ReaderScreen(
         }
     }
 
+    if (showOcr && ocrUi != null) {
+        OcrDialog(
+            ocr = ocrUi,
+            onConvert = { showOcr = false; viewModel.togglePdfForm() },
+            onDismiss = { showOcr = false },
+        )
+    }
     if (showRest) {
         AlertDialog(
             onDismissRequest = { showRest = false; restRound++ },
@@ -444,7 +496,17 @@ fun ReaderScreen(
         )
     }
     if (assistantOpen) {
-        AssistantSheet(assistant, onDismiss = { assistantOpen = false }, onOpenAiSettings = { assistantOpen = false; assistant.close(); onOpenAiSettings() })
+        AssistantSheet(
+            assistant,
+            onDismiss = { assistantOpen = false },
+            onOpenAiSettings = { assistantOpen = false; assistant.close(); onOpenAiSettings() },
+            onQuote = { pl, thought -> assistantOpen = false; assistant.close(); quoteThought = thought; quoteFor = pl },
+        )
+    }
+    if (aiBookOpen) {
+        AiBookSheet(aiBook, onDismiss = { aiBookOpen = false }, onOpenAiSettings = { aiBookOpen = false; onOpenAiSettings() })
+        // 点了出处：先关面板，阅读页会跳过去
+        LaunchedEffect(Unit) { com.booknext.app.ai.AiCorpus.jumps.collect { aiBookOpen = false } }
     }
     thoughtFor?.let { pl ->
         ThoughtDialog(pl.text, pl.existing?.note ?: "", onDismiss = { thoughtFor = null }) { note ->
@@ -463,8 +525,9 @@ fun ReaderScreen(
             data = QuoteData(
                 text = pl.text, title = b?.title ?: "", author = b?.author ?: "", chapter = pl.chapter,
                 color = BookAccent.accent(b?.coverColor, false), coverPath = b?.coverPath?.takeIf { !it.startsWith("http") },
+                thought = quoteThought,
             ),
-            onDismiss = { quoteFor = null },
+            onDismiss = { quoteFor = null; quoteThought = "" },
             onMade = { thought ->
                 // 同时存一条划线（设置里可以关）；已经是划线的就不重复存
                 if (menuPrefs.quoteSavesMark && pl.existing == null && pl.locatorJson.isNotBlank() && annotations.none { it.locatorJson == pl.locatorJson }) {
@@ -495,5 +558,45 @@ private fun ThoughtDialog(text: String, initial: String, onDismiss: () -> Unit, 
         },
         confirmButton = { TextButton(onClick = { onSave(note.trim()) }, enabled = note.isNotBlank()) { Text("保存") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/** 扫描版 PDF：识别文字的面板（开始 / 暂停 / 继续，识别完可以转电子书） */
+@Composable
+private fun OcrDialog(ocr: PdfOcrUi, onConvert: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("识别文字") },
+        text = {
+            Column {
+                Text("这是扫描版 PDF，页面是图片。在手机上把文字识别出来（不联网），识别完就能长按划词、搜索、朗读，也能转成电子书。",
+                    style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(12.dp))
+                val pct = if (ocr.total > 0) ocr.done.toFloat() / ocr.total else 0f
+                LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    when {
+                        ocr.complete -> "全部 ${ocr.total} 页已识别"
+                        ocr.running -> "正在识别：${ocr.done} / ${ocr.total} 页（可以离开去读别的，识别会在后台接着进行）"
+                        ocr.done > 0 -> "已识别 ${ocr.done} / ${ocr.total} 页，已暂停"
+                        else -> "共 ${ocr.total} 页，还没开始。大约每页 1～3 秒"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!ocr.error.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("上次识别出错：${ocr.error}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                ocr.complete -> TextButton(onClick = onConvert) { Text("转成电子书") }
+                ocr.running -> TextButton(onClick = ocr.pause) { Text("暂停") }
+                else -> TextButton(onClick = ocr.start) { Text(if (ocr.done > 0) "继续识别" else "开始识别") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }

@@ -14,6 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 /** 朗读参数（只用手机系统自带的朗读引擎，不联网） */
 data class TtsState(
@@ -31,6 +35,14 @@ fun TtsControlPanel(
     isLoading: Boolean = false,
     ttsState: TtsState = TtsState(),
     onTtsStateChange: (TtsState) -> Unit = {},
+    /** 进度和预计听完时间（没开始读时为 null） */
+    info: String? = null,
+    /** 高亮正在读的句子；null 表示这种格式不支持，不显示开关 */
+    highlight: Boolean? = null,
+    onHighlight: (Boolean) -> Unit = {},
+    /** 读到页尾自动翻页、读完一章接着读下一章；null 表示不显示 */
+    follow: Boolean? = null,
+    onFollow: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -39,7 +51,15 @@ fun TtsControlPanel(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        if (!info.isNullOrBlank()) {
+            Text(
+                info, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics { contentDescription = "听书进度：$info" },
+            )
+        }
         TtsParamSliders(ttsState, onTtsStateChange)
+        if (highlight != null) SwitchRow("高亮正在读的句子", highlight, onHighlight)
+        if (follow != null) SwitchRow("跟着翻页，读完一章接着读下一章", follow, onFollow)
         if (isLoading) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -63,6 +83,17 @@ fun TtsControlPanel(
             }
             IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "设置") }
         }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

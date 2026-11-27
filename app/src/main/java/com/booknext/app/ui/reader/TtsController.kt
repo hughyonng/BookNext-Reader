@@ -41,6 +41,34 @@ class TtsController @Inject constructor(
     val fromHere: StateFlow<Boolean> = _fromHere
     private var chunks: List<String> = emptyList()
     @Volatile private var chunkIndex = 0
+    /** 每一句在这次朗读文字里的起点（算进度、高亮时定位用） */
+    private var offsets: IntArray = IntArray(0)
+    private var sessionText: String = ""
+    private var sessionTag: String = ""
+    private var sessionScope: TtsScope? = null
+    private var cjkRatio: Float = 1f
+    /** 实测的 1.0 倍速每秒字数（读过几句后才有） */
+    @Volatile private var measuredCps: Float? = null
+    @Volatile private var lastStartIdx = -1
+    @Volatile private var lastStartAt = 0L
+
+    /** 正在读的那一句（停止后为 null；暂停时保留，方便继续时接着高亮） */
+    private val _current = MutableStateFlow<TtsCurrent?>(null)
+    val current: StateFlow<TtsCurrent?> = _current
+    /** 最近一次自然读完（不是手动停止） */
+    private val _finished = MutableStateFlow<TtsFinished?>(null)
+    val finished: StateFlow<TtsFinished?> = _finished
+    /** 进度和预计听完时间 */
+    private val _stats = MutableStateFlow<TtsStats?>(null)
+    val stats: StateFlow<TtsStats?> = _stats
+
+    private val uiPrefs = context.getSharedPreferences("tts_ui", Context.MODE_PRIVATE)
+    /** 正文里高亮正在读的句子（EPUB） */
+    private val _highlight = MutableStateFlow(uiPrefs.getBoolean("highlight", true))
+    val highlight: StateFlow<Boolean> = _highlight
+    /** 读到页尾自动翻页、读完一章接着读下一章（EPUB） */
+    private val _follow = MutableStateFlow(uiPrefs.getBoolean("follow", true))
+    val follow: StateFlow<Boolean> = _follow
 
     private val _rate = MutableStateFlow(1.0f)
     val rate: StateFlow<Float> = _rate
@@ -72,6 +100,9 @@ class TtsController @Inject constructor(
         internalScope.launch(Dispatchers.IO) { readerPrefs.saveTtsParams(_rate.value, _pitch.value, _volume.value) }
     }
 
+    fun setHighlight(on: Boolean) { _highlight.value = on; uiPrefs.edit().putBoolean("highlight", on).apply() }
+    fun setFollow(on: Boolean) { _follow.value = on; uiPrefs.edit().putBoolean("follow", on).apply() }
+
     fun setActivity(activity: android.app.Activity) {
         activityRef = WeakReference(activity)
     }
@@ -102,17 +133,29 @@ class TtsController @Inject constructor(
         }
     }
 
-    fun start(text: String) {
-        if (text.isBlank()) return
-        _fromHere.value = false
-        startLocal(splitChunks(text), 0)
-    }
+    fun start(text: String) = startSession(text, fromHere = false, scope = null, tag = "")
 
     /** 长按菜单「从这里朗读」：从选区所在的句子一直读到本章结尾，可暂停 / 继续 */
-    fun startFromHere(text: String) {
+    fun startFromHere(text: String) = startSession(text, fromHere = true, scope = null, tag = "")
+
+    /**
+     * 开始一次朗读。
+     * @param scope 这段文字在本章 / 全书里的位置（知道的话，面板里显示本章和全书的进度、预计听完时间）
+     * @param tag 发起方标记（EPUB 用「epub:章序号」，读完后据此接着读下一章）
+     */
+    fun startSession(text: String, fromHere: Boolean, scope: TtsScope?, tag: String) {
         if (text.isBlank()) return
-        _fromHere.value = true
-        startLocal(splitChunks(text), 0)
+        val list = splitChunks(text)
+        if (list.isEmpty()) return
+        _fromHere.value = fromHere
+        sessionText = text
+        sessionTag = tag
+        sessionScope = scope
+        offsets = TtsChunks.offsets(text, list)
+        cjkRatio = TtsEstimate.cjkRatio(text)
+        _current.value = null
+        startLocal(list, 0)
+        updateStats(0)
     }
 
     fun pause() {
@@ -136,9 +179,45 @@ class TtsController @Inject constructor(
         _playing.value = false
         _paused.value = false
         _fromHere.value = false
+        _current.value = null
+        _stats.value = null
     }
 
+    /** 读到第 [idx] 句：记下当前句、测一次语速、更新进度 */
+    private fun onChunkStart(idx: Int, gen: Long) {
+        if (gen != ttsGeneration) return
+        val now = System.currentTimeMillis()
+        val prev = lastStartIdx
+        if (prev >= 0 && prev == idx - 1) {
+            measuredCps = TtsEstimate.updateMeasured(measuredCps, chunks.getOrNull(prev)?.length ?: 0, now - lastStartAt, _rate.value)
+        }
+        lastStartIdx = idx
+        lastStartAt = now
+        val text = chunks.getOrNull(idx) ?: return
+        val off = offsets.getOrElse(idx) { 0 }
+        _current.value = TtsCurrent(gen, sessionTag, idx, text, TtsChunks.contextBefore(sessionText, off, 40), off)
+        updateStats(idx)
+    }
+
+    private fun updateStats(idx: Int) {
+        val spoken = offsets.getOrElse(idx) { sessionText.length }
+        val cps = TtsEstimate.cps(TtsEstimate.baseCps(measuredCps, cjkRatio), _rate.value)
+        _stats.value = TtsEstimate.stats(sessionText.length, spoken, sessionScope, cps)
+    }
+
+    /** 最后一句读完：自然结束，通知发起方（EPUB 接着读下一章） */
+    private fun onSessionDone(gen: Long) {
+        if (gen != ttsGeneration) return
+        _playing.value = false
+        _fromHere.value = false
+        _current.value = null
+        _stats.value = null
+        _finished.value = TtsFinished(gen, sessionTag)
+    }
+
+    /** 离开阅读页：停止朗读并释放引擎（同时清掉当前句、进度，避免下一本书看到旧状态） */
     fun release() {
+        stop()
         localTts?.shutdown()
         localTts = null
     }
@@ -147,6 +226,7 @@ class TtsController @Inject constructor(
         if (list.isEmpty()) return
         chunks = list
         chunkIndex = from
+        lastStartIdx = -1
         _paused.value = false
         val gen = ++ttsGeneration
         _playing.value = true
@@ -208,11 +288,13 @@ class TtsController @Inject constructor(
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _loading.value = false
-                    utteranceId?.substringAfterLast('_')?.toIntOrNull()?.let { if (gen == ttsGeneration) chunkIndex = it }
+                    utteranceId?.substringAfterLast('_')?.toIntOrNull()?.let {
+                        if (gen == ttsGeneration) { chunkIndex = it; onChunkStart(it, gen) }
+                    }
                 }
                 override fun onDone(utteranceId: String?) {
                     val idx = utteranceId?.substringAfterLast('_')?.toIntOrNull() ?: return
-                    if (gen == ttsGeneration && idx >= total - 1) { _playing.value = false; _fromHere.value = false }
+                    if (gen == ttsGeneration && idx >= total - 1) onSessionDone(gen)
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) { _playing.value = false; _loading.value = false }
@@ -257,5 +339,22 @@ object TtsChunks {
         }
         flush()
         return out
+    }
+
+    /** 每一句在原文里的起点：按顺序往后找（句子被去掉首尾空白，所以用查找而不是累加长度） */
+    fun offsets(text: String, chunks: List<String>): IntArray {
+        val out = IntArray(chunks.size)
+        var cursor = 0
+        for ((i, c) in chunks.withIndex()) {
+            val at = if (c.isEmpty()) -1 else text.indexOf(c, cursor)
+            if (at >= 0) { out[i] = at; cursor = at + c.length } else out[i] = cursor.coerceAtMost(text.length)
+        }
+        return out
+    }
+
+    /** [offset] 前面最多 [n] 个字（原样截取，Readium 用它区分同一句在章里出现多次的情况） */
+    fun contextBefore(text: String, offset: Int, n: Int): String {
+        val end = offset.coerceIn(0, text.length)
+        return text.substring((end - n).coerceAtLeast(0), end)
     }
 }

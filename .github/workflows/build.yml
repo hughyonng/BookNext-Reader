@@ -63,6 +63,41 @@ jobs:
       - name: 计算版本号
         run: echo "VC=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_ENV"
 
+      # 离线翻译：llama.cpp 的源码地址和提交写在 .github/llama-cpp.ref（换模型时改那里），源码不进仓库
+      - name: 读取 llama.cpp 版本
+        id: llama-ref
+        run: |
+          echo "repo=$(sed -n 's/^repo=//p' .github/llama-cpp.ref)" >> "$GITHUB_OUTPUT"
+          echo "ref=$(sed -n 's/^ref=//p' .github/llama-cpp.ref)" >> "$GITHUB_OUTPUT"
+          cat .github/llama-cpp.ref
+
+      - name: 缓存 llama.cpp 源码
+        id: llama-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llama.cpp
+          key: llama-src-${{ hashFiles('.github/llama-cpp.ref') }}
+
+      - name: 拉取 llama.cpp（离线翻译用）
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        env:
+          LLAMA_REPO: ${{ steps.llama-ref.outputs.repo }}
+          LLAMA_REF: ${{ steps.llama-ref.outputs.ref }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/llama.cpp"
+          cd "$RUNNER_TEMP/llama.cpp"
+          git init -q
+          git remote add origin "$LLAMA_REPO"
+          git fetch -q --depth 1 origin "$LLAMA_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: 设置原生编译环境
+        run: |
+          echo "LLAMA_CPP_DIR=$RUNNER_TEMP/llama.cpp" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_VERSION=$(basename "$ANDROID_NDK_LATEST_HOME")" >> "$GITHUB_ENV"
+          echo "NDK: $(basename "$ANDROID_NDK_LATEST_HOME")"
+
       - name: 单元测试
         run: gradle testDebugUnitTest -PversionCode=$VC --no-daemon --stacktrace
 
@@ -88,12 +123,16 @@ jobs:
       - name: 校验正式版签名
         if: env.RELEASE == 'true'
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          # 正式版按处理器拆成两个包（arm64-v8a 给手机、x86_64 给虚拟手机），两个都要校验
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/verify.txt" 2>&1 || { cat "$RUNNER_TEMP/verify.txt"; exit 1; }
-          grep -iE "verified using v2|certificate SHA-256" "$RUNNER_TEMP/verify.txt"
-          # 必须是正式证书（G:\code\.secrets\booknext-reader-release.p12），防止误用调试签名发出去
-          grep -qi "6c5c26cda60cf26728e670affbd13287e557db81ed5a9db8b3abb9bc25cfca2e" "$RUNNER_TEMP/verify.txt" || { echo "::error::签名证书不对"; exit 1; }
+          ls -l app/build/outputs/apk/release/
+          for APK in app/build/outputs/apk/release/*.apk; do
+            echo "== $APK"
+            "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/verify.txt" 2>&1 || { cat "$RUNNER_TEMP/verify.txt"; exit 1; }
+            grep -iE "verified using v2|certificate SHA-256" "$RUNNER_TEMP/verify.txt"
+            # 必须是正式证书（G:\code\.secrets\booknext-reader-release.p12），防止误用调试签名发出去
+            grep -qi "6c5c26cda60cf26728e670affbd13287e557db81ed5a9db8b3abb9bc25cfca2e" "$RUNNER_TEMP/verify.txt" || { echo "::error::签名证书不对"; exit 1; }
+          done
 
       - name: 混淆缺少的规则（打包失败时看这里）
         if: failure() && env.RELEASE == 'true'
@@ -114,10 +153,23 @@ jobs:
           cp "$(ls app/build/outputs/apk/debug/*.apk | head -1)" debug/BookNext-debug.apk
           if [ "$RELEASE" = "true" ]; then
             mkdir -p out
-            cp "$(ls app/build/outputs/apk/release/*.apk | head -1)" out/BookNext.apk
+            ARM=$(ls app/build/outputs/apk/release/*arm64-v8a*.apk | head -1)
+            X86=$(ls app/build/outputs/apk/release/*x86_64*.apk | head -1)
+            test -n "$ARM" && test -n "$X86"
+            # 手机在线更新用 arm64-v8a 那个；x86_64 那个只给虚拟手机测试正式版
+            cp "$ARM" out/BookNext.apk
+            cp "$X86" out/BookNext-x86_64.apk
             echo "versionCode=$VC" > out/version.txt
+            SIZE=$(stat -c %s out/BookNext.apk)
+            echo "正式版（arm64-v8a，上传用）大小：$SIZE 字节（$((SIZE / 1048576)) MB）"
+            # 服务器单个安装包上限 60 MB：超了直接报错，不上传
+            if [ "$SIZE" -gt 62914560 ]; then echo "::error::正式版 $((SIZE / 1048576)) MB，超过服务器 60 MB 上限"; exit 1; fi
+            echo "正式版 arm64-v8a 里的原生库："
+            unzip -l out/BookNext.apk | grep -E '\.so$' || true
           fi
           ls -l debug out 2>/dev/null || true
+          # 原生库清单和大小（离线翻译 libbnmt.so、本机 AI liblitertlm_jni.so 等应该在 arm64-v8a 和 x86_64 下各一份）
+          unzip -l debug/BookNext-debug.apk | grep -E '\.so$' || true
 
       - name: 上传正式版 APK
         if: env.RELEASE == 'true'
@@ -154,7 +206,8 @@ jobs:
     if: ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.emulator)) && !contains(github.event.head_commit.message, '[notest]')
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 127 项不再闪退后完整跑一遍超过 60 分钟（run 56 跑到第 116 项被强制停止，没有 summary），改 90 分钟
+    timeout-minutes: 90
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -191,7 +244,8 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
-          script: python3 .github/scripts/smoke.py
+          # -u：不缓冲输出，GitHub 页面上能实时看到每一项的进度（run 54 之前要等整个脚本结束才显示）
+          script: python3 -u .github/scripts/smoke.py
 
       - name: 保存截图和日志
         if: always()

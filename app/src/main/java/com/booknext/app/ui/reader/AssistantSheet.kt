@@ -39,13 +39,22 @@ import com.booknext.app.ai.AiCacheKeys
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiClient
 import com.booknext.app.ai.AiConfig
+import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiInstruction
+import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.ChatMessage
+import com.booknext.app.ai.ContentKind
+import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.Prompts
+import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.remote.TranslatorService
+import com.booknext.app.offline.OfflineTranslator
+import com.booknext.app.offline.TrEngine
+import com.booknext.app.offline.TranslateRouter
 import com.booknext.app.data.repository.AnnotationRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -65,7 +74,7 @@ data class TranslateUi(
     val chosen: String = "auto",
     /** 实际用的目标语言 */
     val target: String = "zh-CN",
-    /** 这次实际用的引擎：ai / google */
+    /** 这次实际用的引擎：ai / offline / google */
     val engine: String = "ai",
     val text: String = "",
     val loading: Boolean = false,
@@ -107,9 +116,16 @@ class AssistantViewModel @Inject constructor(
     private val cache: AiCache,
     private val google: TranslatorService,
     private val annotations: AnnotationRepository,
+    /** AI 生成引擎（云端，以后加本机模型）；和下面的翻译引擎开关 engine 不是一回事 */
+    private val aiEngine: AiEngine,
+    private val instructionStore: AiInstructionStore,
+    /** 离线翻译（腾讯混元 Hy-MT3，模型在设置里下载） */
+    private val offline: OfflineTranslator,
     @ApplicationContext private val ctx: Context,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
+    /** 解读面板里的指令（内置 + 自建，按用户排的顺序） */
+    val instructions: StateFlow<List<AiInstruction>> = instructionStore.list
 
     private val _payload = MutableStateFlow<SelectionPayload?>(null)
     val payload: StateFlow<SelectionPayload?> = _payload
@@ -121,6 +137,12 @@ class AssistantViewModel @Inject constructor(
     val turns: StateFlow<List<ExplainTurn>> = _turns
     private val _setup = MutableStateFlow(SetupUi())
     val setup: StateFlow<SetupUi> = _setup
+    /** 解读的详细程度（简要 / 详细，记住上次的选择） */
+    private val _depth = MutableStateFlow(ExplainDepth.of(settings.explainDepth))
+    val depth: StateFlow<ExplainDepth> = _depth
+    /** 选中内容的类型（小说 / 社科 / 古文诗词 / 外文 / 一般），决定从哪些角度讲 */
+    private val _kind = MutableStateFlow(ContentKind.GENERAL)
+    val kind: StateFlow<ContentKind> = _kind
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
     fun consumeToast() { _toast.value = null }
@@ -139,6 +161,9 @@ class AssistantViewModel @Inject constructor(
     fun open(p: SelectionPayload, startTab: String, bookId: String, title: String, author: String) {
         close()
         this.bookId = bookId; bookTitle = title; bookAuthor = author
+        // 「简要 / 详细」在设置页（我的 → 设置 → AI 助手 → 高级）也能改：这个面板的状态跟着阅读页一直活着，
+        // 只在创建时读过一次，设置里改了不跟着变（run 62 的 127d）。每次打开面板重新读一遍
+        _depth.value = ExplainDepth.of(settings.explainDepth)
         _payload.value = p
         _tab.value = startTab
         val c0 = config.value
@@ -169,6 +194,13 @@ class AssistantViewModel @Inject constructor(
     val engine: String get() = settings.engine
     val chosenTarget: String get() = settings.targetLang
 
+    /** 离线翻译现在能不能用（面板里提示用） */
+    fun offlineAvailability() = offline.availability()
+
+    /**
+     * 翻译 / 查词：按 TranslateRouter 排好的顺序一个个试（默认 AI 助手 → 离线翻译 → 谷歌翻译），
+     * 前一个不可用或出错就换下一个，并在译文下面说明换了谁、为什么。
+     */
     fun translate(force: Boolean) {
         val p = _payload.value ?: return
         trJob?.cancel()
@@ -177,69 +209,113 @@ class AssistantViewModel @Inject constructor(
         val chosen = settings.targetLang
         val target = Prompts.autoTarget(text, chosen)
         val cfg = config.value
-        val wantAi = settings.engine == "ai"
-        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，引擎=${settings.engine}，AI 可用=${cfg.usable}")
-        _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = if (wantAi && cfg.usable) "ai" else "google", loading = true)
+        val want = TrEngine.of(settings.engine)
+        val offAv = offline.availability()
+        val order = TranslateRouter.order(want, settings.preferOffline, cfg.usable, offAv.ready)
+        // 开了「优先离线」时，「本来想用的」就是离线翻译（说明回退原因时按它算）
+        val intended = if (settings.preferOffline && want == TrEngine.AI) TrEngine.OFFLINE else want
+        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，想用=${want.key}，顺序=${order.joinToString { it.key }}")
+        _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = order.first().key, loading = true)
         trJob = viewModelScope.launch {
-            if (wantAi && cfg.usable) {
-                val kind = if (lookup) "lookup" else "translate"
-                val model = cfg.effectiveTranslateModel
-                val key = AiCacheKeys.of(kind, text, target, cfg.provider.id + "/" + model)
-                if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return@launch }
-                val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
-                val sb = StringBuilder()
-                var failed: AiChunk.Failed? = null
-                client.stream(AiClient.Target(cfg.baseUrl, settings.key(), model), msgs).collect { c ->
-                    when (c) {
-                        is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
-                        is AiChunk.Failed -> failed = c
-                        AiChunk.Done -> {}
+            var why: String? = if (intended == TrEngine.OFFLINE && !offAv.ready) offAv.reason else null
+            for (e in order) {
+                _tr.value = _tr.value.copy(engine = e.key, loading = true, text = "", error = null, fromCache = false,
+                    note = TranslateRouter.note(intended, e, why))
+                val fail = when (e) {
+                    TrEngine.AI -> aiTranslate(p, text, target, lookup, cfg, force)
+                    TrEngine.OFFLINE -> offlineTranslate(text, target, force)
+                    TrEngine.GOOGLE -> googleTranslate(text, target, force)
+                }
+                if (fail == null) {
+                    if (e == TrEngine.OFFLINE && lookup) {
+                        val extra = "离线翻译只给译文；读音、例句要连接 AI 助手"
+                        _tr.value = _tr.value.copy(note = listOfNotNull(_tr.value.note, extra).joinToString("\n"))
                     }
+                    return@launch
                 }
-                val f = failed
-                if (f == null) {
-                    _tr.value = _tr.value.copy(loading = false)
-                    cache.put(key, kind, sb.toString())
-                } else if (f.partial) {
-                    _tr.value = _tr.value.copy(loading = false, note = f.message)
-                } else {
-                    // AI 出错：自动改用谷歌翻译
-                    googleTranslate(text, target, force, "AI 助手出错（${f.message}），已改用谷歌翻译")
-                }
-            } else {
-                googleTranslate(text, target, force, if (wantAi) "AI 助手未连接，已用谷歌翻译" else null)
+                why = fail
+            }
+            _tr.value = _tr.value.copy(loading = false, error = why ?: "翻译失败")
+        }
+    }
+
+    /** AI 翻译 / 查词；成功返回 null，失败返回原因 */
+    private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, cfg: AiConfig, force: Boolean): String? {
+        val kind = if (lookup) "lookup" else "translate"
+        // 在线服务可以单独选翻译模型；选了本机模型（离线）时用本机 Gemma
+        val gen = aiEngine.translator()
+        val key = AiCacheKeys.of(kind, text, target, gen.cacheTag)
+        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
+        val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
+        val sb = StringBuilder()
+        var failed: AiChunk.Failed? = null
+        gen.stream(msgs).collect { c ->
+            when (c) {
+                is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
+                is AiChunk.Failed -> failed = c
+                AiChunk.Done -> {}
             }
         }
-    }
-
-    private suspend fun googleTranslate(text: String, target: String, force: Boolean, note: String?) {
-        val key = AiCacheKeys.of("translate", text, target, "google")
-        _tr.value = _tr.value.copy(engine = "google", loading = true, text = "", note = note)
-        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return }
-        val r = google.translate(text, target)
-        if (r.success) {
-            _tr.value = _tr.value.copy(text = r.text, loading = false)
-            cache.put(key, "translate", r.text)
-        } else {
-            _tr.value = _tr.value.copy(loading = false, error = "谷歌翻译失败：${r.error}（需要手机能访问 Google）")
+        val f = failed
+        return when {
+            f == null -> { _tr.value = _tr.value.copy(loading = false); cache.put(key, kind, sb.toString()); null }
+            // 已经出来一部分：保留，并说明中途断了
+            f.partial -> { _tr.value = _tr.value.copy(loading = false, note = f.message); null }
+            else -> "AI 助手出错（${f.message}）"
         }
     }
 
-    // ── 解读 ──
+    /** 离线翻译；成功返回 null，失败返回原因 */
+    private suspend fun offlineTranslate(text: String, target: String, force: Boolean): String? {
+        val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id)
+        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
+        return offline.translate(text, target).fold(
+            onSuccess = { out ->
+                if (out.isBlank()) "离线翻译没有给出结果"
+                else { _tr.value = _tr.value.copy(text = out, loading = false); cache.put(key, "translate", out); null }
+            },
+            onFailure = { it.message ?: "离线翻译失败" },
+        )
+    }
+
+    /** 谷歌翻译；成功返回 null，失败返回原因 */
+    private suspend fun googleTranslate(text: String, target: String, force: Boolean): String? {
+        val key = AiCacheKeys.of("translate", text, target, "google")
+        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
+        val r = google.translate(text, target)
+        return if (r.success) {
+            _tr.value = _tr.value.copy(text = r.text, loading = false)
+            cache.put(key, "translate", r.text)
+            null
+        } else "谷歌翻译失败：${r.error}（需要手机能访问 Google）"
+    }
+
+    // ── 解读（完整版：一句话结论 + 按内容类型分角度展开 + 现场生成的追问建议）──
     private fun bookCtx(p: SelectionPayload) = Prompts.BookCtx(bookTitle, bookAuthor, p.chapter, p.before, p.paragraph)
 
-    private fun explainKey(p: SelectionPayload, cfg: AiConfig) =
-        AiCacheKeys.of("explain", p.text + "\u0002" + p.chapter, cfg.detail + "|" + cfg.customPrompt.hashCode(), cfg.provider.id + "/" + cfg.model)
+    private fun explainKey(p: SelectionPayload, cfg: AiConfig, kind: ContentKind, depth: ExplainDepth, tag: String) =
+        AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag)
+
+    fun setDepth(d: ExplainDepth) {
+        if (d == _depth.value) return
+        _depth.value = d
+        settings.explainDepth = d.key
+        if (exStarted) explainFirst(false)
+    }
 
     fun explainFirst(regenerate: Boolean) {
         val p = _payload.value ?: return
         val cfg = config.value
         exJob?.cancel()
-        val msgs = Prompts.explainMessages(p.text, bookCtx(p), cfg.detail, cfg.customPrompt)
+        val kind = ReadPrompts.detectKind(p.text, p.before.takeLast(800) + p.paragraph, bookTitle)
+        _kind.value = kind
+        val depth = _depth.value
+        val msgs = ReadPrompts.explainMessages(p.text, bookCtx(p), kind, depth, cfg.customPrompt)
         _turns.value = listOf(ExplainTurn("解读"))
         turnInputs.clear(); turnInputs.add(msgs)
+        val gen = aiEngine.chat()
         exJob = viewModelScope.launch {
-            val key = explainKey(p, cfg)
+            val key = explainKey(p, cfg, kind, depth, gen.cacheTag)
             if (!regenerate) cache.get(key)?.let {
                 history = msgs + ChatMessage("assistant", it)
                 _turns.value = listOf(ExplainTurn("解读", it, loading = false, fromCache = true))
@@ -250,12 +326,19 @@ class AssistantViewModel @Inject constructor(
         }
     }
 
-    /** 换问法或追问：在下面接着回答 */
-    fun ask(label: String, question: String) {
-        if (question.isBlank() || _payload.value == null) return
-        if (history.isEmpty()) return
+    /** 点一条指令（换个角度问） */
+    fun askInstruction(ins: AiInstruction) = ask(ins.name, ReadPrompts.instructionMessages(history, ins.prompt))
+
+    /** 自由追问或点追问建议 */
+    fun askFollowUp(question: String) {
+        if (question.isBlank()) return
+        ask(question.trim().take(20), ReadPrompts.followUpMessages(history, question))
+    }
+
+    /** 在下面接着回答 */
+    private fun ask(label: String, msgs: List<ChatMessage>) {
+        if (_payload.value == null || history.isEmpty()) return
         exJob?.cancel()
-        val msgs = Prompts.followUp(history, question)
         val idx = _turns.value.size
         _turns.value = _turns.value + ExplainTurn(label)
         while (turnInputs.size > idx) turnInputs.removeAt(turnInputs.size - 1)
@@ -275,12 +358,12 @@ class AssistantViewModel @Inject constructor(
     }
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
-        val cfg = config.value
-        android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，模型 ${cfg.model}")
+        val gen = aiEngine.chat()
+        android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，${gen.label}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null
         fun upd(t: ExplainTurn.() -> ExplainTurn) { _turns.value = _turns.value.mapIndexed { i, x -> if (i == idx) x.t() else x } }
-        client.stream(AiClient.Target(cfg.baseUrl, settings.key(), cfg.model), msgs).collect { c ->
+        gen.stream(msgs).collect { c ->
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); upd { copy(answer = sb.toString()) } }
                 is AiChunk.Failed -> failed = c
@@ -326,6 +409,8 @@ class AssistantViewModel @Inject constructor(
 
     fun connect() {
         val s = _setup.value
+        // 在面板里连接在线服务 = 改用在线服务（之前选了本机模型但还没下载时）
+        if (settings.config.value.local) settings.setUseLocal(false)
         if (s.provider.needsKey && s.key.isBlank()) { _setup.value = s.copy(message = "请先粘贴 API Key"); return }
         settings.selectProvider(s.provider)
         settings.save(s.base.ifBlank { s.provider.baseUrl }, s.model.ifBlank { s.provider.defaultModel }, settings.config.value.translateModel)
@@ -410,7 +495,13 @@ private fun copy(ctx: Context, text: String) {
 /** 阅读助手面板：底部半屏，可以拖高；顶部两个页签「翻译 | 解读」 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantSheet(vm: AssistantViewModel, onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
+fun AssistantSheet(
+    vm: AssistantViewModel,
+    onDismiss: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    /** 「做金句卡片」：选中的文字 + 一句话结论（作为卡片上的想法） */
+    onQuote: (SelectionPayload, String) -> Unit = { _, _ -> },
+) {
     val payload by vm.payload.collectAsState()
     val p = payload ?: return
     val tab by vm.tab.collectAsState()
@@ -433,7 +524,7 @@ fun AssistantSheet(vm: AssistantViewModel, onDismiss: () -> Unit, onOpenAiSettin
             QuoteBlock(p.text)
             Spacer(Modifier.height(10.dp))
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                if (tab == "explain") ExplainPage(vm, cfg, onOpenAiSettings) else TranslatePage(vm, p, cfg)
+                if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg)
             }
         }
     }
@@ -549,12 +640,23 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("翻译引擎", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(8.dp))
+    }
+    // 三个引擎一行放不下时可以左右滑
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         FilterChip(selected = vm.engine == "ai", onClick = { vm.setEngine("ai") }, label = { Text("AI 助手") })
+        Spacer(Modifier.width(8.dp))
+        FilterChip(selected = vm.engine == "offline", onClick = { vm.setEngine("offline") }, label = { Text("离线翻译") })
         Spacer(Modifier.width(8.dp))
         FilterChip(selected = vm.engine == "google", onClick = { vm.setEngine("google") }, label = { Text("谷歌翻译") })
     }
-    if (st.engine == "ai" && cfg.usable) Text("使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
+    if (st.engine == "ai" && cfg.usable) Text(if (cfg.local) "使用本机模型（离线）· ${cfg.localLabel}" else "使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (st.engine == "offline") Text("离线翻译（腾讯混元模型）在本机运行，不联网",
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (vm.engine == "offline") {
+        val av = remember(st.engine, st.loading) { vm.offlineAvailability() }
+        if (!av.ready) Text(av.reason ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+    }
 }
 
 private fun pinnedFromPrefs(ctx: Context): List<String> =
@@ -563,15 +665,36 @@ private fun pinnedFromPrefs(ctx: Context): List<String> =
 private fun savePinned(ctx: Context, list: List<String>) =
     ctx.getSharedPreferences(AiSettings.PREFS, Context.MODE_PRIVATE).edit().putString("pinned", list.distinct().joinToString("|")).apply()
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings: () -> Unit) {
+private fun ExplainPage(
+    vm: AssistantViewModel,
+    p: SelectionPayload,
+    cfg: AiConfig,
+    onOpenAiSettings: () -> Unit,
+    onQuote: (SelectionPayload, String) -> Unit,
+) {
     val turns by vm.turns.collectAsState()
+    val depth by vm.depth.collectAsState()
+    val kind by vm.kind.collectAsState()
+    val instructions by vm.instructions.collectAsState()
     val ctx = LocalContext.current
     if (!cfg.usable || turns.isEmpty()) {
         QuickSetup(vm, onOpenAiSettings)
         return
     }
+    // 顶部：按什么角度解读 + 简要 / 详细
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("按「${kind.label}」解读", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f))
+        SingleChoiceSegmentedButtonRow {
+            ExplainDepth.entries.forEachIndexed { i, d ->
+                SegmentedButton(selected = depth == d, onClick = { vm.setDepth(d) },
+                    shape = SegmentedButtonDefaults.itemShape(i, ExplainDepth.entries.size)) { Text(d.label) }
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
     turns.forEachIndexed { i, t ->
         if (i > 0) {
             Text(t.question, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
@@ -581,7 +704,20 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
             t.answer.isEmpty() && t.loading -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("正在解读…")
             }
-            else -> Text(mdLite(t.answer), style = MaterialTheme.typography.bodyLarge)
+            t.loading -> Text(mdLite(ReadPrompts.visiblePart(t.answer)), style = MaterialTheme.typography.bodyLarge)
+            else -> {
+                val parsed = remember(t.answer) { ReadPrompts.parseAnswer(t.answer) }
+                if (parsed.oneLine.isNotBlank()) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text("一句话", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text(mdLite(parsed.oneLine), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
+                    }
+                }
+                if (parsed.body.isNotBlank()) Text(mdLite(parsed.body), style = MaterialTheme.typography.bodyLarge)
+            }
         }
         if (t.error != null) Text(t.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (t.fromCache) Text("（上次的结果，已存在本机；想要新的就点「重新生成」）", style = MaterialTheme.typography.labelSmall,
@@ -589,13 +725,27 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
     }
     val last = turns.last()
     if (!last.loading) {
+        val parsed = remember(last.answer) { ReadPrompts.parseAnswer(last.answer) }
+        val plain = listOf(parsed.oneLine, parsed.body).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { last.answer }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            SmallAction(Icons.Default.ContentCopy, "复制") { if (last.answer.isNotBlank()) copy(ctx, last.answer) }
+            SmallAction(Icons.Default.ContentCopy, "复制") { if (plain.isNotBlank()) copy(ctx, plain) }
             SmallAction(Icons.Default.Refresh, "重新生成") { vm.regenerateLast() }
-            SmallAction(Icons.Default.EditNote, "存为想法") { vm.saveAsNote(last.answer, "ai") }
+            SmallAction(Icons.Default.EditNote, "存为想法") { vm.saveAsNote(plain, "ai") }
+            SmallAction(Icons.Default.Style, "做金句卡片") { onQuote(p, parsed.oneLine) }
         }
+        // 根据这次回答现场生成的追问建议
+        if (parsed.followUps.isNotEmpty()) {
+            Text("接着问", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            parsed.followUps.forEach { q ->
+                SuggestionChip(onClick = { vm.askFollowUp(q) }, label = { Text(q) }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        // 指令：内置 + 自建，可在「AI 助手」设置里增删、排序
+        Text("换个角度", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Prompts.REASKS.forEach { (label, q) -> SuggestionChip(onClick = { vm.ask(label, q) }, label = { Text(label) }) }
+            instructions.forEach { ins -> SuggestionChip(onClick = { vm.askInstruction(ins) }, label = { Text(ins.name) }) }
+            AssistChip(onClick = onOpenAiSettings, label = { Text("管理指令") }, leadingIcon = { Icon(Icons.Default.Tune, null, Modifier.size(16.dp)) })
         }
     }
     var q by remember { mutableStateOf("") }
@@ -603,7 +753,7 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
         value = q, onValueChange = { q = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         placeholder = { Text("继续问…") }, singleLine = true,
         trailingIcon = {
-            IconButton(onClick = { val t = q; q = ""; vm.ask(t.take(20), t) }, enabled = q.isNotBlank() && !last.loading) {
+            IconButton(onClick = { val t = q; q = ""; vm.askFollowUp(t) }, enabled = q.isNotBlank() && !last.loading) {
                 Icon(Icons.Default.Send, contentDescription = "发送")
             }
         },
@@ -617,8 +767,21 @@ private fun ExplainPage(vm: AssistantViewModel, cfg: AiConfig, onOpenAiSettings:
 @Composable
 private fun QuickSetup(vm: AssistantViewModel, onOpenAiSettings: () -> Unit) {
     val s by vm.setup.collectAsState()
+    val cfg by vm.config.collectAsState()
     val ctx = LocalContext.current
     var more by remember { mutableStateOf(false) }
+    if (cfg.local && !cfg.localReady) {
+        // 选了本机模型（离线），但模型还没下载 / 导入好
+        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).semantics { contentDescription = "本机模型还没准备好" }) {
+            Column(Modifier.padding(12.dp)) {
+                Text("本机模型还没准备好", style = MaterialTheme.typography.titleSmall)
+                Text("你选的是「本机模型（离线）」，但「${cfg.localLabel}」还没下载或导入。可以去完整设置里下载（或自己下载后导入），" +
+                    "也可以在下面连接一个在线服务（会改用在线服务）。", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onOpenAiSettings) { Text("去下载本机模型") }
+            }
+        }
+    }
     Text("连接 AI 助手，三步就好", style = MaterialTheme.typography.titleMedium)
     Text("用你自己的 API Key；选中的文字只在你点按钮时才发给你选的服务，Key 只加密保存在这台手机上。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

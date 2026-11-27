@@ -1599,8 +1599,10 @@ if open_settings():
 # ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
 if open_settings():
     open_ai_settings()
-    sec = scroll_find("离线翻译")
-    acc = scroll_find("更准确版", contains=True)
+    # 本机 18:04（P21）：第七批在离线翻译上面加了「在线翻译」一节，127 又展开了高级选项，页面变长，
+    # 往下滑 6 次还没到「离线翻译」（截图里其实在），所以多滑几次
+    sec = scroll_find("离线翻译", tries=14)
+    acc = scroll_find("更准确版", tries=8, contains=True)
     shot("118-AI设置-离线翻译")
     check("118-AI设置-离线翻译一节", sec is not None and acc is not None, "AI 助手设置里没有「离线翻译」或更准确版")
     check("118b-两个版本都在（102 种语言）", scroll_find("标准版", contains=True) is not None and find(text="102 种语言", contains=True) is not None,

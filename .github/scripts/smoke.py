@@ -197,6 +197,44 @@ def scroll_find(text, tries=6, contains=False):
     return None
 
 
+def scroll_find_visible(text, tries=10, contains=False):
+    """和 scroll_find 一样，但要求在屏幕中间可点的地方（run 60 的 124：按钮在屏幕最下面、被底部手势条挡住，点了没反应）"""
+    for _ in range(tries):
+        p = find(text=text, contains=contains) or find(desc=text, contains=contains)
+        if p and H * 0.12 < p[1] < H * 0.82:
+            return p
+        swipe(W // 2, int(H * 0.7), W // 2, int(H * 0.45))
+    return None
+
+
+def hide_keyboard():
+    """收起键盘（不关页面）：键盘还在时，下一次点的位置可能落在键盘上，字会继续打进上一个输入框（run 60 的 127）"""
+    for _ in range(2):
+        if not keyboard_shown():
+            return
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(1)
+
+
+def fill_field(label, text):
+    """把某个输入框（按标签 / 提示文字找）改成 text：先收起键盘、滚到屏幕中间再点，打完收起键盘，再读回核对。
+    「自定义解读要求」是占位文字，打字后就不见了，所以按内容核对：界面上有一个输入框的内容正好是 text"""
+    hide_keyboard()
+    p = scroll_find_visible(label)
+    if not p:
+        return False
+    type_into(p, text)
+    hide_keyboard()
+    if not text:
+        return True
+    for _ in range(3):
+        for n in nodes(dump()):
+            if "EditText" in n.get("class", "") and n.get("text", "") == text:
+                return True
+        swipe(W // 2, int(H * 0.45), W // 2, int(H * 0.6))
+    return False
+
+
 def record_crash(name):
     c = crash_log()
     a = anr_log()
@@ -970,7 +1008,10 @@ def last_selection_center():
     # 位置和长按菜单一样是相对阅读区（容器）的：加上同一行日志里的「容器=x,y」（App 自 run 59 起记录）。
     # run 56 没有这个值（当 0，点高了约 117 像素，点到上一行的注释）；run 58 加的是正文网页的位置（点低了约 117 像素）
     ox, oy = (int(m.group(5)), int(m.group(6))) if m.group(5) is not None else (0, 0)
-    return (int((l + r) / 2) + ox, int((t_ + b) / 2) + oy)
+    # run 60（W1）：这个位置的「下」是错的（例：RectF(383, 1008, 430, 831)，下比上还小），用上下平均点到了字的上方约 90 像素。
+    # 截图核对：字的上沿 = 上 + 容器 y（1008 + 186 ≈ 1194，「必」实际在 1198～1248），所以改为用上沿往下半个字（字近似方块，取字宽的一半）
+    top = max(t_, b)
+    return (int((l + r) / 2) + ox, int(top + (r - l) / 2) + oy)
 
 
 def sheet_bounds():
@@ -1123,9 +1164,15 @@ if ok:
     hide_toolbar()
     save_dump("84a-点划线前")
     hp = last_selection_center() or pt
-    print("84 点划线位置", hp, "（长按位置", pt, "）")
-    tap(hp, 2.5)
-    d = wait_for(desc="删除划线", timeout=5)
+    d = None
+    # 依次试：按日志算出的字的位置、长按的位置（划线就在长按的那个字上）；没点中时 App 会切换工具栏，先收起再试下一个
+    for i, cand in enumerate([hp, pt] if hp != pt else [pt]):
+        print("84 点划线位置", cand, "（第", i + 1, "次；长按位置", pt, "）", flush=True)
+        tap(cand, 2.5)
+        d = wait_for(desc="删除划线", timeout=5)
+        if d:
+            break
+        hide_toolbar()
     save_dump("84b-点划线后")
     shot("84-点已有划线")
     if d:
@@ -1427,15 +1474,18 @@ if open_settings():
 if open_settings():
     open_ai_settings()
     tap(scroll_find("展开高级选项"), 1.5)
-    tf = scroll_find("翻译用的模型")
-    if tf:
-        type_into(tf, "fake-mini")
-    tap(scroll_find("详细"), 1.5)
-    cp = scroll_find("自定义解读要求")
-    if cp:
-        type_into(cp, "TESTCUSTOM-history")
-    adb("shell", "input", "keyevent", "4")   # 收起键盘
-    time.sleep(1)
+    # run 60（W3～W5）：打完「翻译用的模型」键盘没收，后面点「详细」「自定义解读要求」都落在键盘上，
+    # 「TESTCUSTOM-history」被打进了「翻译用的模型」（截图 127），所以 127b～127d 测的其实是没设好的状态。
+    # 改为每个输入框单独填、收键盘、读回核对；设置没填上时单独报出来，不和 App 的问题混在一起
+    ok_tm = fill_field("翻译用的模型", "fake-mini")
+    hide_keyboard()
+    tap(scroll_find_visible("详细"), 1.5)
+    ok_cp = fill_field("自定义解读要求", "TESTCUSTOM-history")
+    ok_tm = ok_tm and fill_field("翻译用的模型", "fake-mini")  # 再核对一次，确认没被后面的输入改掉
+    if not (ok_tm and ok_cp):
+        warnings.append(f"127-前置设置：没填上（翻译用的模型={ok_tm}，自定义解读要求={ok_cp}），127b～127d 结果不算数")
+        print(f"[警告] 127-前置设置：翻译用的模型={ok_tm}，自定义解读要求={ok_cp}", flush=True)
+    hide_keyboard()
     clr = scroll_find("清除本机缓存的 AI 结果", contains=True)
     tap(clr, 2)
     shot("127-AI高级选项")
@@ -1444,10 +1494,15 @@ if open_settings():
     go_home()
     open_book("127b-高级选项-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
     if select_text(body_point()):
+        # 长按只选中一个字，翻译页签会变成「查词」，发出去的是查词请求（run 60 的 127b 读的是「翻译」请求，所以是 None）。
+        # 查词和翻译都用「翻译用的模型」（AiEngine.translator()），先清掉旧记录，再看这次发出去的是哪一种
+        fake_ai.LAST.pop("translate", None)
+        fake_ai.LAST.pop("lookup", None)
         menu_action("翻译")
-        wait_any(["【译文】", "fake translation"], timeout=20)
-        tr = fake_ai.LAST.get("translate", {})
-        check("127b-翻译用单独的模型", tr.get("model") == "fake-mini", "翻译请求用的模型是 %s，不是「翻译用的模型」里填的 fake-mini" % tr.get("model"))
+        wait_any(["【译文】", "fake translation", "【查词】"], timeout=20)
+        time.sleep(1)
+        tr = fake_ai.LAST.get("translate") or fake_ai.LAST.get("lookup") or {}
+        check("127b-翻译用单独的模型", tr.get("model") == "fake-mini", "翻译 / 查词请求用的模型是 %s，不是「翻译用的模型」里填的 fake-mini" % tr.get("model"))
         tap(find(text="解读"), 2)
         wait_any(["这是假的一句话结论"], timeout=25)
         ex = fake_ai.LAST.get("explain", {}).get("text", "")
@@ -1461,14 +1516,11 @@ if open_settings():
     if open_settings():
         open_ai_settings()
         tap(scroll_find("展开高级选项"), 1.5)
-        tf = scroll_find("翻译用的模型")
-        if tf:
-            type_into(tf, "")
-        tap(scroll_find("简要"), 1.5)
-        cp = scroll_find("自定义解读要求")
-        if cp:
-            type_into(cp, "")
-        adb("shell", "input", "keyevent", "4")
+        fill_field("翻译用的模型", "")
+        hide_keyboard()
+        tap(scroll_find_visible("简要"), 1.5)
+        fill_field("自定义解读要求", "")
+        hide_keyboard()
         go_home()
 
 # ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
@@ -1495,8 +1547,13 @@ if select_text(body_point()):
     shot("119-离线翻译-没下载时回退")
     check("119-选离线翻译但没下载时自动回退并说明", hint is not None and not record_crash("119"),
           "选「离线翻译」但没下载模型时，没有说明原因或闪退了")
-    # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）
-    open_ai_settings()
+    # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）。原来这里误调了设置页的 open_ai_settings（run 60 日志「进 AI 助手设置失败」），
+    # 应该在翻译面板里点「AI 助手」这个引擎
+    eng = scroll_find_visible("AI 助手", tries=4)
+    if eng:
+        tap(eng, 2)
+    else:
+        print("120：翻译面板里没找到「AI 助手」引擎按钮", flush=True)
     check("120-切换翻译引擎不闪退", not record_crash("120"), "切换翻译引擎时闪退")
     close_sheet()
 else:
@@ -1544,7 +1601,7 @@ if open_settings():
     check("123-说明页重新扫描不闪退", r is not None and not record_crash("123"), "说明页里没有「重新扫描」或点了闪退")
     check("123b-没授权文件夹时提示", wait_any(["还没有授权模型文件夹"], timeout=6) is not None, "没授权文件夹时点重新扫描没有提示")
     # 离线翻译的说明页（同一套）
-    g2 = scroll_find("离线翻译：自己下载模型 说明", tries=10)
+    g2 = scroll_find_visible("离线翻译：自己下载模型 说明")
     tap(g2, 2)
     ok2 = wait_any(["Hy-MT3-1.8B-Q8_0.gguf"], timeout=8)
     shot("124-离线翻译-自己下载说明")

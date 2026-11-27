@@ -213,6 +213,21 @@ class AiNetTest {
         assertFalse(AiNet.isPrivateHost("api.deepseek.com"))
     }
 
+    @Test fun deepSeekThinkingDisabled() {
+        assertTrue(AiNet.isDeepSeekOfficial("https://api.deepseek.com"))
+        assertTrue(AiNet.isDeepSeekOfficial("https://api.deepseek.com/v1/"))
+        assertTrue(AiNet.isDeepSeekOfficial("api.deepseek.com"))
+        assertFalse(AiNet.isDeepSeekOfficial("https://api.siliconflow.cn/v1"))
+        assertFalse(AiNet.isDeepSeekOfficial("https://open.bigmodel.cn/api/paas/v4"))
+        assertFalse(AiNet.isDeepSeekOfficial("https://deepseek.com.evil.example/v1"))
+        assertFalse(AiNet.isDeepSeekOfficial(""))
+        val c = AiClient(okhttp3.OkHttpClient())
+        val off = c.requestBody("deepseek-flash", listOf(ChatMessage("user", "hi")), true, disableThinking = true)
+        assertTrue(off, off.contains("\"thinking\":{\"type\":\"disabled\"}"))
+        val plain = c.requestBody("glm-4.7-flash", listOf(ChatMessage("user", "hi")), true)
+        assertFalse(plain, plain.contains("thinking"))
+    }
+
     @Test fun normalizeBase() {
         assertEquals("https://api.x.com/v1", AiNet.normalizeBase("https://api.x.com/v1/"))
         assertEquals("https://api.x.com/v1", AiNet.normalizeBase("https://api.x.com/v1/chat/completions"))

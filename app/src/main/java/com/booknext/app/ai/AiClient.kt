@@ -142,6 +142,16 @@ object AiNet {
         return u
     }
 
+    /**
+     * DeepSeek 官方接口（api.deepseek.com）默认开「思考」：先输出一大段推理再给答案，慢、多花输出词元，而且思考模式下温度不起作用。
+     * 查词、翻译、解读都不需要思考，所以对它的请求一律带 thinking: {"type": "disabled"}（官方文档 Thinking Mode 一节）。
+     * 只认 DeepSeek 自己的域名：硅基流动等平台上的 DeepSeek 模型参数不一样，不加这个字段。
+     */
+    fun isDeepSeekOfficial(baseUrl: String): Boolean {
+        val host = runCatching { URI(baseUrl.trim().let { if (it.startsWith("http")) it else "https://$it" }).host }.getOrNull()?.lowercase() ?: return false
+        return host == "api.deepseek.com" || host.endsWith(".deepseek.com")
+    }
+
     fun isPrivateAddress(addr: InetAddress): Boolean = addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress
 }
 
@@ -156,13 +166,17 @@ class AiClient @Inject constructor(base: OkHttpClient) {
 
     data class Target(val baseUrl: String, val key: String, val model: String)
 
-    fun requestBody(model: String, messages: List<ChatMessage>, stream: Boolean, maxTokens: Int? = null, temperature: Double = 0.4): String {
+    fun requestBody(
+        model: String, messages: List<ChatMessage>, stream: Boolean, maxTokens: Int? = null, temperature: Double = 0.4,
+        disableThinking: Boolean = false,
+    ): String {
         val m = LinkedHashMap<String, Any?>()
         m["model"] = model
         m["messages"] = messages.map { mapOf("role" to it.role, "content" to it.content) }
         m["stream"] = stream
         m["temperature"] = temperature
         if (maxTokens != null) m["max_tokens"] = maxTokens
+        if (disableThinking) m["thinking"] = mapOf("type" to "disabled")
         return MiniJson.write(m)
     }
 
@@ -179,7 +193,7 @@ class AiClient @Inject constructor(base: OkHttpClient) {
     fun stream(t: Target, messages: List<ChatMessage>, maxTokens: Int? = null): Flow<AiChunk> = callbackFlow {
         val call: Call? = try {
             if (t.model.isBlank()) throw AiException("还没有填模型名")
-            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens)))
+            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl))))
         } catch (e: Throwable) {
             trySend(AiChunk.Failed(AiErrors.fromException(e), false))
             null
@@ -231,7 +245,7 @@ class AiClient @Inject constructor(base: OkHttpClient) {
     /** 一次性对话（连接测试用） */
     suspend fun complete(t: Target, messages: List<ChatMessage>, maxTokens: Int = 16): String = withContext(Dispatchers.IO) {
         if (t.model.isBlank()) throw AiException("还没有填模型名")
-        client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, false, maxTokens))).execute().use { r ->
+        client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, false, maxTokens, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl)))).execute().use { r ->
             val body = r.body?.string() ?: ""
             if (!r.isSuccessful) throw AiException(AiErrors.fromHttp(r.code, body))
             MiniJson.str(MiniJson.path(MiniJson.parseOrNull(body), "choices", 0, "message", "content"))

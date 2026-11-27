@@ -7,6 +7,7 @@ Key 必须是 test-key，否则 401（验证中文错误信息）。
 请求次数记在 COUNTS 里，测试脚本据此判断「第二次走了缓存，没有再请求」。
 """
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -123,7 +124,8 @@ class H(BaseHTTPRequestHandler):
 
 
 def start(port=PORT):
-    srv = ThreadingHTTPServer(("0.0.0.0", port), H)
+    # 本机测试（本机测试.bat）只需要 127.0.0.1（adb reverse），免得 Windows 防火墙弹窗；GitHub 上照旧 0.0.0.0
+    srv = ThreadingHTTPServer((os.environ.get("FAKE_AI_HOST", "0.0.0.0"), port), H)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv

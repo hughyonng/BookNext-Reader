@@ -968,12 +968,13 @@ shot("71b-横屏-PDF工具栏")
 open_book("72-横屏-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
 time.sleep(6)
 hide_toolbar()
-ok = has_any(["天下大势", "开篇第一句话"])
+# run 62：截图里正文明明在，但转屏后网页的无障碍信息要过几秒才更新，一次读界面树可能读不到 → 多等几次
+ok = wait_any(["天下大势", "开篇第一句话"], timeout=10) is not None
 if not ok:
     # 横屏一页矮，插图放不下时会挪到下一页（正常分页），翻一页再看
     swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
     time.sleep(2)
-    ok = has_any(["天下大势", "开篇第一句话"])
+    ok = wait_any(["天下大势", "开篇第一句话"], timeout=10) is not None
 check("72b-横屏-EPUB正文", ok, "横屏 EPUB 翻了一页还是看不到正文")
 set_rotation(0)
 go_home()
@@ -1549,7 +1550,8 @@ if select_text(body_point()):
           "选「离线翻译」但没下载模型时，没有说明原因或闪退了")
     # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）。原来这里误调了设置页的 open_ai_settings（run 60 日志「进 AI 助手设置失败」），
     # 应该在翻译面板里点「AI 助手」这个引擎
-    eng = scroll_find_visible("AI 助手", tries=4)
+    # run 62：上下拖着找会把引擎那一行拖出屏幕；引擎按钮就在刚点的「离线翻译」旁边，先原地找，再在面板里往上拖着找
+    eng = find(text="AI 助手") or sheet_find("AI 助手")
     if eng:
         tap(eng, 2)
     else:
@@ -1601,9 +1603,19 @@ if open_settings():
     check("123-说明页重新扫描不闪退", r is not None and not record_crash("123"), "说明页里没有「重新扫描」或点了闪退")
     check("123b-没授权文件夹时提示", wait_any(["还没有授权模型文件夹"], timeout=6) is not None, "没授权文件夹时点重新扫描没有提示")
     # 离线翻译的说明页（同一套）
-    g2 = scroll_find_visible("离线翻译：自己下载模型 说明")
-    tap(g2, 2)
-    ok2 = wait_any(["Hy-MT3-1.8B-Q8_0.gguf"], timeout=8)
+    # run 62：本机模型的说明页（全屏面板）这时还开着，先关掉再找离线翻译的按钮（否则点到的是面板，说明页没打开）
+    for _ in range(3):
+        if find(desc="自己下载模型说明") is None:
+            break
+        back()
+        time.sleep(1.5)
+    ok2 = None
+    for _ in range(2):
+        g2 = scroll_find_visible("离线翻译：自己下载模型 说明")
+        tap(g2, 2)
+        ok2 = wait_any(["Hy-MT3-1.8B-Q8_0.gguf"], timeout=8)
+        if ok2 or g2 is None:
+            break
     shot("124-离线翻译-自己下载说明")
     check("124-离线翻译说明页-文件名", ok2 is not None, "离线翻译说明页里没有 Hy-MT3-1.8B-Q8_0.gguf")
     check("124b-离线翻译说明页-只认gguf", guide_find(".gguf 文件") is not None, "离线翻译说明页没写只认 .gguf")
@@ -1626,7 +1638,8 @@ if open_settings():
     # 关回去：后面的测试用在线（假）AI 服务
     if open_settings():
         open_ai_settings()
-        tap(scroll_find("用本机模型"), 2)
+        # run 62：开关在屏幕最下面（手势条那里），点了没反应；要滚到屏幕中间再点
+        tap(scroll_find_visible("用本机模型"), 2)
         check("125b-关掉本机模型", wait_any(["现在用：在线服务"], timeout=6) is not None, "关掉「用本机模型」后没有改回在线服务")
         go_home()
 

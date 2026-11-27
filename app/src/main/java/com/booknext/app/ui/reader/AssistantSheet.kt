@@ -161,6 +161,9 @@ class AssistantViewModel @Inject constructor(
     fun open(p: SelectionPayload, startTab: String, bookId: String, title: String, author: String) {
         close()
         this.bookId = bookId; bookTitle = title; bookAuthor = author
+        // 「简要 / 详细」在设置页（我的 → 设置 → AI 助手 → 高级）也能改：这个面板的状态跟着阅读页一直活着，
+        // 只在创建时读过一次，设置里改了不跟着变（run 62 的 127d）。每次打开面板重新读一遍
+        _depth.value = ExplainDepth.of(settings.explainDepth)
         _payload.value = p
         _tab.value = startTab
         val c0 = config.value

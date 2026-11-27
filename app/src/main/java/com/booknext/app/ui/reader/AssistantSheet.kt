@@ -45,6 +45,7 @@ import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.AiSettings
+import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.ChatMessage
 import com.booknext.app.ai.ContentKind
 import com.booknext.app.ai.ExplainDepth
@@ -54,7 +55,6 @@ import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.remote.OnlineTranslator
 import com.booknext.app.offline.OfflineTranslator
 import com.booknext.app.offline.TrEngine
-import com.booknext.app.offline.TranslateRouter
 import com.booknext.app.data.repository.AnnotationRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -76,16 +76,20 @@ data class TranslateUi(
     val chosen: String = "auto",
     /** 实际用的目标语言 */
     val target: String = "zh-CN",
-    /** 这次实际用的引擎：ai / offline / online */
-    val engine: String = "ai",
+    /** 这次用的 AI 引擎：cloud / hunyuan / local / general（见 TrEngine） */
+    val engine: String = "general",
     /** 在线翻译时实际用的那一家（「微软翻译」或「谷歌翻译」），其他引擎为空 */
     val service: String = "",
     val text: String = "",
     val loading: Boolean = false,
     val error: String? = null,
-    /** 译文下方的小字说明（例如「AI 助手未连接，已用微软翻译」） */
+    /** 译文下方的小字说明（例如「谷歌翻译不可用（…），已用微软翻译」） */
     val note: String? = null,
     val fromCache: Boolean = false,
+    /** 选中的引擎还没配好（没填 Key、没下载模型）时，要显示配置引导的那个引擎；null = 不用 */
+    val setup: TrEngine? = null,
+    /** 为什么还不能用（显示在配置引导里） */
+    val setupReason: String? = null,
 )
 
 /** 解读页签里的一问一答 */
@@ -110,8 +114,11 @@ data class SetupUi(
 )
 
 /**
- * 阅读助手面板（翻译 | 解读）的逻辑：AI 不可用时翻译自动退回离线翻译、在线翻译（微软 / 谷歌）；结果缓存在本机；
- * 解读只发选区之前的内容（不剧透），能换问法、能追问，关掉面板就清空对话。
+ * 阅读助手面板（翻译 | 解读）的逻辑。第八批（11-27）起：
+ * - 翻译 / 查词页的「AI 引擎」四个按钮（在线 AI、混元翻译、离线 AI、通用翻译）选中谁就用谁，不再自动换；
+ * - 解读页的「AI 引擎」两个按钮（在线 AI、离线 AI），和 AI 读书各记各的；
+ * - 选中的那一类还没配好时显示它的配置引导（在线 AI 是面板里的三步配置，其他是去设置下载）。
+ * 结果缓存在本机（按引擎和模型分开）；解读只发选区之前的内容（不剧透），能换问法、能追问，关掉面板就清空对话。
  */
 @HiltViewModel
 class AssistantViewModel @Inject constructor(
@@ -121,7 +128,7 @@ class AssistantViewModel @Inject constructor(
     /** 在线翻译（微软 / 谷歌，设置里选先用哪家） */
     private val online: OnlineTranslator,
     private val annotations: AnnotationRepository,
-    /** AI 生成引擎（云端，以后加本机模型）；和下面的翻译引擎开关 engine 不是一回事 */
+    /** AI 生成引擎：按页面上选的在线 AI / 离线 AI 给出生成器 */
     private val aiEngine: AiEngine,
     private val instructionStore: AiInstructionStore,
     /** 离线翻译（腾讯混元 Hy-MT3，模型在设置里下载） */
@@ -151,6 +158,12 @@ class AssistantViewModel @Inject constructor(
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
     fun consumeToast() { _toast.value = null }
+    /** 翻译 / 查词页选的 AI 引擎（四选一，记住上次的） */
+    private val _trEngine = MutableStateFlow(TrEngine.of(settings.engine))
+    val trEngine: StateFlow<TrEngine> = _trEngine
+    /** 解读页选的 AI 引擎（在线 AI / 离线 AI，记住上次的） */
+    private val _exSource = MutableStateFlow(AiSource.of(settings.explainSource))
+    val exSource: StateFlow<AiSource> = _exSource
 
     private var bookId = ""
     private var bookTitle = ""
@@ -169,6 +182,8 @@ class AssistantViewModel @Inject constructor(
         // 「简要 / 详细」在设置页（我的 → 设置 → AI 助手 → 高级）也能改：这个面板的状态跟着阅读页一直活着，
         // 只在创建时读过一次，设置里改了不跟着变（run 62 的 127d）。每次打开面板重新读一遍
         _depth.value = ExplainDepth.of(settings.explainDepth)
+        _trEngine.value = TrEngine.of(settings.engine)
+        _exSource.value = AiSource.of(settings.explainSource)
         _payload.value = p
         _tab.value = startTab
         val c0 = config.value
@@ -190,23 +205,25 @@ class AssistantViewModel @Inject constructor(
 
     private fun startTab(t: String) {
         if (t == "translate" && !trStarted) { trStarted = true; translate(false) }
-        if (t == "explain" && !exStarted && config.value.usable) { exStarted = true; explainFirst(false) }
+        if (t == "explain" && !exStarted && config.value.usable(_exSource.value)) { exStarted = true; explainFirst(false) }
     }
 
     // ── 翻译 / 查词 ──
     fun setTarget(code: String) { settings.targetLang = code; translate(false) }
-    fun setEngine(e: String) { settings.engine = e; translate(false) }
-    val engine: String get() = settings.engine
-    /** 在线翻译现在先用哪家（面板里说明用） */
+    fun setEngine(e: TrEngine) {
+        settings.engine = e.key
+        _trEngine.value = e
+        translate(false)
+    }
+    /** 通用翻译现在先用哪家（面板里说明用） */
     val onlineLabel: String get() = online.preferred.label
+    /** 混元翻译选用的版本（面板里说明用），例如「更准确版（约 1.8 GB）」 */
+    val hunyuanLabel: String get() = offline.model.let { "${it.label}（${it.sizeText}）" }
     val chosenTarget: String get() = settings.targetLang
 
-    /** 离线翻译现在能不能用（面板里提示用） */
-    fun offlineAvailability() = offline.availability()
-
     /**
-     * 翻译 / 查词：按 TranslateRouter 排好的顺序一个个试（默认 AI 助手 → 离线翻译 → 在线翻译），
-     * 前一个不可用或出错就换下一个，并在译文下面说明换了谁、为什么。
+     * 翻译 / 查词：用页面上选的那个 AI 引擎（第八批：选中谁就用谁，不自动换成别的）。
+     * 那一类还没配好时不发请求，面板里显示它的配置引导；出错就显示原因，用户可以当场换一个引擎。
      */
     fun translate(force: Boolean) {
         val p = _payload.value ?: return
@@ -216,41 +233,43 @@ class AssistantViewModel @Inject constructor(
         val chosen = settings.targetLang
         val target = Prompts.autoTarget(text, chosen)
         val cfg = config.value
-        val want = TrEngine.of(settings.engine)
-        val offAv = offline.availability()
-        val order = TranslateRouter.order(want, settings.preferOffline, cfg.usable, offAv.ready)
-        // 开了「优先离线」时，「本来想用的」就是离线翻译（说明回退原因时按它算）
-        val intended = if (settings.preferOffline && want == TrEngine.AI) TrEngine.OFFLINE else want
-        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，想用=${want.key}，顺序=${order.joinToString { it.key }}")
-        _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = order.first().key, loading = true)
+        val e = _trEngine.value
+        val notReady: String? = when (e) {
+            TrEngine.CLOUD -> if (cfg.cloudUsable) null else "在线 AI 还没连接"
+            TrEngine.LOCAL -> if (cfg.localReady) null else "离线 AI（本机 ${cfg.localLabel}）还没下载或导入"
+            TrEngine.HUNYUAN -> offline.availability().let { if (it.ready) null else it.reason ?: "混元翻译还不能用" }
+            TrEngine.GENERAL -> null
+        }
+        android.util.Log.i("BookNext", "阅读助手：${text.length} 字 → ${if (lookup) "查词" else "翻译"}，译成 $target，引擎=${e.key}" +
+            (notReady?.let { "（还不能用：$it）" } ?: ""))
+        if (notReady != null) {
+            _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = e.key, setup = e, setupReason = notReady)
+            return
+        }
+        _tr.value = TranslateUi(lookup = lookup, chosen = chosen, target = target, engine = e.key, loading = true)
         trJob = viewModelScope.launch {
-            var why: String? = if (intended == TrEngine.OFFLINE && !offAv.ready) offAv.reason else null
-            for (e in order) {
-                _tr.value = _tr.value.copy(engine = e.key, service = "", loading = true, text = "", error = null, fromCache = false,
-                    note = TranslateRouter.note(intended, e, why, if (e == TrEngine.ONLINE) online.preferred.label else e.label))
-                val fail = when (e) {
-                    TrEngine.AI -> aiTranslate(p, text, target, lookup, cfg, force)
-                    TrEngine.OFFLINE -> offlineTranslate(text, target, force)
-                    TrEngine.ONLINE -> onlineTranslate(text, target, force, intended, why)
-                }
-                if (fail == null) {
-                    if (e == TrEngine.OFFLINE && lookup) {
-                        val extra = "离线翻译只给译文；读音、例句要连接 AI 助手"
-                        _tr.value = _tr.value.copy(note = listOfNotNull(_tr.value.note, extra).joinToString("\n"))
-                    }
-                    return@launch
-                }
-                why = fail
+            val fail = when (e) {
+                TrEngine.CLOUD -> aiTranslate(p, text, target, lookup, AiSource.CLOUD, force)
+                TrEngine.LOCAL -> aiTranslate(p, text, target, lookup, AiSource.LOCAL, force)
+                TrEngine.HUNYUAN -> offlineTranslate(text, target, force)
+                TrEngine.GENERAL -> onlineTranslate(text, target, force)
             }
-            _tr.value = _tr.value.copy(loading = false, error = why ?: "翻译失败")
+            if (fail != null) {
+                _tr.value = _tr.value.copy(loading = false, error = fail)
+                return@launch
+            }
+            if (e.translateOnly && lookup) {
+                val extra = "${e.label}只给译文；读音、例句要用在线 AI 或离线 AI"
+                _tr.value = _tr.value.copy(note = listOfNotNull(_tr.value.note, extra).joinToString("\n"))
+            }
         }
     }
 
     /** AI 翻译 / 查词；成功返回 null，失败返回原因 */
-    private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, cfg: AiConfig, force: Boolean): String? {
+    private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, src: AiSource, force: Boolean): String? {
         val kind = if (lookup) "lookup" else "translate"
-        // 在线服务可以单独选翻译模型；选了本机模型（离线）时用本机 Gemma
-        val gen = aiEngine.translator()
+        // 在线 AI 可以单独选翻译模型；离线 AI 用设置里选好的本机模型
+        val gen = aiEngine.translator(src)
         val key = AiCacheKeys.of(kind, text, target, gen.cacheTag)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
         val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
@@ -268,42 +287,38 @@ class AssistantViewModel @Inject constructor(
             f == null -> { _tr.value = _tr.value.copy(loading = false); cache.put(key, kind, sb.toString()); null }
             // 已经出来一部分：保留，并说明中途断了
             f.partial -> { _tr.value = _tr.value.copy(loading = false, note = f.message); null }
-            else -> "AI 助手出错（${f.message}）"
+            else -> "${src.label}出错（${f.message}）"
         }
     }
 
-    /** 离线翻译；成功返回 null，失败返回原因 */
+    /** 混元翻译（离线）；成功返回 null，失败返回原因 */
     private suspend fun offlineTranslate(text: String, target: String, force: Boolean): String? {
         val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
         return offline.translate(text, target).fold(
             onSuccess = { out ->
-                if (out.isBlank()) "离线翻译没有给出结果"
+                if (out.isBlank()) "混元翻译没有给出结果"
                 else { _tr.value = _tr.value.copy(text = out, loading = false); cache.put(key, "translate", out); null }
             },
-            onFailure = { it.message ?: "离线翻译失败" },
+            onFailure = { it.message ?: "混元翻译失败" },
         )
     }
 
     /**
-     * 在线翻译（先用设置里选的那家，失败换另一家）；成功返回 null，失败返回原因。
-     * 说明里写实际用的是哪家，例如「AI 助手未连接，已用微软翻译」。
+     * 通用翻译（微软 / 谷歌：先用设置里选的那家，连不上时换另一家，并在译文下面说明）；成功返回 null，失败返回原因。
      */
-    private suspend fun onlineTranslate(text: String, target: String, force: Boolean, intended: TrEngine, why: String?): String? {
+    private suspend fun onlineTranslate(text: String, target: String, force: Boolean): String? {
         val pref = online.preferred
         val key = AiCacheKeys.of("translate", text, target, "online/" + pref.key)
         if (!force) cache.get(key)?.let {
-            _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true, service = pref.label,
-                note = TranslateRouter.note(intended, TrEngine.ONLINE, why, pref.label))
+            _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true, service = pref.label)
             return null
         }
         val r = online.translate(text, target)
         if (!r.success) return r.error
-        val routeNote = TranslateRouter.note(intended, TrEngine.ONLINE, why, r.service.label)
-        _tr.value = _tr.value.copy(text = r.text, loading = false, service = r.service.label,
-            note = listOfNotNull(routeNote, r.note).joinToString("\n").ifBlank { null })
+        _tr.value = _tr.value.copy(text = r.text, loading = false, service = r.service.label, note = r.note)
         cache.put(AiCacheKeys.of("translate", text, target, "online/" + r.service.key), "translate", r.text)
-        android.util.Log.i("BookNext", "阅读助手：在线翻译用了${r.service.label}" + (r.note?.let { "（$it）" } ?: ""))
+        android.util.Log.i("BookNext", "阅读助手：通用翻译用了${r.service.label}" + (r.note?.let { "（$it）" } ?: ""))
         return null
     }
 
@@ -312,6 +327,22 @@ class AssistantViewModel @Inject constructor(
 
     private fun explainKey(p: SelectionPayload, cfg: AiConfig, kind: ContentKind, depth: ExplainDepth, tag: String) =
         AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag)
+
+    /** 解读页换 AI 引擎：记住选择；这一段马上用新的引擎重新解读（换回来时上次的结果从本机缓存里直接出来） */
+    fun setExplainSource(s: AiSource) {
+        if (s == _exSource.value) return
+        settings.explainSource = s.key
+        _exSource.value = s
+        exJob?.cancel()
+        _turns.value = emptyList(); history = emptyList(); turnInputs.clear()
+        exStarted = false
+        if (_tab.value == "explain") startTab("explain")
+    }
+
+    /** 解读页显示时还没开始解读（例如刚下载好模型）：能用就开始 */
+    fun ensureExplain() {
+        if (_turns.value.isEmpty() && config.value.usable(_exSource.value)) { exStarted = true; explainFirst(false) }
+    }
 
     fun setDepth(d: ExplainDepth) {
         if (d == _depth.value) return
@@ -330,7 +361,7 @@ class AssistantViewModel @Inject constructor(
         val msgs = ReadPrompts.explainMessages(p.text, bookCtx(p), kind, depth, cfg.customPrompt)
         _turns.value = listOf(ExplainTurn("解读"))
         turnInputs.clear(); turnInputs.add(msgs)
-        val gen = aiEngine.chat()
+        val gen = aiEngine.chat(_exSource.value)
         exJob = viewModelScope.launch {
             val key = explainKey(p, cfg, kind, depth, gen.cacheTag)
             if (!regenerate) cache.get(key)?.let {
@@ -375,7 +406,7 @@ class AssistantViewModel @Inject constructor(
     }
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
-        val gen = aiEngine.chat()
+        val gen = aiEngine.chat(_exSource.value)
         android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，${gen.label}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null
@@ -426,8 +457,6 @@ class AssistantViewModel @Inject constructor(
 
     fun connect() {
         val s = _setup.value
-        // 在面板里连接在线服务 = 改用在线服务（之前选了本机模型但还没下载时）
-        if (settings.config.value.local) settings.setUseLocal(false)
         if (s.provider.needsKey && s.key.isBlank()) { _setup.value = s.copy(message = "请先粘贴 API Key"); return }
         settings.selectProvider(s.provider)
         settings.save(s.base.ifBlank { s.provider.baseUrl }, s.model.ifBlank { s.provider.defaultModel }, settings.config.value.translateModel)
@@ -441,9 +470,9 @@ class AssistantViewModel @Inject constructor(
             settings.setConnected(r.ok)
             _setup.value = _setup.value.copy(testing = false, ok = r.ok, message = r.message)
             if (r.ok) {
-                exStarted = true
-                explainFirst(false)
-                if (trStarted) translate(false)
+                // 连好以后：解读页选的是在线 AI 就开始解读；翻译页选的是在线 AI 就重新翻译
+                if (_exSource.value == AiSource.CLOUD) { exStarted = true; explainFirst(false) }
+                if (trStarted && _trEngine.value == TrEngine.CLOUD) translate(false)
             }
         }
     }
@@ -528,8 +557,10 @@ fun AssistantSheet(
     LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
     // 卡片一打开就是固定高度（内容占满卡片，在里面滚动）：先停在半屏，随时都能拖到全屏，
     // 不再跟着 AI 生成的字一点点变高（以前结果没出完时往上拖没地方去，松手就弹回去）。
-    // 解读页要做三步配置（输入框多）时直接全屏，和以前一样
-    val needSetup = tab == "explain" && !cfg.usable
+    // 要做三步配置（输入框多）时直接全屏，和以前一样：解读页或翻译页选的是在线 AI、但还没连接
+    val trEngine by vm.trEngine.collectAsState()
+    val exSource by vm.exSource.collectAsState()
+    val needSetup = !cfg.cloudUsable && (if (tab == "explain") exSource == AiSource.CLOUD else trEngine == TrEngine.CLOUD)
     // 一打开就要做三步配置：这张卡片只有全屏一档（第 2 轮 T2 定的）。
     // 以前只在 LaunchedEffect 里 expand()，会被 ModalBottomSheet 自己打开时的「停在半屏」动画打断（异常被吞掉），
     // 结果停在半屏，键盘一弹就把 Key、地址、模型和「连接」挡住（11-27 本机测试 92 项）。
@@ -554,10 +585,15 @@ fun AssistantSheet(
                 Tab(selected = tab == "explain", onClick = { vm.selectTab("explain") }, text = { Text("解读") })
             }
             Spacer(Modifier.height(10.dp))
+            // 解读页：先选好用谁（在线 AI / 离线 AI），再生成；放在最上面（第八批草图 ②）
+            if (tab == "explain") {
+                AiSourceRow(exSource, cfg, "解读用的 AI 引擎") { vm.setExplainSource(it) }
+                Spacer(Modifier.height(8.dp))
+            }
             QuoteBlock(p.text)
             Spacer(Modifier.height(10.dp))
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-                if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg)
+                if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg, onOpenAiSettings)
             }
         }
     }
@@ -628,8 +664,9 @@ private fun SmallAction(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiConfig) {
+private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiConfig, onOpenAiSettings: () -> Unit) {
     val st by vm.tr.collectAsState()
+    val eng by vm.trEngine.collectAsState()
     val ctx = LocalContext.current
     // 译成
     var langOpen by remember { mutableStateOf(false) }
@@ -649,7 +686,18 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
         if (st.loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
     }
     Spacer(Modifier.height(8.dp))
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+    // 选中的引擎还没配好：显示它的配置引导（在线 AI 就在面板里三步连好；其他去设置里下载）
+    when (st.setup) {
+        TrEngine.CLOUD -> QuickSetup(vm, onOpenAiSettings)
+        TrEngine.LOCAL -> EngineNotReadyCard("离线 AI 还没准备好",
+            "设置里选的本机模型「${cfg.localLabel}」还没下载或导入。下载好以后，查词、翻译、解读都能不联网用它；也可以先换一个上面已经能用的引擎。",
+            "去下载本机模型", onOpenAiSettings)
+        TrEngine.HUNYUAN -> EngineNotReadyCard("混元翻译还没准备好",
+            (st.setupReason ?: "还没有下载混元翻译模型") + "。下载好以后没网也能翻译；也可以先换一个能用的引擎。",
+            "去下载混元翻译模型", onOpenAiSettings)
+        else -> Unit
+    }
+    if (st.setup == null) Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             when {
                 st.error != null && st.text.isEmpty() -> Text(st.error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -663,20 +711,10 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
             if (st.fromCache) Text("（上次的结果，已存在本机）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
+    if (st.setup == null) Row(Modifier.horizontalScroll(rememberScrollState())) {
         SmallAction(Icons.Default.ContentCopy, "复制") { if (st.text.isNotBlank()) copy(ctx, st.text) }
         SmallAction(Icons.Default.Refresh, if (st.lookup) "重新查" else "重新翻译") { vm.translate(true) }
         SmallAction(Icons.Default.EditNote, "存为想法") { vm.saveAsNote(st.text, "translate") }
-    }
-    if (!cfg.usable) {
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { vm.selectTab("explain") }) {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.AutoAwesome, null)
-                Spacer(Modifier.width(10.dp))
-                Text("连接 AI，翻译更准，还能解读 · 去连接", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            }
-        }
     }
     // 用其他应用
     val settingsPinned = remember { mutableStateOf<List<String>>(emptyList()) }
@@ -713,29 +751,61 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
         }
         Text("长按可以固定到前面", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    // 引擎切换
+    // AI 引擎（第八批：原来叫「翻译引擎」）：四个按钮，选中谁就用谁；每个用的是设置里给这一类选好的那一个
     Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("翻译引擎", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(8.dp))
-    }
-    // 三个引擎一行放不下时可以左右滑
+    Text("AI 引擎", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    // 四个一行放不下时可以左右滑
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = vm.engine == "ai", onClick = { vm.setEngine("ai") }, label = { Text("AI 助手") })
-        Spacer(Modifier.width(8.dp))
-        FilterChip(selected = vm.engine == "offline", onClick = { vm.setEngine("offline") }, label = { Text("离线翻译") })
-        Spacer(Modifier.width(8.dp))
-        FilterChip(selected = vm.engine == "online" || vm.engine == "google", onClick = { vm.setEngine("online") }, label = { Text("在线翻译") })
+        TrEngine.entries.forEach { e ->
+            FilterChip(selected = eng == e, onClick = { vm.setEngine(e) }, label = { Text(e.chipLabel) })
+            Spacer(Modifier.width(8.dp))
+        }
     }
-    if (st.engine == "ai" && cfg.usable) Text(if (cfg.local) "使用本机模型（离线）· ${cfg.localLabel}" else "使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (st.engine == "online") Text("在线翻译：${st.service.ifBlank { vm.onlineLabel }}（在「我的 → 设置 → AI 助手 → 在线翻译」里可以换成另一家、测速）",
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (st.engine == "offline") Text("离线翻译（腾讯混元模型）在本机运行，不联网",
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (vm.engine == "offline") {
-        val av = remember(st.engine, st.loading) { vm.offlineAvailability() }
-        if (!av.ready) Text(av.reason ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+    val line = when (eng) {
+        TrEngine.CLOUD -> if (cfg.cloudUsable) "在线 AI：${cfg.provider.name} · ${cfg.effectiveTranslateModel}" else "在线 AI：还没连接"
+        TrEngine.HUNYUAN -> "混元翻译：${vm.hunyuanLabel}，不联网"
+        TrEngine.LOCAL -> "离线 AI：本机 ${cfg.localLabel}，不联网"
+        TrEngine.GENERAL -> "通用翻译：${st.service.ifBlank { vm.onlineLabel }}"
+    }
+    Text(line, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("用哪一家、哪个模型，在「我的 → 设置 → AI 助手」里选", style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/**
+ * 解读页、AI 读书页上的「AI 引擎」一排：在线 AI / 离线 AI（第八批）。下面一行小字写明这一类用的是谁。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AiSourceRow(selected: AiSource, cfg: AiConfig, desc: String, onSelect: (AiSource) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("AI 引擎", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { contentDescription = desc })
+            Spacer(Modifier.width(10.dp))
+            AiSource.entries.forEach { s ->
+                FilterChip(selected = selected == s, onClick = { onSelect(s) }, label = { Text(s.label) })
+                Spacer(Modifier.width(8.dp))
+            }
+        }
+        val line = when (selected) {
+            AiSource.CLOUD -> if (cfg.cloudUsable) "在线 AI：${cfg.provider.name} · ${cfg.model}" else "在线 AI：还没连接"
+            AiSource.LOCAL -> "离线 AI：本机 ${cfg.localLabel}，不联网" + if (cfg.localReady) "" else "（还没下载）"
+        }
+        Text(line, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 选中的引擎还没配好（离线 AI / 混元翻译的模型没下载）时的引导卡片 */
+@Composable
+fun EngineNotReadyCard(title: String, body: String, button: String, onClick: () -> Unit) {
+    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics { contentDescription = title }) {
+        Column(Modifier.padding(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = onClick) { Text(button) }
+        }
     }
 }
 
@@ -758,9 +828,21 @@ private fun ExplainPage(
     val depth by vm.depth.collectAsState()
     val kind by vm.kind.collectAsState()
     val instructions by vm.instructions.collectAsState()
+    val src by vm.exSource.collectAsState()
     val ctx = LocalContext.current
-    if (!cfg.usable || turns.isEmpty()) {
-        QuickSetup(vm, onOpenAiSettings)
+    // 选中的那一类还没配好：在线 AI 显示三步配置，离线 AI 显示去下载（不自动换成另一类）
+    if (!cfg.usable(src)) {
+        if (src == AiSource.CLOUD) QuickSetup(vm, onOpenAiSettings)
+        else EngineNotReadyCard("离线 AI 还没准备好",
+            "设置里选的本机模型「${cfg.localLabel}」还没下载或导入。下载好以后解读不联网也能用；也可以在上面换成在线 AI。",
+            "去下载本机模型", onOpenAiSettings)
+        return
+    }
+    if (turns.isEmpty()) {
+        LaunchedEffect(src, cfg.usable(src)) { vm.ensureExplain() }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("正在解读…")
+        }
         return
     }
     // 顶部：按什么角度解读 + 简要 / 详细
@@ -850,19 +932,7 @@ private fun QuickSetup(vm: AssistantViewModel, onOpenAiSettings: () -> Unit) {
     val cfg by vm.config.collectAsState()
     val ctx = LocalContext.current
     var more by remember { mutableStateOf(false) }
-    if (cfg.local && !cfg.localReady) {
-        // 选了本机模型（离线），但模型还没下载 / 导入好
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).semantics { contentDescription = "本机模型还没准备好" }) {
-            Column(Modifier.padding(12.dp)) {
-                Text("本机模型还没准备好", style = MaterialTheme.typography.titleSmall)
-                Text("你选的是「本机模型（离线）」，但「${cfg.localLabel}」还没下载或导入。可以去完整设置里下载（或自己下载后导入），" +
-                    "也可以在下面连接一个在线服务（会改用在线服务）。", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = onOpenAiSettings) { Text("去下载本机模型") }
-            }
-        }
-    }
-    Text("连接 AI 助手，三步就好", style = MaterialTheme.typography.titleMedium)
+    Text("连接在线 AI，三步就好", style = MaterialTheme.typography.titleMedium)
     Text("用你自己的 API Key；选中的文字只在你点按钮时才发给你选的服务，Key 只加密保存在这台手机上。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(10.dp))

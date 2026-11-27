@@ -38,24 +38,27 @@ class UnavailableGenerator(private val reason: String) : TextGenerator {
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flowOf(AiChunk.Failed(reason, false))
 }
 
-/** 选哪个引擎：AI 来源选了「本机模型」就用本机 Gemma（第 3 轮第 8 项），否则用在线服务 */
+/**
+ * 按页面上选的「AI 引擎」（在线 AI / 离线 AI，第八批）给出生成器：
+ * 在线 AI 用设置里连好的在线服务，离线 AI 用设置里选好的本机模型；选中的那一类不能用时返回失败，不自动换成另一类。
+ */
 @Singleton
 class AiEngine @Inject constructor(
     private val settings: AiSettings,
     private val client: AiClient,
     private val local: LocalLlm,
 ) {
-    /** 现在能不能用 AI（在线服务看配置是否齐全，本机模型看模型是否已下载好；都不保证一定成功） */
-    val usable: Boolean get() = settings.config.value.usable
+    /** 这一类现在能不能用（在线看配置是否齐全，离线看模型是否下载好；都不保证一定成功） */
+    fun usable(src: AiSource): Boolean = settings.config.value.usable(src)
 
     /** 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器 */
-    fun chat(): TextGenerator {
+    fun chat(src: AiSource): TextGenerator {
         val cfg = settings.config.value
-        if (cfg.local) {
+        if (src == AiSource.LOCAL) {
             val av = local.availability()
-            return if (av.ready) local.generator() else UnavailableGenerator(av.reason ?: "本机模型还不能用")
+            return if (av.ready) local.generator() else UnavailableGenerator(av.reason ?: "离线 AI 还不能用")
         }
-        if (!cfg.cloudUsable) return UnavailableGenerator("还没有连接 AI 助手：请先在「我的 → 设置 → AI 助手」里连接在线服务，或下载本机模型")
+        if (!cfg.cloudUsable) return UnavailableGenerator("在线 AI 还没连接：请在「我的 → 设置 → AI 助手」里连接你自己的 AI 服务，或改用离线 AI")
         return CloudGenerator(
             client,
             AiClient.Target(cfg.baseUrl, settings.key(), cfg.model),
@@ -64,11 +67,10 @@ class AiEngine @Inject constructor(
         )
     }
 
-    /** AI 翻译 / 查词用的生成器：在线服务可以单独选一个翻译模型；本机模式下和解读用同一个本机模型 */
-    fun translator(): TextGenerator {
+    /** AI 翻译 / 查词用的生成器：在线 AI 可以单独选一个翻译模型；离线 AI 和解读用同一个本机模型 */
+    fun translator(src: AiSource): TextGenerator {
         val cfg = settings.config.value
-        if (cfg.local) return chat()
-        if (!cfg.cloudUsable) return chat()
+        if (src == AiSource.LOCAL || !cfg.cloudUsable) return chat(src)
         val m = cfg.effectiveTranslateModel
         return CloudGenerator(
             client,

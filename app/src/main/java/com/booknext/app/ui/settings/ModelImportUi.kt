@@ -185,7 +185,7 @@ fun ModelCardView(
                 }
                 ModelState.Ready -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     when (chosen) {
-                        true -> Text("正在使用", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        true -> Text("已选用", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         false -> Button(onClick = onChoose) { Text("改用这个") }
                         null -> Unit
                     }

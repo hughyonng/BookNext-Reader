@@ -42,17 +42,17 @@ class OfflineTranslator @Inject constructor(
     val model: OfflineModel get() = OfflineModels.chosen(settings.offlineModelId)
 
     fun availability(): OfflineAvailability = when (LlamaNative.status) {
-        NativeStatus.MissingLibrary -> OfflineAvailability(false, "这个版本不含离线翻译引擎")
-        NativeStatus.UnsupportedCpu -> OfflineAvailability(false, "这台手机的处理器太旧，跑不了离线翻译")
+        NativeStatus.MissingLibrary -> OfflineAvailability(false, "这个版本不含混元翻译引擎")
+        NativeStatus.UnsupportedCpu -> OfflineAvailability(false, "这台手机的处理器太旧，跑不了混元翻译")
         NativeStatus.Ready -> if (models.isReady(model)) OfflineAvailability(true)
-            else OfflineAvailability(false, "还没有下载离线翻译模型（设置 → AI 助手 → 离线翻译）")
+            else OfflineAvailability(false, "还没有下载混元翻译模型（设置 → AI 助手 → 混元翻译）")
     }
 
     /** 翻译；失败返回带中文原因的 Result.failure（取消照常抛 CancellationException） */
     suspend fun translate(text: String, target: String): Result<String> = withContext(Dispatchers.Default) {
         val av = availability()
         if (!av.ready) return@withContext Result.failure(IllegalStateException(av.reason))
-        if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("离线翻译不支持译成「${Prompts.langName(target)}」"))
+        if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("混元翻译不支持译成「${Prompts.langName(target)}」"))
         val chunks = HyMtPrompt.split(text)
         if (chunks.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有文字可翻译"))
         lock.withLock {
@@ -130,9 +130,9 @@ class OfflineTranslator @Inject constructor(
             "手机可用内存不够（${model.label}建议约${OfflineModel.gbText(model.minRamBytes)}，现在只有${OfflineModel.gbText(lastAvail)}）：" +
                 if (model.id == OfflineModels.STANDARD.id) "关掉一些应用后再试" else "关掉一些应用后再试，或在设置里改用标准版"
         e is OutOfMemoryError || e.message == "ctx_failed" -> "手机内存不够，关掉一些应用后再试"
-        e.message == "load_failed" -> "离线翻译模型加载失败，文件可能坏了：请在设置里删除后重新下载"
-        e.message == "too_long" -> "这段文字太长，离线翻译放不下，请少选一些"
-        e.message == "decode_failed" -> "离线翻译出错了，请再试一次"
-        else -> "离线翻译出错：${e.message ?: e.javaClass.simpleName}"
+        e.message == "load_failed" -> "混元翻译模型加载失败，文件可能坏了：请在设置里删除后重新下载"
+        e.message == "too_long" -> "这段文字太长，混元翻译放不下，请少选一些"
+        e.message == "decode_failed" -> "混元翻译出错了，请再试一次"
+        else -> "混元翻译出错：${e.message ?: e.javaClass.simpleName}"
     }
 }

@@ -334,6 +334,13 @@ class AiChatsTest {
         assertEquals(listOf(c), back)
     }
 
+    /** 第八批：每条回答记下用的 AI 引擎；老记录没有这一项时读成空 */
+    @Test fun roundTripKeepsEngine() {
+        val c = SavedChat("id2", "q", listOf(ChatTurn("q", "a", emptyList(), "离线 AI（本机模型 · Gemma 4 E4B）")), 5L)
+        assertEquals("离线 AI（本机模型 · Gemma 4 E4B）", AiChats.decode(AiChats.encode(listOf(c))).first().turns.first().engine)
+        assertEquals("", AiChats.decode("""[{"id":"x","turns":[{"q":"问","a":"答"}]}]""").first().turns.first().engine)
+    }
+
     @Test fun decodeGarbage() {
         assertTrue(AiChats.decode(null).isEmpty())
         assertTrue(AiChats.decode("{}").isEmpty())

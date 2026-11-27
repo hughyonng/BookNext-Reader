@@ -38,14 +38,15 @@ class OfflineTranslateViewModel @Inject constructor(
     val importer = ModelImporter(ctx, manager, ModelFormat.GGUF, viewModelScope)
 
     fun state(m: OfflineModel): StateFlow<ModelState> = manager.state(m)
-    fun start(m: OfflineModel) { settings.offlineModelId = m.id; manager.start(m) }
+    fun start(m: OfflineModel) { settings.offlineModelId = m.id; _chosen.value = m.id; manager.start(m) }
     fun pause(m: OfflineModel) = manager.pause(m)
     fun cancel(m: OfflineModel) = manager.cancel(m)
     fun delete(m: OfflineModel) = manager.delete(m)
 
-    private val _prefer = MutableStateFlow(settings.preferOffline)
-    val prefer: StateFlow<Boolean> = _prefer
-    fun setPrefer(v: Boolean) { settings.preferOffline = v; _prefer.value = v }
+    /** 选用的版本：页面上选「混元翻译」时用它（第八批） */
+    private val _chosen = MutableStateFlow(OfflineModels.chosen(settings.offlineModelId).id)
+    val chosen: StateFlow<String> = _chosen
+    fun choose(m: OfflineModel) { settings.offlineModelId = m.id; _chosen.value = m.id }
 
     private val _metered = MutableStateFlow(settings.offlineAllowMetered)
     val metered: StateFlow<Boolean> = _metered
@@ -59,15 +60,19 @@ class OfflineTranslateViewModel @Inject constructor(
     }
 }
 
-/** 我的 → 设置 → AI 助手 里的「离线翻译」一节 */
+/**
+ * 我的 → 设置 → AI 助手 里的「混元翻译（离线）」一节。
+ * 第八批（11-27）去掉了「优先用离线翻译」开关：这里只管选哪个版本、下载和删除，用不用在翻译页的「AI 引擎」里选。
+ */
 @Composable
 fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
-    val prefer by vm.prefer.collectAsState()
+    val chosen by vm.chosen.collectAsState()
     val metered by vm.metered.collectAsState()
     var confirmDelete by remember { mutableStateOf<OfflineModel?>(null) }
 
-    Text("离线翻译", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "离线翻译设置" })
-    Text("下载腾讯混元 Hy-MT3 翻译模型后，没网也能翻译（支持 102 种语言），文字不离开手机。查词时只给译文，读音、例句仍要 AI 助手。",
+    Text("混元翻译（离线）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "混元翻译设置" })
+    Text("下载腾讯混元 Hy-MT3 翻译模型后，没网也能翻译（支持 102 种语言），文字不离开手机。在翻译页选「混元翻译」时用这里选好的版本；" +
+        "查词时只给译文，读音、例句要用在线 AI 或离线 AI。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     vm.engineNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 
@@ -76,16 +81,10 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
         ModelCardView(
             m = m, st = st, descPrefix = "离线模型", usableHere = OfflineModels.usable(m),
             onStart = { vm.start(m) }, onPause = { vm.pause(m) }, onCancel = { vm.cancel(m) }, onDelete = { confirmDelete = m },
+            chosen = chosen == m.id, onChoose = { vm.choose(m) },
         )
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("优先用离线翻译", style = MaterialTheme.typography.bodyMedium)
-            Text("顺序变成 离线翻译 → AI 助手 → 在线翻译", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = prefer, onCheckedChange = { vm.setPrefer(it) }, modifier = Modifier.semantics { contentDescription = "优先用离线翻译" })
-    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
@@ -94,12 +93,12 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
         Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "允许用移动数据下载" })
     }
 
-    ModelImportPanel(vm.importer, "离线翻译：自己下载模型")
+    ModelImportPanel(vm.importer, "混元翻译：自己下载模型")
 
     confirmDelete?.let { m ->
         AlertDialog(onDismissRequest = { confirmDelete = null },
-            title = { Text("删除离线翻译模型？") },
-            text = { Text("删除后离线翻译不能用，要用时再下载（${m.sizeText}）。") },
+            title = { Text("删除混元翻译模型？") },
+            text = { Text("删除后混元翻译不能用，要用时再下载（${m.sizeText}）。") },
             confirmButton = { TextButton(onClick = { vm.delete(m); confirmDelete = null }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } })
     }

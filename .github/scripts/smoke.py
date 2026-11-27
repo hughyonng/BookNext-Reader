@@ -1152,6 +1152,17 @@ def close_sheet():
             break
 
 
+def pick_engine(label):
+    """第八批：在阅读助手 / AI 读书面板里点「AI 引擎」的一个按钮（在线 AI / 混元翻译 / 离线 AI / 通用翻译（微软/谷歌））。
+    翻译页的引擎在最下面，先原地找，找不到再在面板里往上拖着找"""
+    p = find(text=label) or sheet_find(label)
+    if p:
+        tap(p, 2)
+    else:
+        print(f"面板里没找到 AI 引擎按钮「{label}」", flush=True)
+    return p is not None
+
+
 def no_system_menu():
     return not has_any(SYSTEM_MENU, contains=False)
 
@@ -1241,18 +1252,21 @@ else:
     check("85-长按菜单-深色", False, "深色下长按没出现菜单")
 set_theme("素白")
 
-# ---- 86. 查词（选中一个词）：没配 AI 时用在线翻译（11-27 起默认微软翻译）并提示
+# ---- 86. 查词（选中一个词）：第八批起「AI 引擎」新装默认「通用翻译」（微软），不用配置就能用，不再「AI 没连接就自动换」
 if select_text(body_point()):
     menu_action("翻译")
     got = wait_any(["阅读助手"], timeout=8)
     lookup = find(text="查词") is not None
-    hint = wait_any(["AI 助手未连接", "在线翻译失败"], timeout=20)
+    line = wait_any(["通用翻译：微软翻译"], timeout=20) or sheet_find("通用翻译：微软翻译", contains=True)
     check("86-查词（选一个词）", got is not None and lookup, "选中一个词时，翻译页签没有变成「查词」")
-    check("87-没配AI时自动用在线翻译并提示", hint is not None, "没有出现「AI 助手未连接，已用微软翻译」的说明")
-    # 11-27：在线翻译默认微软（必应网页翻译，国内一般不用代理）；微软连不上时会写「微软翻译不可用（…），已用谷歌翻译」
-    ms = wait_any(["已用微软翻译"], timeout=15)
-    why = next((x for x in all_texts() if "不可用" in x or "在线翻译失败" in x), "")
-    check("87b-在线翻译默认用微软", ms is not None, "说明里没有「已用微软翻译」" + (f"：{why[:120]}" if why else ""))
+    check("87-AI引擎默认用通用翻译", line is not None and find(text="通用翻译（微软/谷歌）") is not None,
+          "AI 引擎没有默认选「通用翻译（微软/谷歌）」，或下面没写用的是微软翻译")
+    # 微软（必应网页翻译，国内一般不用代理）连不上时会写「微软翻译不可用（…），已用谷歌翻译」或「失败」
+    time.sleep(5)
+    why = next((x for x in all_texts() if "不可用" in x or "失败" in x), "")
+    check("87b-通用翻译默认用微软", not why, f"通用翻译没用微软翻出来：{why[:120]}")
+    check("87c-AI引擎四个按钮都在", all(find(text=x) is not None for x in ["在线 AI", "混元翻译", "离线 AI", "通用翻译（微软/谷歌）"]),
+          "翻译页的 AI 引擎不是「在线 AI / 混元翻译 / 离线 AI / 通用翻译（微软/谷歌）」四个")
     check("88-用其他应用不闪退", has_any(["用其他应用"]), "面板里没有「用其他应用」一栏")
     close_sheet()
 else:
@@ -1269,7 +1283,7 @@ if select_text(body_point()):
         menu_action("翻译")
         got = wait_any(["阅读助手"], timeout=8)
         check("90-整段翻译", got is not None and find(text="翻译") is not None and find(text="查词") is None, "整段时页签不是「翻译」")
-        wait_any(["AI 助手未连接", "在线翻译失败", "BookNext"], timeout=20)
+        wait_any(["通用翻译：", "BookNext"], timeout=20)
         shot("90b-翻译面板")
         close_sheet()
 
@@ -1288,9 +1302,12 @@ if select_text(body_point()):
 c0 = dict(fake_ai.COUNTS)
 if select_text(body_point()):
     menu_action("AI 解读")
-    setup = wait_any(["连接 AI 助手，三步就好"], timeout=8)
+    setup = wait_any(["连接在线 AI，三步就好"], timeout=8)
     shot("92-AI解读-三步配置")
     check("92-AI解读-没配置时显示三步配置", setup is not None, "没配置 AI 时解读页签没显示三步配置")
+    # 第八批：解读页最上面有「AI 引擎」两个按钮，新装默认在线 AI
+    check("92d-解读页AI引擎两个按钮", find(text="在线 AI") is not None and find(text="离线 AI") is not None and find(text="混元翻译") is None,
+          "解读页上面不是「在线 AI / 离线 AI」两个按钮")
     # 92c. 11-27 本机测试回归：三步配置停在半屏，键盘一弹就挡住 Key、地址和「连接」，后面所有 AI 项都没连上。
     # 要求：没配 AI 时打开解读，卡片直接全屏（顶部在屏幕上方），「3. 连接」在屏幕上能看到（不用往上拖）
     if setup:
@@ -1412,7 +1429,9 @@ if select_text(body_point()):
                   f"拖完卡片顶部在 y={b2[1] if b2 else None}（拖之前 {b0[1]}），没有停在屏幕上方")
         else:
             check("129-卡片生成中也能拖到全屏", False, "找不到阅读助手卡片")
-        check("98-查词-用AI", wait_any(["【查词】"], timeout=20) is not None, "连上 AI 后查词没有用 AI")
+        # 第八批：不再自动用 AI，要在「AI 引擎」里选在线 AI（会记住，后面 127b 也用它）
+        pick_engine("在线 AI")
+        check("98-查词-用AI", wait_any(["【查词】"], timeout=20) is not None, "AI 引擎选了在线 AI 后查词没有用 AI")
         shot("98-查词-AI")
         close_sheet()
 go_tab("笔记")
@@ -1502,6 +1521,8 @@ open_book("108-打开EPUB-AI读书", "sample.epub", ["测试电子书", "第一�
 time.sleep(4)
 if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=False, timeout=10):
     shot("108-AI读书")
+    check("108b-AI读书-AI引擎两个按钮", find(text="在线 AI") is not None and find(text="离线 AI") is not None,
+          "AI 读书页签下面没有「在线 AI / 离线 AI」两个按钮")
     c0 = dict(fake_ai.COUNTS)
     tap(sheet_find("到目前为止讲了什么？"), 1)
     ans = wait_any(["答案在这里"], timeout=20)
@@ -1512,6 +1533,9 @@ if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=F
     cite = sheet_find("跳到出处 1", desc=True)
     check("109-问这本书-回答带出处", ans is not None and fake_ai.COUNTS.get("askbook", 0) > c0.get("askbook", 0) and cite is not None,
           "问这本书没有回答，或回答下面没有可点的出处")
+    check("109c-回答注明用的AI引擎", wait_any(["回答来自：在线 AI"], timeout=4) is not None or sheet_find("回答来自：在线 AI", contains=True) is not None,
+          "回答下面没写「回答来自：在线 AI（…）」")
+    cite = sheet_find("跳到出处 1", desc=True)
     if cite:
         tap(cite, 3)
         check("109b-问这本书-点出处回到正文", in_reader() and find(text="问这本书") is None and not record_crash("109b"), "点出处后没有回到正文")
@@ -1572,6 +1596,10 @@ if open_settings():
         fake_ai.LAST.pop("translate", None)
         fake_ai.LAST.pop("lookup", None)
         menu_action("翻译")
+        wait_any(["阅读助手"], timeout=8)
+        # 第八批：AI 引擎要选在线 AI（98 已经选过会记住；只测这一段时这里补选）
+        if find(text="在线 AI：fake-mini", contains=True) is None and find(text="在线 AI：自定义服务", contains=True) is None:
+            pick_engine("在线 AI")
         wait_any(["【译文】", "fake translation", "【查词】"], timeout=20)
         time.sleep(1)
         tr = fake_ai.LAST.get("translate") or fake_ai.LAST.get("lookup") or {}
@@ -1599,22 +1627,31 @@ if open_settings():
 # ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
 if open_settings():
     open_ai_settings()
-    # 本机 18:04（P21）：第七批在离线翻译上面加了「在线翻译」一节，127 又展开了高级选项，页面变长，
-    # 往下滑 6 次还没到「离线翻译」（截图里其实在），所以多滑几次
-    sec = scroll_find("离线翻译", tries=14)
+    # 本机 18:04（P21）：第七批在这一节上面加了「在线翻译」一节，127 又展开了高级选项，页面变长，所以多滑几次。
+    # 第八批：「离线翻译」一节改名「混元翻译（离线）」，「在线翻译」改名「通用翻译（微软 / 谷歌）」
+    sec = scroll_find("混元翻译设置", tries=14)
     acc = scroll_find("更准确版", tries=8, contains=True)
-    shot("118-AI设置-离线翻译")
-    check("118-AI设置-离线翻译一节", sec is not None and acc is not None, "AI 助手设置里没有「离线翻译」或更准确版")
+    shot("118-AI设置-混元翻译")
+    check("118-AI设置-混元翻译一节", sec is not None and acc is not None, "AI 助手设置里没有「混元翻译（离线）」或更准确版")
     check("118b-两个版本都在（102 种语言）", scroll_find("标准版", contains=True) is not None and find(text="102 种语言", contains=True) is not None,
           "离线翻译里没有标准版，或没写支持 102 种语言")
     check("118c-离线翻译引擎已编进安装包", find(text="这个版本的安装包里没有离线翻译引擎", contains=True) is None,
           "安装包里没有离线翻译的原生库 libbnmt.so")
     check("118d-离线翻译设置不闪退", not record_crash("118"), "打开离线翻译设置时闪退")
-    # ---- 128. 11-27：在线翻译一节（微软默认 / 谷歌）和测速
-    sec = scroll_find("在线翻译设置")
+    check("118e-去掉了优先用离线翻译开关", scroll_find("优先用离线翻译", tries=3) is None and find(desc="优先用离线翻译") is None,
+          "设置里还有「优先用离线翻译」开关（第八批已去掉）")
+    # ---- 128. 11-27：通用翻译一节（微软默认 / 谷歌）和测速（第八批前叫「在线翻译」）
+    sec = scroll_find("通用翻译设置")
+    if sec is None:
+        # 这一节在混元翻译上面：往回滑着找
+        for _ in range(8):
+            swipe(W // 2, int(H * 0.35), W // 2, int(H * 0.7))
+            sec = find(desc="通用翻译设置")
+            if sec:
+                break
     ms = scroll_find("微软翻译（默认）")
-    check("128-AI设置-在线翻译一节", sec is not None and ms is not None and find(text="谷歌翻译") is not None,
-          "AI 助手设置里没有「在线翻译」或微软 / 谷歌两个选项")
+    check("128-AI设置-通用翻译一节", sec is not None and ms is not None and find(text="谷歌翻译") is not None,
+          "AI 助手设置里没有「通用翻译（微软 / 谷歌）」或微软 / 谷歌两个选项")
     tap(scroll_find_visible("测速"), 1)
     r1 = wait_any(["测速结果 微软翻译"], timeout=25)
     r2 = wait_any(["测速结果 谷歌翻译"], timeout=25)
@@ -1628,29 +1665,28 @@ open_book("119-离线翻译-打开EPUB", "sample.epub", ["测试电子书", "第
 if select_text(body_point()):
     menu_action("翻译")
     wait_any(["阅读助手"], timeout=8)
-    tap(scroll_find("离线翻译"), 2)
-    # 没下载模型：自动换下一个引擎，并说明原因
-    hint = wait_any(["还没有下载离线翻译模型"], timeout=20)
-    shot("119-离线翻译-没下载时回退")
-    check("119-选离线翻译但没下载时自动回退并说明", hint is not None and not record_crash("119"),
-          "选「离线翻译」但没下载模型时，没有说明原因或闪退了")
-    # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）。原来这里误调了设置页的 open_ai_settings（run 60 日志「进 AI 助手设置失败」），
-    # 应该在翻译面板里点「AI 助手」这个引擎
-    # run 62：上下拖着找会把引擎那一行拖出屏幕；引擎按钮就在刚点的「离线翻译」旁边，先原地找，再在面板里往上拖着找
-    eng = find(text="AI 助手") or sheet_find("AI 助手")
-    if eng:
-        tap(eng, 2)
-    else:
-        print("120：翻译面板里没找到「AI 助手」引擎按钮", flush=True)
-    check("120-切换翻译引擎不闪退", not record_crash("120"), "切换翻译引擎时闪退")
+    pick_engine("混元翻译")
+    # 第八批：没下载模型时不再自动换别的引擎，直接提示去下载
+    hint = wait_any(["混元翻译还没准备好"], timeout=20)
+    shot("119-混元翻译-没下载时提示")
+    check("119-选混元翻译但没下载时提示去下载", hint is not None and find(text="去下载混元翻译模型") is not None and not record_crash("119"),
+          "选「混元翻译」但没下载模型时，没有提示去下载，或闪退了")
+    pick_engine("离线 AI")
+    hint2 = wait_any(["离线 AI 还没准备好"], timeout=15)
+    shot("120b-离线AI-没下载时提示")
+    check("120b-选离线AI但没下载时提示去下载", hint2 is not None and not record_crash("120b"),
+          "选「离线 AI」但本机模型没下载时，没有提示去下载，或闪退了")
+    # 换回在线 AI（AI 引擎会记住，免得影响后面的测试）
+    pick_engine("在线 AI")
+    check("120-切换AI引擎不闪退", not record_crash("120"), "切换 AI 引擎时闪退")
     close_sheet()
 else:
-    check("119-选离线翻译但没下载时自动回退并说明", False, "长按没出现菜单")
+    check("119-选混元翻译但没下载时提示去下载", False, "长按没出现菜单")
 go_home()
 
 # ---- 121～125. 第 3 轮第五批：本机 AI（Gemma 4）和「自己下载模型」导入
 # 模型有 2～4 GB，虚拟手机不真下载，只测：设置里有这一节、说明页信息齐全、重新扫描不闪退、
-# 打开「用本机模型」但没下载时解读页给出说明，最后把开关关回去（不影响后面的测试）
+# 解读页选「离线 AI」但没下载时给出说明，再换回在线 AI（第八批去掉了「用本机模型」开关）
 def guide_find(text, desc=False, contains=True, tries=6):
     """在「自己下载模型」说明页（全屏面板）里往下找"""
     for _ in range(tries):
@@ -1668,11 +1704,10 @@ if open_settings():
     shot("121-AI设置-本机模型")
     check("121-AI设置-本机模型一节", sec is not None and e4b is not None, "AI 助手设置里没有「本机模型（离线）」或 Gemma 4 E4B")
     check("121b-两个本机模型都在", scroll_find("Gemma 4 E2B", contains=True) is not None, "本机模型里没有 Gemma 4 E2B")
-    # 打开「用本机模型」：模型没下载，应提示还没下载或导入
-    sw = scroll_find("用本机模型")
-    tap(sw, 2)
-    check("121c-打开本机模型-没下载时提示", wait_any(["还没下载或导入"], timeout=6) is not None and not record_crash("121c"),
-          "打开「用本机模型」后没有提示模型还没下载，或闪退了")
+    # 第八批：没有「用本机模型（代替在线服务）」开关了；模型没下载时卡片上有下载按钮
+    check("121c-本机模型没有旧开关-有下载按钮", find(text="用本机模型（代替在线服务）") is None and find(desc="用本机模型") is None
+          and scroll_find("下载Gemma 4 E4B", tries=3) is not None and not record_crash("121c"),
+          "本机模型一节还有「用本机模型」开关，或没下载时没有下载按钮")
     # 本机模型的说明页
     g = scroll_find("本机模型：自己下载模型 说明")
     tap(g, 2)
@@ -1697,7 +1732,7 @@ if open_settings():
         time.sleep(1.5)
     ok2 = None
     for _ in range(2):
-        g2 = scroll_find_visible("离线翻译：自己下载模型 说明")
+        g2 = scroll_find_visible("混元翻译：自己下载模型 说明")
         tap(g2, 2)
         ok2 = wait_any(["Hy-MT3-1.8B-Q8_0.gguf"], timeout=8)
         if ok2 or g2 is None:
@@ -1710,24 +1745,23 @@ if open_settings():
     check("124c-离线翻译重新扫描不闪退", not record_crash("124c"), "离线翻译说明页点重新扫描闪退")
     go_home()
 
-    # 解读：选了本机模型但没下载 → 解读页说明「本机模型还没准备好」，不闪退
+    # 解读页选「离线 AI」但本机模型没下载 → 说明「离线 AI 还没准备好」，不闪退；再换回在线 AI（记住选择，不影响后面的测试）
     open_book("125-本机模型-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
     if select_text(body_point()):
         menu_action("AI 解读")
-        hint = wait_any(["本机模型还没准备好"], timeout=10)
-        shot("125-本机模型没下载-解读页")
-        check("125-本机模型没下载时解读页有说明", hint is not None and not record_crash("125"), "选了本机模型但没下载时，解读页没有说明或闪退了")
+        wait_any(["阅读助手"], timeout=8)
+        pick_engine("离线 AI")
+        hint = wait_any(["离线 AI 还没准备好"], timeout=10)
+        shot("125-离线AI没下载-解读页")
+        check("125-离线AI没下载时解读页有说明", hint is not None and not record_crash("125"), "解读页选了离线 AI 但没下载时，没有说明或闪退了")
+        pick_engine("在线 AI")
+        back_ok = wait_any(["这是假的一句话结论", "上次的结果"], timeout=25)
+        shot("125b-解读页换回在线AI")
+        check("125b-解读页换回在线AI", back_ok is not None and not record_crash("125b"), "解读页换回在线 AI 后没有重新解读")
         close_sheet()
     else:
-        check("125-本机模型没下载时解读页有说明", False, "长按没出现菜单")
+        check("125-离线AI没下载时解读页有说明", False, "长按没出现菜单")
     go_home()
-    # 关回去：后面的测试用在线（假）AI 服务
-    if open_settings():
-        open_ai_settings()
-        # run 62：开关在屏幕最下面（手势条那里），点了没反应；要滚到屏幕中间再点
-        tap(scroll_find_visible("用本机模型"), 2)
-        check("125b-关掉本机模型", wait_any(["现在用：在线服务"], timeout=6) is not None, "关掉「用本机模型」后没有改回在线服务")
-        go_home()
 
 # ---- 113～117. 第 3 轮第三批：原版 PDF 长按菜单、划线、原版 ⇄ 电子书划线互通
 open_book("113-打开文字版PDF-原版长按", "pdfsample.pdf", ["pdfsample", "Chapter", "reading"], wait=40, shoot=False)

@@ -1,6 +1,8 @@
 package com.booknext.app.localai
 
 import com.booknext.app.ai.AiConfig
+import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.EngineMigration
 import com.booknext.app.ai.ChatMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -112,14 +114,34 @@ class LocalAiTest {
         assertTrue(LocalPrompt.friendly(IllegalStateException("weird"), m, Long.MAX_VALUE).startsWith("本机模型出错"))
     }
 
-    // ── AI 能不能用（AiConfig） ──
+    // ── AI 能不能用（AiConfig，第八批：按页面上选的在线 AI / 离线 AI 看） ──
     @Test fun usableFollowsSource() {
         val cloudOff = AiConfig()   // 默认硅基流动、没有 Key
-        assertFalse(cloudOff.usable)
-        assertTrue(AiConfig(hasKey = true).usable)
-        assertFalse("选了本机但模型没下载", AiConfig(hasKey = true, local = true, localReady = false).usable)
-        assertTrue("选了本机且模型就绪：没有 Key 也能用", AiConfig(local = true, localReady = true, localLabel = "Gemma 4 E4B").usable)
-        assertEquals("本机模型 · Gemma 4 E4B", AiConfig(local = true, localReady = true, localLabel = "Gemma 4 E4B").engineLabel)
-        assertTrue(AiConfig(hasKey = true, local = true).cloudUsable)
+        assertFalse(cloudOff.usable(AiSource.CLOUD))
+        assertTrue(AiConfig(hasKey = true).usable(AiSource.CLOUD))
+        assertFalse("离线 AI：模型没下载", AiConfig(hasKey = true, localReady = false).usable(AiSource.LOCAL))
+        assertTrue("离线 AI：模型就绪，没有 Key 也能用", AiConfig(localReady = true, localLabel = "Gemma 4 E4B").usable(AiSource.LOCAL))
+        assertFalse("选了在线 AI 就只看在线服务", AiConfig(localReady = true).usable(AiSource.CLOUD))
+        assertEquals("本机 Gemma 4 E4B", AiConfig(localReady = true, localLabel = "Gemma 4 E4B").label(AiSource.LOCAL))
+        assertEquals("硅基流动 · Qwen/Qwen2.5-7B-Instruct", AiConfig(model = "Qwen/Qwen2.5-7B-Instruct").label(AiSource.CLOUD))
+        assertEquals(AiSource.LOCAL, AiSource.of("local"))
+        assertEquals(AiSource.CLOUD, AiSource.of(null)); assertEquals(AiSource.CLOUD, AiSource.of("nope"))
+    }
+
+    // ── 升级：去掉「用本机模型」「优先用离线翻译」两个开关后，老设置换成页面上的选择 ──
+    @Test fun migrateOldSwitches() {
+        fun m(old: String?, useLocal: Boolean = false, localReady: Boolean = false, cloud: Boolean = false, prefer: Boolean = false) =
+            EngineMigration.translateEngine(old, useLocal, localReady, cloud, prefer)
+        assertEquals("新装：通用翻译", "general", m(null))
+        assertEquals("连好了在线 AI", "cloud", m("ai", cloud = true))
+        assertEquals("开着本机模型且已下载", "local", m("ai", useLocal = true, localReady = true, cloud = true))
+        assertEquals("开着本机模型但没下载：以前实际用的是在线翻译", "general", m("ai", useLocal = true, cloud = true))
+        assertEquals("没配 AI：以前实际用的是在线翻译", "general", m("ai"))
+        assertEquals("开着优先用离线翻译", "hunyuan", m("ai", cloud = true, prefer = true))
+        assertEquals("hunyuan", m("offline"))
+        assertEquals("general", m("online")); assertEquals("general", m("google"))
+        assertEquals("已经是新值就不动", "local", m("local"))
+        assertEquals("local", EngineMigration.aiSource(true))
+        assertEquals("cloud", EngineMigration.aiSource(false))
     }
 }

@@ -32,7 +32,9 @@ import com.booknext.app.ai.AiChats
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiCorpus
 import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSettings
+import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.BookCorpus
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.CiteRef
@@ -61,6 +63,8 @@ data class AskTurn(
     val cites: List<CiteRef> = emptyList(),
     /** 回答里没有标出处时，列出参考过的原文 */
     val citesAreRefs: Boolean = false,
+    /** 这条回答用的是哪个 AI 引擎，例如「在线 AI（硅基流动 · Qwen…）」（第八批：历史对话里注明） */
+    val engine: String = "",
 )
 
 /** 一个章节工具（本章要点 / 前情提要 / 人物关系）的结果 */
@@ -78,10 +82,12 @@ data class ToolUi(
  * - 在本书里本地检索相关段落交给 AI，回答带出处，点出处跳回原文；默认只用已读部分（防剧透），可以关。
  * - 多轮对话自动保存在本机（每本书最近 30 次），可以接着问、删除。
  * - 章节工具结果按「书 + 章 + 读到的大致位置 + 模型」缓存。
+ * - 顶上的「AI 引擎」选在线 AI / 离线 AI（第八批），四个页签共用一个选择，和解读页各记各的。
  */
 @HiltViewModel
 class AiBookViewModel @Inject constructor(
     private val engine: AiEngine,
+    private val settings: AiSettings,
     private val cache: AiCache,
     private val annotations: AnnotationRepository,
     private val chats: AiChatStore,
@@ -105,7 +111,19 @@ class AiBookViewModel @Inject constructor(
     val toast: StateFlow<String?> = _toast
     fun consumeToast() { _toast.value = null }
 
-    val usable: Boolean get() = engine.usable
+    val config: StateFlow<AiConfig> = settings.config
+    /** AI 读书选的 AI 引擎（在线 AI / 离线 AI，记住上次的） */
+    private val _source = MutableStateFlow(AiSource.of(settings.bookSource))
+    val source: StateFlow<AiSource> = _source
+
+    /** 换 AI 引擎：记住选择；章节工具的结果清掉，按新的引擎重新生成（换回来时上次的结果从本机缓存里直接出来） */
+    fun setSource(s: AiSource) {
+        if (s == _source.value) return
+        settings.bookSource = s.key
+        _source.value = s
+        toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
+        _tools.value = emptyMap()
+    }
 
     private var bookId = ""
     private var title = ""
@@ -120,6 +138,7 @@ class AiBookViewModel @Inject constructor(
             _turns.value = emptyList(); _tools.value = emptyMap(); chatId = AiChats.newId()
         }
         this.bookId = bookId; this.title = title; this.author = author
+        _source.value = AiSource.of(settings.bookSource)
         viewModelScope.launch { _saved.value = chats.load(bookKey()) }
     }
 
@@ -136,7 +155,7 @@ class AiBookViewModel @Inject constructor(
         val c = _saved.value.firstOrNull { it.id == id } ?: return
         askJob?.cancel()
         chatId = c.id
-        _turns.value = c.turns.map { AskTurn(it.question, it.answer, loading = false, cites = it.cites) }
+        _turns.value = c.turns.map { AskTurn(it.question, it.answer, loading = false, cites = it.cites, engine = it.engine) }
     }
 
     fun deleteChat(id: String) {
@@ -160,11 +179,13 @@ class AiBookViewModel @Inject constructor(
         if (excerpts.isEmpty()) excerpts = BookCorpus.nearPosition(snap.passages, if (_guard.value) snap.pos else null, 6)
         val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, _guard.value)
         val idx = _turns.value.size
-        _turns.value = _turns.value + AskTurn(q)
+        val src = _source.value
+        val gen = engine.chat(src)
+        _turns.value = _turns.value + AskTurn(q, engine = "${src.label}（${gen.label}）")
         askJob = viewModelScope.launch {
             val sb = StringBuilder()
             var failed: AiChunk.Failed? = null
-            engine.chat().stream(msgs).collect { c ->
+            gen.stream(msgs).collect { c ->
                 when (c) {
                     is AiChunk.Text -> { sb.append(c.text); update(idx) { copy(answer = sb.toString()) } }
                     is AiChunk.Failed -> failed = c
@@ -191,7 +212,7 @@ class AiBookViewModel @Inject constructor(
         val done = _turns.value.filter { !it.loading && it.answer.isNotBlank() }
         if (done.isEmpty()) return
         val chat = SavedChat(chatId, AiChats.titleFor(done.first().question),
-            done.map { ChatTurn(it.question, it.answer, it.cites) }, System.currentTimeMillis())
+            done.map { ChatTurn(it.question, it.answer, it.cites, it.engine) }, System.currentTimeMillis())
         val list = AiChats.upsert(_saved.value, chat)
         _saved.value = list
         viewModelScope.launch { chats.save(bookKey(), list) }
@@ -223,7 +244,7 @@ class AiBookViewModel @Inject constructor(
             setTool(tool) { ToolUi(error = if (tool == ReadPrompts.Tool.POINTS) "这一节还没有可用的文字" else "还没读到内容，读一会儿再来", scope = scope) }
             return
         }
-        val gen = engine.chat()
+        val gen = engine.chat(_source.value)
         // 位置按 10% 一档：读了一点点不必重新生成
         val bucket = (pos.progression * 10).toInt()
         val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag)
@@ -360,12 +381,15 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
     val tab by vm.tab.collectAsState()
     val snap by vm.corpus.collectAsState()
     val toast by vm.toast.collectAsState()
+    val src by vm.source.collectAsState()
+    val cfg by vm.config.collectAsState()
+    val usable = cfg.usable(src)
     LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
     // 和阅读助手一样：卡片一打开就是固定高度（内容占满卡片，在里面滚动），先停在半屏，随时能拖到全屏，
     // 不再跟着生成的字一点点变高（以前结果没出完时往上拖会弹回去）
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    // 没连 AI 时的提示直接全屏
-    ExpandWhen(sheet, !vm.usable)
+    // 选中的 AI 引擎还没配好时，提示直接全屏
+    ExpandWhen(sheet, !usable)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         // 键盘弹起（三步配置、继续问、问这本书的输入框）时展开到全屏，输入框和按钮不被键盘挡住。
         // 在卡片自己的内容里读键盘状态：卡片是单独的窗口，外面读不到它的键盘
@@ -374,24 +398,6 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "AI 读书" }) {
             Text("AI 读书", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
-            when {
-                !vm.usable -> {
-                    Text("还没有可用的 AI：连接你自己的在线 AI 服务，或者下载本机模型（离线，Gemma 4）后，就能问这本书、看本章要点和前情提要。",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onOpenAiSettings) { Text("去设置 AI") }
-                    Spacer(Modifier.height(24.dp))
-                    return@Column
-                }
-                snap == null -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
-                        Text("正在准备全文…（扫描版 PDF 要先识别文字）", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Spacer(Modifier.height(24.dp))
-                    return@Column
-                }
-            }
             val tabs = listOf("ask" to "问这本书") + ReadPrompts.Tool.entries.map { it.key to it.label }
             // 4 个页签等宽排开，字号按屏幕宽度和系统字体大小自动缩小，保证「人物关系」整个显示（以前右边被截成「人物关」）
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -403,6 +409,35 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
                         Tab(selected = tab == k, onClick = { vm.selectTab(k) },
                             text = { Text(label, maxLines = 1, softWrap = false, fontSize = fit.sp) })
                     }
+                }
+            }
+            // AI 引擎：页签下面、开关上面（第八批草图 ③），四个页签共用
+            Spacer(Modifier.height(6.dp))
+            AiSourceRow(src, cfg, "AI 读书用的 AI 引擎") { vm.setSource(it) }
+            Spacer(Modifier.height(4.dp))
+            when {
+                !usable && src == AiSource.CLOUD -> {
+                    Text("在线 AI 还没连接：连接你自己的在线 AI 服务后，就能问这本书、看本章要点和前情提要；也可以在上面换成离线 AI。",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = onOpenAiSettings) { Text("去设置 AI") }
+                    Spacer(Modifier.height(24.dp))
+                    return@Column
+                }
+                !usable -> {
+                    EngineNotReadyCard("离线 AI 还没准备好",
+                        "设置里选的本机模型「${cfg.localLabel}」还没下载或导入。长书、要看全书的问题适合用在线 AI；短书或没网时可以用离线 AI。",
+                        "去下载本机模型", onOpenAiSettings)
+                    Spacer(Modifier.height(24.dp))
+                    return@Column
+                }
+                snap == null -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                        Text("正在准备全文…（扫描版 PDF 要先识别文字）", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    return@Column
                 }
             }
             GuardRow(vm)
@@ -494,6 +529,8 @@ private fun AskTurnView(vm: AiBookViewModel, t: AskTurn, ctx: Context) {
         t.answer.isNotEmpty() -> MarkdownBlock(t.answer)
     }
     t.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    if (!t.loading && t.engine.isNotBlank()) Text("回答来自：${t.engine}", style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
     if (!t.loading && t.cites.isNotEmpty()) {
         Text(if (t.citesAreRefs) "参考的原文" else "出处", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
@@ -526,7 +563,9 @@ private fun AskTurnView(vm: AiBookViewModel, t: AskTurn, ctx: Context) {
 private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ctx: Context) {
     val tools by vm.tools.collectAsState()
     val st = tools[tool.key] ?: ToolUi()
-    LaunchedEffect(tool) { if (tools[tool.key] == null) vm.runTool(tool, false) }
+    val src by vm.source.collectAsState()
+    // 换了 AI 引擎时结果已清掉：按新的引擎重新生成
+    LaunchedEffect(tool, src) { if (vm.tools.value[tool.key] == null) vm.runTool(tool, false) }
     val toolScroll = rememberScrollState()
     FollowBottom(toolScroll, st.loading)
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(toolScroll)) {

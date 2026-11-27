@@ -28,9 +28,7 @@ data class AiConfig(
     /** concise / medium / detailed */
     val detail: String = "medium",
     val customPrompt: String = "",
-    /** AI 来源选的是「本机模型（离线）」（第 3 轮第 8 项）；false = 在线服务 */
-    val local: Boolean = false,
-    /** 选的本机模型已经下载 / 导入好、校验过 */
+    /** 设置里选好的本机模型（离线 AI）已经下载 / 导入好、校验过 */
     val localReady: Boolean = false,
     /** 选的本机模型名字，例如「Gemma 4 E4B」 */
     val localLabel: String = "",
@@ -38,12 +36,12 @@ data class AiConfig(
     /** 在线服务配置齐不齐（不保证一定能连上） */
     val cloudUsable: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || !provider.needsKey)
 
-    /** 现在能不能用 AI：选了本机模型时看模型是否就绪，否则看在线服务配置 */
-    val usable: Boolean get() = if (local) localReady else cloudUsable
+    /** 页面上选的那一类（在线 AI / 离线 AI）现在能不能用：在线看配置齐不齐，离线看模型下载好没有（第八批） */
+    fun usable(src: AiSource): Boolean = if (src == AiSource.LOCAL) localReady else cloudUsable
     val effectiveTranslateModel: String get() = translateModel.ifBlank { model }
 
-    /** 给用户看的「现在用的是谁」，例如「本机模型 · Gemma 4 E4B」或「硅基流动 · Qwen…」 */
-    val engineLabel: String get() = if (local) "本机模型 · $localLabel" else "${provider.name} · $model"
+    /** 给用户看的「这一类用的是谁」，例如「硅基流动 · Qwen…」或「本机 Gemma 4 E4B」 */
+    fun label(src: AiSource): String = if (src == AiSource.LOCAL) "本机 $localLabel" else "${provider.name} · $model"
 }
 
 /**
@@ -58,7 +56,7 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val keys = ctx.getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE)
 
-    init { migrateOnline() }
+    init { migrateOnline(); migrateEngines() }
 
     /**
      * 一次性迁移（11-27，在线翻译加了微软翻译）：老用户升级后也默认用微软翻译；
@@ -69,6 +67,21 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         val e = prefs.edit()
         if (prefs.getString("engine", null) == "google") e.putString("engine", "online")
         e.putString("online.service", "microsoft").putBoolean("online.migrated", true).apply()
+    }
+
+    /**
+     * 一次性迁移（第八批，11-27）：去掉「用本机模型（代替在线服务）」和「优先用离线翻译」两个开关，改成页面上选。
+     * 按原来的开关和实际在用的引擎换算（见 [EngineMigration]），换算完删掉两个旧开关。
+     */
+    private fun migrateEngines() {
+        if (prefs.getBoolean("engine.v2", false)) return
+        val useLocal = prefs.getBoolean("local.use", false)
+        val c = configFor(AiProviders.byId(prefs.getString("provider", null)) ?: AiProviders.SILICONFLOW)
+        val e = EngineMigration.translateEngine(prefs.getString("engine", null), useLocal, c.localReady, c.cloudUsable,
+            prefs.getBoolean("offline.prefer", false))
+        val src = EngineMigration.aiSource(useLocal)
+        prefs.edit().putString("engine", e).putString("src.explain", src).putString("src.book", src)
+            .remove("local.use").remove("offline.prefer").putBoolean("engine.v2", true).apply()
     }
 
     private val _config = MutableStateFlow(load())
@@ -89,7 +102,6 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         connected = prefs.getBoolean("p.${p.id}.ok", false),
         detail = prefs.getString("detail", "medium") ?: "medium",
         customPrompt = prefs.getString("custom", "") ?: "",
-        local = prefs.getBoolean("local.use", false),
         localReady = localReadyIds().contains(com.booknext.app.localai.LocalModels.chosen(localModelId).id),
         localLabel = com.booknext.app.localai.LocalModels.chosen(localModelId).label,
     )
@@ -137,40 +149,39 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("target", "auto") ?: "auto"
         set(v) { prefs.edit().putString("target", v).apply() }
 
-    /** 翻译引擎：ai / offline / online（旧版本存的 google 也当 online） */
+    /** 翻译 / 查词页的 AI 引擎：cloud / hunyuan / local / general（见 TrEngine；老版本的值在 migrateEngines 里换算） */
     var engine: String
-        get() = prefs.getString("engine", "ai") ?: "ai"
+        get() = prefs.getString("engine", "general") ?: "general"
         set(v) { prefs.edit().putString("engine", v).apply() }
+
+    /** 解读页的 AI 引擎：cloud（在线 AI）/ local（离线 AI），和 AI 读书各记各的 */
+    var explainSource: String
+        get() = prefs.getString("src.explain", "cloud") ?: "cloud"
+        set(v) { prefs.edit().putString("src.explain", v).apply() }
+
+    /** AI 读书（问这本书、本章要点、前情提要、人物关系）的 AI 引擎：cloud / local */
+    var bookSource: String
+        get() = prefs.getString("src.book", "cloud") ?: "cloud"
+        set(v) { prefs.edit().putString("src.book", v).apply() }
 
     /** 在线翻译先用哪一家：microsoft（默认，国内一般不用代理）/ google（要能访问 Google） */
     var onlineService: String
         get() = prefs.getString("online.service", "microsoft") ?: "microsoft"
         set(v) { prefs.edit().putString("online.service", v).apply() }
 
-    // ── 离线翻译（第 3 轮第 7 项）──
-    /** 优先用离线翻译（没网、坐飞机时也能翻）：顺序变成 离线 → AI → 在线翻译 */
-    var preferOffline: Boolean
-        get() = prefs.getBoolean("offline.prefer", false)
-        set(v) { prefs.edit().putBoolean("offline.prefer", v).apply() }
-
+    // ── 混元翻译（离线，第 3 轮第 7 项）──
     /** 允许用移动数据下载离线模型（默认只在 Wi-Fi 下载） */
     var offlineAllowMetered: Boolean
         get() = prefs.getBoolean("offline.metered", false)
         set(v) { prefs.edit().putBoolean("offline.metered", v).apply() }
 
-    /** 选用的离线模型 id（见 OfflineModels） */
+    /** 混元翻译选用的版本 id（见 OfflineModels）：页面上选「混元翻译」时用它 */
     var offlineModelId: String?
         get() = prefs.getString("offline.model", null)
         set(v) { prefs.edit().putString("offline.model", v).apply() }
 
-    // ── 本机 AI（第 3 轮第 8 项）──
-    /** 用本机模型（离线）代替在线服务：解读、问书、章节工具、追问、查词、AI 翻译都走本机 */
-    fun setUseLocal(v: Boolean) {
-        prefs.edit().putBoolean("local.use", v).apply()
-        _config.value = configFor(_config.value.provider)
-    }
-
-    /** 选用的本机模型 id（见 LocalModels）；改了以后刷新「能不能用」 */
+    // ── 本机 AI（离线 AI，第 3 轮第 8 项）──
+    /** 离线 AI 选用的本机模型 id（见 LocalModels）；改了以后刷新「能不能用」 */
     var localModelId: String?
         get() = prefs.getString("local.model", null)
         set(v) { prefs.edit().putString("local.model", v).apply(); _config.value = configFor(_config.value.provider) }

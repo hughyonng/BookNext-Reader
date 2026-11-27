@@ -50,9 +50,6 @@ class LocalModelViewModel @Inject constructor(
 
     val chosenId: String get() = LocalModels.chosen(settings.localModelId).id
 
-    /** 打开 / 关掉「用本机模型」；关掉时释放内存 */
-    fun setUseLocal(v: Boolean) { settings.setUseLocal(v); if (!v) llm.release() }
-
     private val _metered = MutableStateFlow(settings.localAllowMetered)
     val metered: StateFlow<Boolean> = _metered
     fun setMetered(v: Boolean) { settings.localAllowMetered = v; _metered.value = v }
@@ -61,33 +58,22 @@ class LocalModelViewModel @Inject constructor(
     fun retryGpu() = llm.retryGpu()
 }
 
-/** 我的 → 设置 → AI 助手 里的「本机模型（离线）」一节（第 3 轮第 8 项） */
+/**
+ * 我的 → 设置 → AI 助手 里的「本机模型（离线 AI）」一节（第 3 轮第 8 项）。
+ * 第八批（11-27）去掉了「用本机模型（代替在线服务）」开关：这里只管选哪个模型、下载和删除，
+ * 用不用离线 AI 在翻译、解读、AI 读书页面上的「AI 引擎」里选。
+ */
 @Composable
 fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
-    val cfg by vm.config.collectAsState()
     val status by vm.status.collectAsState()
     val metered by vm.metered.collectAsState()
     var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
     var gpuTick by remember { mutableIntStateOf(0) }
 
-    Text("本机模型（离线）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "本机模型设置" })
-    Text("在手机上直接跑谷歌 Gemma 4，不联网，选中的文字不离开手机。打开下面的开关后，划词解读、问这本书、章节工具、追问、查词和 AI 翻译都用本机模型；" +
+    Text("本机模型（离线 AI）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "本机模型设置" })
+    Text("在手机上直接跑谷歌 Gemma 4，不联网，选中的文字不离开手机。在翻译、解读、AI 读书页面上选「离线 AI」时，用这里选好的模型；" +
         "第一次用要加载几秒到十几秒。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("用本机模型（代替在线服务）", style = MaterialTheme.typography.bodyMedium)
-            Text(if (cfg.local) "现在用：本机模型 · ${cfg.localLabel}" else "现在用：在线服务 · ${cfg.provider.name}",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = cfg.local, onCheckedChange = { vm.setUseLocal(it) }, modifier = Modifier.semantics { contentDescription = "用本机模型" })
-    }
-    if (cfg.local && !cfg.localReady) {
-        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-            Text("「${cfg.localLabel}」还没下载或导入，AI 功能暂时用不了：在下面下载，或自己下载后导入。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(10.dp))
-        }
-    }
 
     LocalModels.ALL.forEach { m ->
         val st by vm.state(m).collectAsState()

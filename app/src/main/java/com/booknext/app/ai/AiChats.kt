@@ -13,8 +13,8 @@ import javax.inject.Singleton
 /** 回答引用的一段原文：编号、在第几章的哪里、章节名、一小段原文（点一下跳回去） */
 data class CiteRef(val n: Int, val chapter: Int, val progression: Double, val title: String, val snippet: String)
 
-/** 问这本书的一问一答 */
-data class ChatTurn(val question: String, val answer: String, val cites: List<CiteRef> = emptyList())
+/** 问这本书的一问一答；[engine] 是回答用的 AI 引擎（第八批，老记录里没有 = 空） */
+data class ChatTurn(val question: String, val answer: String, val cites: List<CiteRef> = emptyList(), val engine: String = "")
 
 /** 保存下来的一次对话 */
 data class SavedChat(
@@ -41,7 +41,7 @@ object AiChats {
             "id" to c.id, "title" to c.title, "updatedAt" to c.updatedAt,
             "turns" to c.turns.map { t ->
                 mapOf(
-                    "q" to t.question, "a" to t.answer,
+                    "q" to t.question, "a" to t.answer, "e" to t.engine,
                     "cites" to t.cites.map { r -> mapOf("n" to r.n, "ch" to r.chapter, "p" to r.progression, "t" to r.title, "s" to r.snippet) },
                 )
             },
@@ -67,7 +67,7 @@ object AiChats {
                         MiniJson.str(r["s"]).orEmpty(),
                     )
                 }
-                ChatTurn(q, MiniJson.str(t["a"]).orEmpty(), cites)
+                ChatTurn(q, MiniJson.str(t["a"]).orEmpty(), cites, MiniJson.str(t["e"]).orEmpty())
             }
             if (turns.isEmpty()) null
             else SavedChat(id, MiniJson.str(m["title"]).orEmpty().ifEmpty { titleFor(turns.first().question) }, turns,

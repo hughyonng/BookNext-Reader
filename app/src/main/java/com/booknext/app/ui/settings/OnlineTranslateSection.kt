@@ -56,16 +56,16 @@ class OnlineTranslateViewModel @Inject constructor(
     }
 }
 
-/** 我的 → 设置 → AI 助手 里的「在线翻译」一节：选微软（默认）或谷歌，测速 */
+/** 我的 → 设置 → AI 助手 里的「通用翻译（微软 / 谷歌）」一节：选微软（默认）或谷歌，测速（第八批前叫「在线翻译」） */
 @Composable
 fun OnlineTranslateSection(vm: OnlineTranslateViewModel = hiltViewModel()) {
     val service by vm.service.collectAsState()
     val testing by vm.testing.collectAsState()
     val results by vm.results.collectAsState()
 
-    Text("在线翻译", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "在线翻译设置" })
-    Text("没连接 AI 助手、也没下载离线翻译模型时用它。微软翻译（必应）在国内一般不用代理就能用；谷歌翻译要手机能访问 Google。" +
-        "选中的那家连不上时，会自动改用另一家，并在译文下面说明。",
+    Text("通用翻译（微软 / 谷歌）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "通用翻译设置" })
+    Text("免费的基础翻译，不要 Key，日常够用。在翻译页选「通用翻译」时用这里选的那一家；选的那家连不上时，会自动改用另一家，并在译文下面说明。" +
+        "微软翻译（必应）在国内一般不用代理就能用；谷歌翻译要手机能访问 Google。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Column(Modifier.selectableGroup()) {
         OnlineService.entries.forEach { s ->

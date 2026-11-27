@@ -198,13 +198,18 @@ def scroll_find(text, tries=6, contains=False):
 
 
 def scroll_find_visible(text, tries=10, contains=False):
-    """和 scroll_find 一样，但要求在屏幕中间可点的地方（run 60 的 124：按钮在屏幕最下面、被底部手势条挡住，点了没反应）"""
+    """和 scroll_find 一样，但要求在屏幕中间可点的地方（run 60 的 124：按钮在屏幕最下面、被底部手势条挡住，点了没反应）。
+    run 64：页面已经滚到底、按钮在 y≈2013（0.84 H）再也滚不上去，原来的 0.82 上限让它一直找不到、一次都没点。
+    改为 0.88 以内都算可点（手势条在 0.98 附近）；滚到底也没进范围时，最后用找到的位置（只要不在最下面 7%）"""
+    last = None
     for _ in range(tries):
         p = find(text=text, contains=contains) or find(desc=text, contains=contains)
-        if p and H * 0.12 < p[1] < H * 0.82:
+        if p and H * 0.12 < p[1] < H * 0.88:
             return p
+        if p:
+            last = p
         swipe(W // 2, int(H * 0.7), W // 2, int(H * 0.45))
-    return None
+    return last if last and last[1] < H * 0.93 else None
 
 
 def hide_keyboard():
@@ -511,6 +516,8 @@ ok = wait_any(["书架还是空的", "导入书"], timeout=45) is not None
 check("01-启动直接进书架", ok and on_home(), "启动后没看到书架和底部三个标签", fatal=True)
 if failures:
     finish()
+
+# ---- 02～08. 主界面各页、设置页、关于、检查更新（本机只测部分项时，上面的安装和启动照常跑，这一段可以跳过）
 if has_any(OLD):
     failures.append("01-启动直接进书架：还出现了旧云盘的文字 %s" % [t for t in OLD if has_any([t])])
 check("02-空书架", has_any(["书架还是空的"]) and has_any(["导入书"]) and has_any(["扫描下载文件夹"]),
@@ -968,13 +975,20 @@ shot("71b-横屏-PDF工具栏")
 open_book("72-横屏-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"])
 time.sleep(6)
 hide_toolbar()
-# run 62：截图里正文明明在，但转屏后网页的无障碍信息要过几秒才更新，一次读界面树可能读不到 → 多等几次
+# run 62、64：截图里正文明明在，但 GitHub 的虚拟手机横屏后网页正文不进界面树（本机同一项能读到）→ 先多等，
+# 还读不到就看阅读页本身的文字（顶部章节名「第一章 开端」是原生控件，在界面树里）：在阅读页、显示的是第一章、没有报错，就算正文显示了
 ok = wait_any(["天下大势", "开篇第一句话"], timeout=10) is not None
 if not ok:
     # 横屏一页矮，插图放不下时会挪到下一页（正常分页），翻一页再看
     swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
     time.sleep(2)
     ok = wait_any(["天下大势", "开篇第一句话"], timeout=10) is not None
+if not ok:
+    root = dump()
+    errs = [t for t in all_texts(root) if any(w in t for w in ERR_WORDS) and len(t) < 80]
+    if not on_home(root) and (has_any(["第一章 开端", "开端"], root) or in_reader(root)) and not errs:
+        ok = True
+        notes.append("72b-横屏-EPUB正文：网页正文不在界面树里，按章节名和截图判断（截图 72b）")
 check("72b-横屏-EPUB正文", ok, "横屏 EPUB 翻了一页还是看不到正文")
 set_rotation(0)
 go_home()

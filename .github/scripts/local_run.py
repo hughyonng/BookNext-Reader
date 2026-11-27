@@ -232,15 +232,15 @@ def prepare_device():
 
 
 # ---------------------------------------------------------------- 3. 跑测试
-def run_smoke():
+def run_smoke(only=""):
     if not os.path.exists(DEBUG_APK):
         fail(f"没有测试版安装包：{DEBUG_APK}\n（AI 助手会从 GitHub 下载最新的 debug-apk 放到这里）")
-    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-只测" + re.sub(r"[^0-9a-z,-]", "", only.replace(" ", ","))[:40] if only else "")
     rd = os.path.join(LOCAL, stamp)
     os.makedirs(os.path.join(rd, "debug"), exist_ok=True)
     shutil.copy(DEBUG_APK, os.path.join(rd, "debug", "BookNext-debug.apk"))
     open(os.path.join(LOCAL, "latest.txt"), "w", encoding="utf-8").write(stamp + "\n")
-    status = {"state": "running", "start": datetime.now().isoformat(timespec="seconds"),
+    status = {"state": "running", "only": only or "全部", "start": datetime.now().isoformat(timespec="seconds"),
               "apk_size": os.path.getsize(DEBUG_APK), "apk_time": datetime.fromtimestamp(os.path.getmtime(DEBUG_APK)).isoformat(timespec="seconds")}
     sp = os.path.join(rd, "status.json")
     json.dump(status, open(sp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
@@ -251,10 +251,14 @@ def run_smoke():
     if r.returncode != 0:
         fail("生成示例书失败：\n" + (r.stdout + r.stderr)[-2000:])
 
-    log("开始测试（约 50～70 分钟，每测完一项写进 progress.log）")
+    log(("开始测试：只测 " + only + "（必跑的安装、启动和依赖项会自动带上）") if only else "开始测试：整套（约 50 分钟，每测完一项写进 progress.log）")
+    e = env()
+    if only:
+        e["SMOKE_ONLY"] = only
     counts = {"通过": 0, "警告": 0, "失败": 0}
     with open(os.path.join(rd, "progress.log"), "w", encoding="utf-8") as plog:
-        p = subprocess.Popen([sys.executable, "-u", os.path.join(SCRIPTS, "smoke.py")], cwd=rd, env=env(),
+        script = "smoke_select.py" if only else "smoke.py"
+        p = subprocess.Popen([sys.executable, "-u", os.path.join(SCRIPTS, script)], cwd=rd, env=e,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         for line in p.stdout:
             plog.write(f"{datetime.now():%H:%M:%S} {line}")
@@ -279,9 +283,11 @@ def main():
         log("准备完成：虚拟手机能开机了。以后双击「本机测试.bat」就直接跑测试")
         input("\n按回车关闭窗口……")
         return
+    # 其余参数是要测的项目编号：本机测试.bat 72 124 127  或  本机测试.bat 80-92
+    only = ",".join(a for a in sys.argv[1:] if not a.startswith("--"))
     start_emulator()
     prepare_device()
-    run_smoke()
+    run_smoke(only)
     input("\n测试结束，按回车关闭窗口（虚拟手机不会关，下次直接用）……")
 
 

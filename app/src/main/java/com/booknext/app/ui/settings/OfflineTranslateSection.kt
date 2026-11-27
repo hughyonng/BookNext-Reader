@@ -82,7 +82,7 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("优先用离线翻译", style = MaterialTheme.typography.bodyMedium)
-            Text("顺序变成 离线翻译 → AI 助手 → 谷歌翻译", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("顺序变成 离线翻译 → AI 助手 → 在线翻译", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = prefer, onCheckedChange = { vm.setPrefer(it) }, modifier = Modifier.semantics { contentDescription = "优先用离线翻译" })
     }

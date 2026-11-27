@@ -260,6 +260,9 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             // 本机模型（第 3 轮第 8 项）：Gemma 4，在 App 里下载或自己下载后导入
             HorizontalDivider()
             LocalModelSection()
+            // 在线翻译（11-27）：微软（默认，国内一般不用代理）/ 谷歌，测速
+            HorizontalDivider()
+            OnlineTranslateSection()
             // 离线翻译（第 3 轮第 7 项）：模型下载、优先离线、允许流量下载、自己下载后导入
             HorizontalDivider()
             OfflineTranslateSection()

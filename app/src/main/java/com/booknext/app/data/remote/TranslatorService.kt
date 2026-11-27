@@ -32,7 +32,10 @@ class TranslatorService @Inject constructor() {
                 val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
                 val request = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
                 val response = client.newCall(request).execute()
-                val body = response.body?.string() ?: return@withContext TranslationResult(false, error = "空响应")
+                val body = response.use { r ->
+                    if (!r.isSuccessful) return@withContext TranslationResult(false, error = "Google 返回 HTTP ${r.code}")
+                    r.body?.string()
+                } ?: return@withContext TranslationResult(false, error = "空响应")
 
                 val arr = JSONArray(body)
                 val sentences = arr.getJSONArray(0)
@@ -47,6 +50,10 @@ class TranslatorService @Inject constructor() {
                     text = sb.toString(),
                     sourceLang = sourceLang,
                 )
+            } catch (e: java.net.UnknownHostException) {
+                TranslationResult(false, error = "连不上 Google（国内要开代理）")
+            } catch (e: java.net.SocketTimeoutException) {
+                TranslationResult(false, error = "连接 Google 超时（国内要开代理）")
             } catch (e: Exception) {
                 TranslationResult(false, error = e.message ?: "翻译失败")
             }

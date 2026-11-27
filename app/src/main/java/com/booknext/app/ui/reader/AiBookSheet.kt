@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.booknext.app.ai.AiCache
@@ -360,9 +361,11 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
     val snap by vm.corpus.collectAsState()
     val toast by vm.toast.collectAsState()
     LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // 和阅读助手一样：卡片一打开就是固定高度（内容占满卡片，在里面滚动），先停在半屏，随时能拖到全屏，
+    // 不再跟着生成的字一点点变高（以前结果没出完时往上拖会弹回去）
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "AI 读书" }) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "AI 读书" }) {
             Text("AI 读书", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
             when {
@@ -384,9 +387,17 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
                 }
             }
             val tabs = listOf("ask" to "问这本书") + ReadPrompts.Tool.entries.map { it.key to it.label }
-            ScrollableTabRow(selectedTabIndex = tabs.indexOfFirst { it.first == tab }.coerceAtLeast(0), edgePadding = 0.dp,
-                containerColor = Color.Transparent, divider = {}) {
-                tabs.forEach { (k, label) -> Tab(selected = tab == k, onClick = { vm.selectTab(k) }, text = { Text(label) }) }
+            // 4 个页签等宽排开，字号按屏幕宽度和系统字体大小自动缩小，保证「人物关系」整个显示（以前右边被截成「人物关」）
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+                val longest = tabs.maxOf { it.second.length }.coerceAtLeast(1)
+                val fit = BookTabs.fontSizeSp(maxWidth.value, tabs.size, longest, fontScale)
+                TabRow(selectedTabIndex = tabs.indexOfFirst { it.first == tab }.coerceAtLeast(0), containerColor = Color.Transparent, divider = {}) {
+                    tabs.forEach { (k, label) ->
+                        Tab(selected = tab == k, onClick = { vm.selectTab(k) },
+                            text = { Text(label, maxLines = 1, softWrap = false, fontSize = fit.sp) })
+                    }
+                }
             }
             GuardRow(vm)
             if (tab == "ask") AskPage(vm, ctx)
@@ -436,7 +447,9 @@ private fun ColumnScope.AskPage(vm: AiBookViewModel, ctx: Context) {
             Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("新对话")
         }
     }
-    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+    val askScroll = rememberScrollState()
+    FollowBottom(askScroll, turns.lastOrNull()?.loading == true)
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(askScroll)) {
         if (turns.isEmpty()) {
             Text("问问这本书：回答会标出依据的原文，点一下就能跳回去。", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
@@ -508,7 +521,9 @@ private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ct
     val tools by vm.tools.collectAsState()
     val st = tools[tool.key] ?: ToolUi()
     LaunchedEffect(tool) { if (tools[tool.key] == null) vm.runTool(tool, false) }
-    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+    val toolScroll = rememberScrollState()
+    FollowBottom(toolScroll, st.loading)
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(toolScroll)) {
         if (st.scope.isNotBlank()) Text("基于：${st.scope}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         when {
@@ -532,5 +547,22 @@ private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ct
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** AI 读书顶上页签的字号（纯计算，可单元测试） */
+object BookTabs {
+    /** 每个页签左右各 16dp 的内边距（Material 3 的 Tab） */
+    private const val TAB_PADDING_DP = 32f
+
+    /**
+     * [widthDp] 宽的一行里放 [count] 个等宽页签、最长的页签有 [chars] 个字时，字号最大能用多少 sp（14 到 10 之间）。
+     * 中文一个字约等于一个字号宽；[fontScale] 是系统「字体大小」的放大倍数（sp 换成 dp 要乘它）。
+     */
+    fun fontSizeSp(widthDp: Float, count: Int, chars: Int, fontScale: Float): Float {
+        if (count <= 0 || chars <= 0) return 14f
+        val perTab = widthDp / count - TAB_PADDING_DP
+        val fit = perTab / (chars * fontScale.coerceAtLeast(0.5f))
+        return fit.coerceIn(10f, 14f)
     }
 }

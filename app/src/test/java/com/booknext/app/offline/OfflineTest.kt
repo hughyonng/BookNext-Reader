@@ -103,34 +103,43 @@ class OfflineTest {
         assertFalse(HyMtPrompt.supports("xx"))
     }
 
-    // ── 引擎顺序 ──
-    @Test fun defaultOrderAiOfflineGoogle() {
-        assertEquals(listOf(TrEngine.AI, TrEngine.OFFLINE, TrEngine.GOOGLE),
+    // ── 引擎顺序（11-27：最后兜底的「谷歌翻译」改成「在线翻译」，里面再按设置先微软后谷歌） ──
+    @Test fun defaultOrderAiOfflineOnline() {
+        assertEquals(listOf(TrEngine.AI, TrEngine.OFFLINE, TrEngine.ONLINE),
             TranslateRouter.order(TrEngine.AI, preferOffline = false, aiUsable = true, offlineReady = true))
     }
 
     @Test fun preferOfflineFirst() {
-        assertEquals(listOf(TrEngine.OFFLINE, TrEngine.AI, TrEngine.GOOGLE),
+        assertEquals(listOf(TrEngine.OFFLINE, TrEngine.AI, TrEngine.ONLINE),
             TranslateRouter.order(TrEngine.AI, preferOffline = true, aiUsable = true, offlineReady = true))
     }
 
-    @Test fun skipsUnavailableAndGoogleAlwaysLast() {
-        assertEquals(listOf(TrEngine.OFFLINE, TrEngine.GOOGLE), TranslateRouter.order(TrEngine.AI, false, aiUsable = false, offlineReady = true))
-        assertEquals(listOf(TrEngine.GOOGLE), TranslateRouter.order(TrEngine.AI, false, aiUsable = false, offlineReady = false))
-        assertEquals(listOf(TrEngine.AI, TrEngine.GOOGLE), TranslateRouter.order(TrEngine.OFFLINE, false, aiUsable = true, offlineReady = false))
+    @Test fun skipsUnavailableAndOnlineAlwaysLast() {
+        assertEquals(listOf(TrEngine.OFFLINE, TrEngine.ONLINE), TranslateRouter.order(TrEngine.AI, false, aiUsable = false, offlineReady = true))
+        assertEquals(listOf(TrEngine.ONLINE), TranslateRouter.order(TrEngine.AI, false, aiUsable = false, offlineReady = false))
+        assertEquals(listOf(TrEngine.AI, TrEngine.ONLINE), TranslateRouter.order(TrEngine.OFFLINE, false, aiUsable = true, offlineReady = false))
     }
 
     @Test fun chosenEngineGoesFirst() {
-        assertEquals(listOf(TrEngine.OFFLINE, TrEngine.AI, TrEngine.GOOGLE), TranslateRouter.order(TrEngine.OFFLINE, false, true, true))
-        assertEquals(listOf(TrEngine.GOOGLE), TranslateRouter.order(TrEngine.GOOGLE, true, true, true))   // 选谷歌就只用谷歌
+        assertEquals(listOf(TrEngine.OFFLINE, TrEngine.AI, TrEngine.ONLINE), TranslateRouter.order(TrEngine.OFFLINE, false, true, true))
+        assertEquals(listOf(TrEngine.ONLINE), TranslateRouter.order(TrEngine.ONLINE, true, true, true))   // 选在线翻译就只用在线翻译
     }
 
     @Test fun fallbackNotes() {
         assertNull(TranslateRouter.note(TrEngine.AI, TrEngine.AI, null))
-        assertEquals("AI 助手未连接，已用谷歌翻译", TranslateRouter.note(TrEngine.AI, TrEngine.GOOGLE, null))
+        assertEquals("AI 助手未连接，已用在线翻译", TranslateRouter.note(TrEngine.AI, TrEngine.ONLINE, null))
+        assertEquals("AI 助手未连接，已用微软翻译", TranslateRouter.note(TrEngine.AI, TrEngine.ONLINE, null, "微软翻译"))
         assertEquals("AI 助手出错（超时），已用离线翻译", TranslateRouter.note(TrEngine.AI, TrEngine.OFFLINE, "AI 助手出错（超时）"))
-        assertEquals("还没有下载离线翻译模型，已用谷歌翻译", TranslateRouter.note(TrEngine.OFFLINE, TrEngine.GOOGLE, null))
+        assertEquals("还没有下载离线翻译模型，已用谷歌翻译", TranslateRouter.note(TrEngine.OFFLINE, TrEngine.ONLINE, null, "谷歌翻译"))
+        assertNull(TranslateRouter.note(TrEngine.ONLINE, TrEngine.ONLINE, null, "微软翻译"))
         assertEquals(TrEngine.AI, TrEngine.of("nope")); assertEquals(TrEngine.OFFLINE, TrEngine.of("offline"))
+        assertEquals(TrEngine.AI, TrEngine.of(null))
+    }
+
+    @Test fun oldGoogleKeyMeansOnline() {
+        // 旧版本面板里选「谷歌翻译」存的是 google：升级后当成在线翻译
+        assertEquals(TrEngine.ONLINE, TrEngine.of("google"))
+        assertEquals(TrEngine.ONLINE, TrEngine.of("online"))
     }
 
     // ── CPU 检测 ──

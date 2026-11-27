@@ -51,7 +51,7 @@ import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.Prompts
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.data.local.db.AnnotationEntity
-import com.booknext.app.data.remote.TranslatorService
+import com.booknext.app.data.remote.OnlineTranslator
 import com.booknext.app.offline.OfflineTranslator
 import com.booknext.app.offline.TrEngine
 import com.booknext.app.offline.TranslateRouter
@@ -74,12 +74,14 @@ data class TranslateUi(
     val chosen: String = "auto",
     /** 实际用的目标语言 */
     val target: String = "zh-CN",
-    /** 这次实际用的引擎：ai / offline / google */
+    /** 这次实际用的引擎：ai / offline / online */
     val engine: String = "ai",
+    /** 在线翻译时实际用的那一家（「微软翻译」或「谷歌翻译」），其他引擎为空 */
+    val service: String = "",
     val text: String = "",
     val loading: Boolean = false,
     val error: String? = null,
-    /** 译文下方的小字说明（例如「AI 助手未连接，已用谷歌翻译」） */
+    /** 译文下方的小字说明（例如「AI 助手未连接，已用微软翻译」） */
     val note: String? = null,
     val fromCache: Boolean = false,
 )
@@ -106,7 +108,7 @@ data class SetupUi(
 )
 
 /**
- * 阅读助手面板（翻译 | 解读）的逻辑：AI 不可用时翻译自动退回谷歌翻译；结果缓存在本机；
+ * 阅读助手面板（翻译 | 解读）的逻辑：AI 不可用时翻译自动退回离线翻译、在线翻译（微软 / 谷歌）；结果缓存在本机；
  * 解读只发选区之前的内容（不剧透），能换问法、能追问，关掉面板就清空对话。
  */
 @HiltViewModel
@@ -114,7 +116,8 @@ class AssistantViewModel @Inject constructor(
     private val settings: AiSettings,
     private val client: AiClient,
     private val cache: AiCache,
-    private val google: TranslatorService,
+    /** 在线翻译（微软 / 谷歌，设置里选先用哪家） */
+    private val online: OnlineTranslator,
     private val annotations: AnnotationRepository,
     /** AI 生成引擎（云端，以后加本机模型）；和下面的翻译引擎开关 engine 不是一回事 */
     private val aiEngine: AiEngine,
@@ -192,13 +195,15 @@ class AssistantViewModel @Inject constructor(
     fun setTarget(code: String) { settings.targetLang = code; translate(false) }
     fun setEngine(e: String) { settings.engine = e; translate(false) }
     val engine: String get() = settings.engine
+    /** 在线翻译现在先用哪家（面板里说明用） */
+    val onlineLabel: String get() = online.preferred.label
     val chosenTarget: String get() = settings.targetLang
 
     /** 离线翻译现在能不能用（面板里提示用） */
     fun offlineAvailability() = offline.availability()
 
     /**
-     * 翻译 / 查词：按 TranslateRouter 排好的顺序一个个试（默认 AI 助手 → 离线翻译 → 谷歌翻译），
+     * 翻译 / 查词：按 TranslateRouter 排好的顺序一个个试（默认 AI 助手 → 离线翻译 → 在线翻译），
      * 前一个不可用或出错就换下一个，并在译文下面说明换了谁、为什么。
      */
     fun translate(force: Boolean) {
@@ -219,12 +224,12 @@ class AssistantViewModel @Inject constructor(
         trJob = viewModelScope.launch {
             var why: String? = if (intended == TrEngine.OFFLINE && !offAv.ready) offAv.reason else null
             for (e in order) {
-                _tr.value = _tr.value.copy(engine = e.key, loading = true, text = "", error = null, fromCache = false,
-                    note = TranslateRouter.note(intended, e, why))
+                _tr.value = _tr.value.copy(engine = e.key, service = "", loading = true, text = "", error = null, fromCache = false,
+                    note = TranslateRouter.note(intended, e, why, if (e == TrEngine.ONLINE) online.preferred.label else e.label))
                 val fail = when (e) {
                     TrEngine.AI -> aiTranslate(p, text, target, lookup, cfg, force)
                     TrEngine.OFFLINE -> offlineTranslate(text, target, force)
-                    TrEngine.GOOGLE -> googleTranslate(text, target, force)
+                    TrEngine.ONLINE -> onlineTranslate(text, target, force, intended, why)
                 }
                 if (fail == null) {
                     if (e == TrEngine.OFFLINE && lookup) {
@@ -278,16 +283,26 @@ class AssistantViewModel @Inject constructor(
         )
     }
 
-    /** 谷歌翻译；成功返回 null，失败返回原因 */
-    private suspend fun googleTranslate(text: String, target: String, force: Boolean): String? {
-        val key = AiCacheKeys.of("translate", text, target, "google")
-        if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
-        val r = google.translate(text, target)
-        return if (r.success) {
-            _tr.value = _tr.value.copy(text = r.text, loading = false)
-            cache.put(key, "translate", r.text)
-            null
-        } else "谷歌翻译失败：${r.error}（需要手机能访问 Google）"
+    /**
+     * 在线翻译（先用设置里选的那家，失败换另一家）；成功返回 null，失败返回原因。
+     * 说明里写实际用的是哪家，例如「AI 助手未连接，已用微软翻译」。
+     */
+    private suspend fun onlineTranslate(text: String, target: String, force: Boolean, intended: TrEngine, why: String?): String? {
+        val pref = online.preferred
+        val key = AiCacheKeys.of("translate", text, target, "online/" + pref.key)
+        if (!force) cache.get(key)?.let {
+            _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true, service = pref.label,
+                note = TranslateRouter.note(intended, TrEngine.ONLINE, why, pref.label))
+            return null
+        }
+        val r = online.translate(text, target)
+        if (!r.success) return r.error
+        val routeNote = TranslateRouter.note(intended, TrEngine.ONLINE, why, r.service.label)
+        _tr.value = _tr.value.copy(text = r.text, loading = false, service = r.service.label,
+            note = listOfNotNull(routeNote, r.note).joinToString("\n").ifBlank { null })
+        cache.put(AiCacheKeys.of("translate", text, target, "online/" + r.service.key), "translate", r.text)
+        android.util.Log.i("BookNext", "阅读助手：在线翻译用了${r.service.label}" + (r.note?.let { "（$it）" } ?: ""))
+        return null
     }
 
     // ── 解读（完整版：一句话结论 + 按内容类型分角度展开 + 现场生成的追问建议）──
@@ -509,13 +524,20 @@ fun AssistantSheet(
     val toast by vm.toast.collectAsState()
     val ctx = LocalContext.current
     LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
-    // 直接打开「解读」（内容多，含三步配置）时一开始就全高；从翻译切过去时再拉高
-    val startFull = remember { tab == "explain" }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = startFull)
-    // 解读页（尤其是三步配置）内容多：切过去时自动拉高面板
-    LaunchedEffect(tab) { if (tab == "explain") runCatching { sheet.expand() } }
+    // 卡片一打开就是固定高度（内容占满卡片，在里面滚动）：先停在半屏，随时都能拖到全屏，
+    // 不再跟着 AI 生成的字一点点变高（以前结果没出完时往上拖没地方去，松手就弹回去）。
+    // 解读页要做三步配置（输入框多）时直接全屏，和以前一样
+    val needSetup = tab == "explain" && !cfg.usable
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    LaunchedEffect(needSetup) { if (needSetup) runCatching { sheet.expand() } }
+    val turns by vm.turns.collectAsState()
+    val generating = tab == "explain" && turns.lastOrNull()?.loading == true
+    val scroll = rememberScrollState()
+    FollowBottom(scroll, generating)
+    // 换页签时回到顶部（两个页签共用一个滚动位置）
+    LaunchedEffect(tab) { runCatching { scroll.scrollTo(0) } }
     ModalBottomSheet(onDismissRequest = { vm.close(); onDismiss() }, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "阅读助手" }) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "阅读助手" }) {
             TabRow(selectedTabIndex = if (tab == "explain") 1 else 0, containerColor = Color.Transparent) {
                 Tab(selected = tab != "explain", onClick = { vm.selectTab("translate") }, text = { Text(if (Prompts.isLookup(p.text)) "查词" else "翻译") })
                 Tab(selected = tab == "explain", onClick = { vm.selectTab("explain") }, text = { Text("解读") })
@@ -523,9 +545,32 @@ fun AssistantSheet(
             Spacer(Modifier.height(10.dp))
             QuoteBlock(p.text)
             Spacer(Modifier.height(10.dp))
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                 if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg)
             }
+        }
+    }
+}
+
+/**
+ * 生成时自动滚到最新的字：用户自己往上翻了就不跟（停在用户看的地方），翻回底部附近再恢复。
+ * 只在 [generating] 为真时跟随，生成完就停（不把用户正在看的内容滚走）。
+ */
+@Composable
+fun FollowBottom(scroll: androidx.compose.foundation.ScrollState, generating: Boolean) {
+    val slack = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.roundToPx() }
+    var follow by remember { mutableStateOf(true) }
+    // 手指拖动停下时看停在哪：在底部附近就继续跟，否则不跟
+    LaunchedEffect(scroll) {
+        androidx.compose.runtime.snapshotFlow { scroll.isScrollInProgress }.collect { moving ->
+            if (!moving) follow = scroll.value >= scroll.maxValue - slack
+        }
+    }
+    LaunchedEffect(generating) {
+        if (!generating) return@LaunchedEffect
+        follow = true
+        androidx.compose.runtime.snapshotFlow { scroll.maxValue }.collect { max ->
+            if (follow && scroll.value < max && !scroll.isScrollInProgress) runCatching { scroll.scrollTo(max) }
         }
     }
 }
@@ -647,9 +692,11 @@ private fun TranslatePage(vm: AssistantViewModel, p: SelectionPayload, cfg: AiCo
         Spacer(Modifier.width(8.dp))
         FilterChip(selected = vm.engine == "offline", onClick = { vm.setEngine("offline") }, label = { Text("离线翻译") })
         Spacer(Modifier.width(8.dp))
-        FilterChip(selected = vm.engine == "google", onClick = { vm.setEngine("google") }, label = { Text("谷歌翻译") })
+        FilterChip(selected = vm.engine == "online" || vm.engine == "google", onClick = { vm.setEngine("online") }, label = { Text("在线翻译") })
     }
     if (st.engine == "ai" && cfg.usable) Text(if (cfg.local) "使用本机模型（离线）· ${cfg.localLabel}" else "使用你配置的 ${cfg.provider.name} · ${cfg.effectiveTranslateModel}",
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (st.engine == "online") Text("在线翻译：${st.service.ifBlank { vm.onlineLabel }}（在「我的 → 设置 → AI 助手 → 在线翻译」里可以换成另一家、测速）",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (st.engine == "offline") Text("离线翻译（腾讯混元模型）在本机运行，不联网",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -175,6 +175,77 @@ if(!g||!g.items||!g.items.length||!g.items[0].range)return null;var rs=g.items[0
 var q=rs[0];return q.right>0&&q.left<innerWidth&&q.bottom>0&&q.top<innerHeight;}catch(e){return null;}})()
 """
 
+/**
+ * 听书高亮的诊断（11-27 真机反馈「高亮正在读的句子」开着但正文里没有高亮）：
+ * Readium 的 tts 组里有几项、有没有定位到、画出了几个框、第一个框在哪、在不在屏幕上、这是哪个网页。
+ * Readium 的容器是 body 下 data-group="tts" 的 div（拆 readium-navigator 3.1.2 的脚本核对过）。
+ */
+private const val TTS_DIAG_JS = """
+(function(){try{var R=window.readium;var g=R&&R.getDecorations?R.getDecorations('tts'):null;
+var n=g&&g.items?g.items.length:-1;var it=n>0?g.items[0]:null;var rg=!!(it&&it.range);
+var c=document.querySelector('[data-group="tts"]');var bs=c?c.querySelectorAll('.bn-tts,.bn-tts-off'):[];var q=null;
+if(bs.length)q=bs[0].getBoundingClientRect();if(!q&&rg){var rs=it.range.getClientRects();if(rs.length)q=rs[0];}
+var vis=q?(q.right>0&&q.left<innerWidth&&q.bottom>0&&q.top<innerHeight):null;
+return JSON.stringify({items:n,range:rg,boxes:bs.length,vis:vis,x:q?Math.round(q.left):null,y:q?Math.round(q.top):null,
+page:location.pathname.split('/').slice(-2).join('/')});}catch(e){return JSON.stringify({err:''+e});}})()
+"""
+
+/** 清掉 App 自己画的听书高亮 */
+private const val TTS_CLEAR_JS = """
+(function(){try{var o=document.getElementById('bn-tts-layer');if(o)o.remove();if(window.CSS&&CSS.highlights)CSS.highlights.delete('bn-tts');
+window.__bnTtsRange=null;return 'ok';}catch(e){return 'err';}})()
+"""
+
+/** App 自己找到的那一句在不在屏幕上 */
+private const val TTS_OWN_VISIBLE_JS = """
+(function(){try{var r=window.__bnTtsRange;if(!r)return null;var q=r.getClientRects()[0];if(!q)return null;
+return q.right>0&&q.left<innerWidth&&q.bottom>0&&q.top<innerHeight;}catch(e){return null;}})()
+"""
+
+/**
+ * Readium 翻不过去时，用脚本翻到 App 自己找到的那一句：
+ * 翻页模式按页宽对齐 scrollLeft；上下滚动模式把这一句滚到屏幕上方四分之一处；竖排不动（交给 Readium）。
+ */
+private const val TTS_SCROLL_JS = """
+(function(){try{var r=window.__bnTtsRange;if(!r)return 'none';var q=r.getClientRects()[0];if(!q)return 'norect';
+var se=document.scrollingElement;var wm=getComputedStyle(document.body).writingMode||'';if(wm.indexOf('vertical')===0)return 'vertical';
+if(se.scrollWidth>innerWidth+2){var pw=innerWidth;se.scrollLeft=Math.floor((se.scrollLeft+q.left)/pw)*pw;return 'paged';}
+se.scrollTop=se.scrollTop+q.top-innerHeight*0.25;return 'scroll';}catch(e){return 'err '+e;}})()
+"""
+
+/**
+ * Readium 没画出听书高亮时，App 自己在网页里找这一句并上色：
+ * 在 body.textContent 里按原文找（有多处时用前文挑最像的一处，再挑离上一句最近、在它后面的），
+ * 原文完全对不上时退一步按开头 24 个字找；找到后用 TreeWalker 换成网页里的 Range，
+ * 优先用 CSS Highlight API 上色（不改网页结构），不支持时叠一层半透明色块。[show] 为 false 时只找位置（用来判断要不要翻页）。
+ */
+private fun ttsMarkJs(text: String, before: String, color: String, show: Boolean): String = """
+(function(t,b,col,show){try{var body=document.body;var full=body.textContent||'';
+function sc(i){if(!b)return 0;var k=0,m=Math.min(b.length,i);while(k<m&&full.charCodeAt(i-1-k)===b.charCodeAt(b.length-1-k))k++;return k;}
+var last=typeof window.__bnTtsAt==='number'?window.__bnTtsAt:0;var best=-1,bs=-1,cnt=0,i=full.indexOf(t);
+while(i>=0&&cnt<500){var s=sc(i)*4+(i>=last?2:0);if(s>bs||(s===bs&&Math.abs(i-last)<Math.abs(best-last))){bs=s;best=i;}i=full.indexOf(t,i+1);cnt++;}
+var how='exact';
+if(best<0){var h=t.slice(0,Math.min(24,t.length));i=full.indexOf(h,Math.max(0,last-200));if(i<0)i=full.indexOf(h);
+if(i>=0){best=i;how='head';t=full.substr(i,t.length);}}
+if(best<0)return JSON.stringify({ok:false,found:false});
+window.__bnTtsAt=best;var end=best+t.length;
+var w=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,null);var pos=0,sn=null,so=0,en=null,eo=0,nd;
+while((nd=w.nextNode())){var L=nd.nodeValue.length;if(!sn&&pos+L>best){sn=nd;so=best-pos;}if(sn&&pos+L>=end){en=nd;eo=end-pos;break;}pos+=L;}
+if(!sn||!en)return JSON.stringify({ok:false,found:true,how:how});
+var r=document.createRange();r.setStart(sn,so);r.setEnd(en,eo);window.__bnTtsRange=r;
+var old=document.getElementById('bn-tts-layer');if(old)old.remove();if(window.CSS&&CSS.highlights)CSS.highlights.delete('bn-tts');
+var paint='none';
+if(show){if(window.CSS&&CSS.highlights&&window.Highlight){var st=document.getElementById('bn-tts-style');
+if(!st){st=document.createElement('style');st.id='bn-tts-style';document.head.appendChild(st);}
+st.textContent='::highlight(bn-tts){background-color:'+col+';}';CSS.highlights.set('bn-tts',new Highlight(r));paint='css';}
+else{var se=document.scrollingElement;var lay=document.createElement('div');lay.id='bn-tts-layer';lay.style.pointerEvents='none';
+var rs=r.getClientRects();for(var k=0;k<rs.length;k++){var q=rs[k];var d=document.createElement('div');
+d.style.cssText='position:absolute;pointer-events:none;border-radius:3px;background:'+col+';left:'+(q.left+se.scrollLeft)+'px;top:'+(q.top+se.scrollTop)+'px;width:'+q.width+'px;height:'+q.height+'px';
+lay.appendChild(d);}body.appendChild(lay);paint='boxes';}}
+var q0=r.getClientRects()[0];var vis=q0?(q0.right>0&&q0.left<innerWidth&&q0.bottom>0&&q0.top<innerHeight):false;
+return JSON.stringify({ok:true,found:true,how:how,paint:paint,vis:vis,at:best});}catch(e){return JSON.stringify({ok:false,err:''+e});}})(""" +
+    MiniJson.quote(text) + "," + MiniJson.quote(before) + "," + MiniJson.quote(color) + "," + show + ")"
+
 private fun decorationTemplates(): HtmlDecorationTemplates {
     val t = HtmlDecorationTemplates.defaultTemplates(alpha = 0.35, lineWeight = 2)
     t[TtsSentenceStyle::class] = HtmlDecorationTemplate(
@@ -642,6 +713,9 @@ fun EpubReaderScreen(
         val url = link?.let { org.readium.r2.shared.util.Url(it.href.toString()) }
         if (ttsCur == null || tag == null || tag.fileKey != fileKey || link == null || url == null) {
             runCatching { nav.applyDecorations(emptyList(), "tts") }
+            runCatching { evalInPage(TTS_CLEAR_JS) }
+            if (ttsCur != null && ttsCur.tag.startsWith("epub")) android.util.Log.i("BookNext",
+                "听书高亮：跳过（标记=${ttsCur.tag}，本书=$fileKey，章=${tag?.chapter}，有链接=${link != null}）")
             return@LaunchedEffect
         }
         val loc = Locator(
@@ -649,10 +723,33 @@ fun EpubReaderScreen(
             text = Locator.Text(before = ttsCur.before.ifEmpty { null }, highlight = ttsCur.text),
         )
         runCatching { nav.applyDecorations(listOf(Decoration(id = "tts", locator = loc, style = TtsSentenceStyle(ttsTint, ttsHighlightOn))), "tts") }
-        if (!ttsFollowOn) return@LaunchedEffect
-        delay(150)
-        val visible = runCatching { evalInPage(TTS_VISIBLE_JS) }.getOrNull()
-        if (visible != "true") runCatching { nav.go(loc, animated = false) }
+        // 诊断 + 兜底（11-27）：看 Readium 有没有真的画出来；没画出来就 App 自己在网页里找这一句并上色
+        delay(250)
+        val diag = parseJsJson(runCatching { evalInPage(TTS_DIAG_JS) }.getOrNull())
+        val boxes = (diag?.get("boxes") as? Number)?.toInt() ?: 0
+        var visible = diag?.get("vis") as? Boolean
+        var own = false
+        val base = "听书高亮：第 ${ttsCur.index + 1} 句（${ttsCur.text.length} 字，前文 ${ttsCur.before.length} 字），第 ${tag.chapter + 1} 章，" +
+            "href=$url，网页=${MiniJson.str(diag?.get("page")) ?: "?"}，Readium 项=${diag?.get("items")}，定位=${diag?.get("range")}，画出=$boxes"
+        if (boxes == 0) {
+            val color = "rgba(${(ttsTint shr 16) and 255},${(ttsTint shr 8) and 255},${ttsTint and 255},0.28)"
+            val m = parseJsJson(runCatching { evalInPage(ttsMarkJs(ttsCur.text, ttsCur.before, color, ttsHighlightOn)) }.getOrNull())
+            own = m?.get("ok") == true
+            visible = m?.get("vis") as? Boolean
+            android.util.Log.i("BookNext", base + "，自己画=" + (if (own) MiniJson.str(m?.get("paint")) else "失败") +
+                "（原文${if (m?.get("found") == true) "找得到" else "找不到"}，${MiniJson.str(m?.get("how")) ?: MiniJson.str(m?.get("err")) ?: "-"}），屏幕内=$visible")
+        } else {
+            runCatching { evalInPage(TTS_CLEAR_JS) }
+            android.util.Log.i("BookNext", base + "，位置=(${diag?.get("x")},${diag?.get("y")})，屏幕内=$visible")
+        }
+        if (!ttsFollowOn || visible == true) return@LaunchedEffect
+        runCatching { nav.go(loc, animated = false) }
+        delay(300)
+        val again = runCatching { evalInPage(if (own) TTS_OWN_VISIBLE_JS else TTS_VISIBLE_JS) }.getOrNull()
+        if (again != "true" && own) {
+            val how = runCatching { evalInPage(TTS_SCROLL_JS) }.getOrNull()
+            android.util.Log.i("BookNext", "听书高亮：Readium 没翻过去，用脚本翻到这一句（$how）")
+        }
     }
 
     // 一次朗读自然读完：太长被截断的在本章接着读，否则翻到下一章接着读（打开阅读页之前就读完的那次不算）

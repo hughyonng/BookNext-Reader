@@ -672,6 +672,20 @@ check("16b-听书-高亮和跟随开关", wait_any(["高亮正在读的句子"],
 if wait_any(["本章 ", "已读 "], timeout=12) is None:
     warnings.append("16c-听书进度：12 秒内没出现「本章 …% · 还要约…」（模拟器可能没有可用的朗读引擎，看截图）")
 shot("16c-听书面板-进度")
+# ---- 16d. 11-27 真机反馈：「高亮正在读的句子」开着，正文里却没有高亮。以前只测了开关（16b），没验证真的画出来了。
+# App 每读一句写一行「听书高亮：…画出=N…屏幕内=…」（Readium 没画出来时 App 自己画，写「自己画=css / boxes」），这里读日志判断
+time.sleep(5)
+hl = [l for l in adb("logcat", "-d", "-s", "BookNext:I").splitlines() if "听书高亮：" in l]
+drawn = [l for l in hl if re.search(r"画出=[1-9]", l) or "自己画=css" in l or "自己画=boxes" in l]
+seen = [l for l in drawn if "屏幕内=true" in l]
+print("16d 听书高亮日志（最后 3 行）：", flush=True)
+for l in hl[-3:]:
+    print("   ", l[l.find("听书高亮："):][:400], flush=True)
+open(f"{OUT}/16d-听书高亮日志.txt", "w").write("\n".join(hl))
+shot("16d-听书-正文高亮")
+check("16d-听书-正文里高亮当前句", bool(seen),
+      ("没有「听书高亮」日志（模拟器可能没有朗读引擎，或没读到第一句）" if not hl else
+       "日志里没有画出来、或高亮不在屏幕上：" + hl[-1][hl[-1].find("听书高亮："):][:200]))
 tap_text("停止", desc_too=True)
 back()
 toolbar_tool("17-笔记面板", "笔记", ["书签", "划线", "想法", "长按文字"])
@@ -1030,7 +1044,10 @@ def last_selection_center():
 
 
 def sheet_bounds():
+    """阅读助手 / AI 读书 面板的位置（11-27 起两个面板都是固定高度、先停半屏，往上拖会先把面板拉到全屏）"""
     n = find_node(desc="阅读助手")
+    if n is None:
+        n = find_node(desc="AI 读书")
     if n is None:
         return None
     return tuple(map(int, re.findall(r"\d+", n.get("bounds"))))
@@ -1224,14 +1241,18 @@ else:
     check("85-长按菜单-深色", False, "深色下长按没出现菜单")
 set_theme("素白")
 
-# ---- 86. 查词（选中一个词）：没配 AI 时用谷歌翻译并提示
+# ---- 86. 查词（选中一个词）：没配 AI 时用在线翻译（11-27 起默认微软翻译）并提示
 if select_text(body_point()):
     menu_action("翻译")
     got = wait_any(["阅读助手"], timeout=8)
     lookup = find(text="查词") is not None
-    hint = wait_any(["AI 助手未连接", "谷歌翻译失败"], timeout=20)
+    hint = wait_any(["AI 助手未连接", "在线翻译失败"], timeout=20)
     check("86-查词（选一个词）", got is not None and lookup, "选中一个词时，翻译页签没有变成「查词」")
-    check("87-没配AI时自动用谷歌翻译并提示", hint is not None, "没有出现「AI 助手未连接，已用谷歌翻译」的说明")
+    check("87-没配AI时自动用在线翻译并提示", hint is not None, "没有出现「AI 助手未连接，已用微软翻译」的说明")
+    # 11-27：在线翻译默认微软（必应网页翻译，国内一般不用代理）；微软连不上时会写「微软翻译不可用（…），已用谷歌翻译」
+    ms = wait_any(["已用微软翻译"], timeout=15)
+    why = next((x for x in all_texts() if "不可用" in x or "在线翻译失败" in x), "")
+    check("87b-在线翻译默认用微软", ms is not None, "说明里没有「已用微软翻译」" + (f"：{why[:120]}" if why else ""))
     check("88-用其他应用不闪退", has_any(["用其他应用"]), "面板里没有「用其他应用」一栏")
     close_sheet()
 else:
@@ -1248,7 +1269,7 @@ if select_text(body_point()):
         menu_action("翻译")
         got = wait_any(["阅读助手"], timeout=8)
         check("90-整段翻译", got is not None and find(text="翻译") is not None and find(text="查词") is None, "整段时页签不是「翻译」")
-        wait_any(["AI 助手未连接", "谷歌翻译失败", "BookNext"], timeout=20)
+        wait_any(["AI 助手未连接", "在线翻译失败", "BookNext"], timeout=20)
         shot("90b-翻译面板")
         close_sheet()
 
@@ -1353,7 +1374,11 @@ if select_text(body_point()):
     hide_toolbar()
     if select_text(body_point()):
         menu_action("AI 解读")
-        cached = wait_any(["上次的结果"], timeout=10)
+        cached = wait_any(["上次的结果"], timeout=6)
+        if cached is None:
+            # 11-27 起面板先停在半屏，「上次的结果」可能在下面：在面板里往上拖（先把面板拉到全屏）再找
+            sheet_swipe_up()
+            cached = wait_any(["上次的结果"], timeout=6)
         c2 = dict(fake_ai.COUNTS)
         check("97-AI解读-第二次走缓存", cached is not None and c2.get("explain", 0) == c1.get("explain", 0),
               "第二次没显示缓存（请求次数 %s → %s）" % (c1.get("explain"), c2.get("explain")))
@@ -1361,6 +1386,23 @@ if select_text(body_point()):
     # 连上 AI 后的查词：走 AI
     if select_text(body_point()):
         menu_action("翻译")
+        # ---- 129. 11-27 真机反馈：结果没出完时卡片拖不上去、松手弹回。现在卡片一打开就是固定高度（先停半屏）：
+        # 趁 AI 还在生成，从卡片顶部往上拖，松手后卡片顶部要到屏幕上方，并且停住（等 2 秒再看一次）
+        wait_any(["阅读助手"], timeout=8)
+        b0 = sheet_bounds()
+        streaming = "【完】" not in " ".join(all_texts())
+        if b0:
+            swipe(W // 2, b0[1] - 15, W // 2, int(H * 0.08), 600)
+            time.sleep(0.8)
+            b1 = sheet_bounds()
+            time.sleep(2)
+            b2 = sheet_bounds()
+            print(f"129 卡片顶部：拖之前 y={b0[1]}，拖完 y={b1[1] if b1 else None}，2 秒后 y={b2[1] if b2 else None}，拖的时候还在生成={streaming}", flush=True)
+            shot("129-卡片拖到全屏")
+            check("129-卡片生成中也能拖到全屏", b1 is not None and b2 is not None and b2[1] < H * 0.25 and abs(b2[1] - b1[1]) < H * 0.05,
+                  f"拖完卡片顶部在 y={b2[1] if b2 else None}（拖之前 {b0[1]}），没有停在屏幕上方")
+        else:
+            check("129-卡片生成中也能拖到全屏", False, "找不到阅读助手卡片")
         check("98-查词-用AI", wait_any(["【查词】"], timeout=20) is not None, "连上 AI 后查词没有用 AI")
         shot("98-查词-AI")
         close_sheet()
@@ -1466,6 +1508,13 @@ if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=F
         check("109b-问这本书-点出处回到正文", in_reader() and find(text="问这本书") is None and not record_crash("109b"), "点出处后没有回到正文")
     if toolbar_tool("110-AI读书-再次打开", "AI", ["问这本书"], then_back=False, timeout=10):
         check("110-问这本书-历史对话", wait_any(["历史对话（1）"], timeout=5) is not None, "问过一次后历史对话里没有记录")
+        # ---- 130. 11-27：AI 读书顶上的 4 个页签以前排不下，「人物关系」被截成「人物关」。现在等宽、字号自动缩小
+        n = find_node(text="人物关系")
+        if n is not None:
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+            check("130-AI读书-人物关系页签完整显示", x1 >= 0 and x2 <= W and (x2 - x1) > 20, f"「人物关系」页签位置 [{x1},{x2}]，超出了屏幕宽度 {W}")
+        else:
+            check("130-AI读书-人物关系页签完整显示", False, "AI 读书顶上找不到「人物关系」页签")
         for tab, step in [("本章要点", "111a"), ("前情提要", "111b"), ("人物关系", "111c")]:
             tap(find(text=tab), 1)
             ok = wait_any(["【工具完】"], timeout=20) is not None
@@ -1550,6 +1599,18 @@ if open_settings():
     check("118c-离线翻译引擎已编进安装包", find(text="这个版本的安装包里没有离线翻译引擎", contains=True) is None,
           "安装包里没有离线翻译的原生库 libbnmt.so")
     check("118d-离线翻译设置不闪退", not record_crash("118"), "打开离线翻译设置时闪退")
+    # ---- 128. 11-27：在线翻译一节（微软默认 / 谷歌）和测速
+    sec = scroll_find("在线翻译设置")
+    ms = scroll_find("微软翻译（默认）")
+    check("128-AI设置-在线翻译一节", sec is not None and ms is not None and find(text="谷歌翻译") is not None,
+          "AI 助手设置里没有「在线翻译」或微软 / 谷歌两个选项")
+    tap(scroll_find_visible("测速"), 1)
+    r1 = wait_any(["测速结果 微软翻译"], timeout=25)
+    r2 = wait_any(["测速结果 谷歌翻译"], timeout=25)
+    res = [x for x in all_texts() if x.startswith("微软翻译：") or x.startswith("谷歌翻译：")]
+    print("128 测速结果：", res, flush=True)
+    shot("128-在线翻译测速")
+    check("128b-在线翻译测速不闪退", r1 is not None and r2 is not None and not record_crash("128"), "点「测速」后没出现两家的结果，或闪退了")
     go_home()
 
 open_book("119-离线翻译-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)

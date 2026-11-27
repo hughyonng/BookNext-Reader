@@ -58,6 +58,19 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val keys = ctx.getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE)
 
+    init { migrateOnline() }
+
+    /**
+     * 一次性迁移（11-27，在线翻译加了微软翻译）：老用户升级后也默认用微软翻译；
+     * 原来在阅读助手面板里选了「谷歌翻译」的，改成「在线翻译」（在线翻译里默认微软，不行自动换谷歌）。
+     */
+    private fun migrateOnline() {
+        if (prefs.getBoolean("online.migrated", false)) return
+        val e = prefs.edit()
+        if (prefs.getString("engine", null) == "google") e.putString("engine", "online")
+        e.putString("online.service", "microsoft").putBoolean("online.migrated", true).apply()
+    }
+
     private val _config = MutableStateFlow(load())
     val config: StateFlow<AiConfig> = _config
 
@@ -124,13 +137,18 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("target", "auto") ?: "auto"
         set(v) { prefs.edit().putString("target", v).apply() }
 
-    /** 翻译引擎：ai / offline / google */
+    /** 翻译引擎：ai / offline / online（旧版本存的 google 也当 online） */
     var engine: String
         get() = prefs.getString("engine", "ai") ?: "ai"
         set(v) { prefs.edit().putString("engine", v).apply() }
 
+    /** 在线翻译先用哪一家：microsoft（默认，国内一般不用代理）/ google（要能访问 Google） */
+    var onlineService: String
+        get() = prefs.getString("online.service", "microsoft") ?: "microsoft"
+        set(v) { prefs.edit().putString("online.service", v).apply() }
+
     // ── 离线翻译（第 3 轮第 7 项）──
-    /** 优先用离线翻译（没网、坐飞机时也能翻）：顺序变成 离线 → AI → 谷歌 */
+    /** 优先用离线翻译（没网、坐飞机时也能翻）：顺序变成 离线 → AI → 在线翻译 */
     var preferOffline: Boolean
         get() = prefs.getBoolean("offline.prefer", false)
         set(v) { prefs.edit().putBoolean("offline.prefer", v).apply() }

@@ -353,7 +353,7 @@ fun MarkdownBlock(text: String) {
 }
 
 /** AI 读书：问这本书 / 本章要点 / 前情提要 / 人物关系 */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: () -> Unit) {
     val ctx = LocalContext.current
@@ -364,7 +364,13 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
     // 和阅读助手一样：卡片一打开就是固定高度（内容占满卡片，在里面滚动），先停在半屏，随时能拖到全屏，
     // 不再跟着生成的字一点点变高（以前结果没出完时往上拖会弹回去）
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    // 没连 AI 时的提示直接全屏
+    ExpandWhen(sheet, !vm.usable)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+        // 键盘弹起（三步配置、继续问、问这本书的输入框）时展开到全屏，输入框和按钮不被键盘挡住。
+        // 在卡片自己的内容里读键盘状态：卡片是单独的窗口，外面读不到它的键盘
+        val imeShown = WindowInsets.isImeVisible
+        ExpandWhen(sheet, imeShown)
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "AI 读书" }) {
             Text("AI 读书", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))

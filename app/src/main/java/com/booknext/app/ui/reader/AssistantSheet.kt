@@ -61,6 +61,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -508,7 +510,7 @@ private fun copy(ctx: Context, text: String) {
 }
 
 /** 阅读助手面板：底部半屏，可以拖高；顶部两个页签「翻译 | 解读」 */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AssistantSheet(
     vm: AssistantViewModel,
@@ -528,8 +530,13 @@ fun AssistantSheet(
     // 不再跟着 AI 生成的字一点点变高（以前结果没出完时往上拖没地方去，松手就弹回去）。
     // 解读页要做三步配置（输入框多）时直接全屏，和以前一样
     val needSetup = tab == "explain" && !cfg.usable
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    LaunchedEffect(needSetup) { if (needSetup) runCatching { sheet.expand() } }
+    // 一打开就要做三步配置：这张卡片只有全屏一档（第 2 轮 T2 定的）。
+    // 以前只在 LaunchedEffect 里 expand()，会被 ModalBottomSheet 自己打开时的「停在半屏」动画打断（异常被吞掉），
+    // 结果停在半屏，键盘一弹就把 Key、地址、模型和「连接」挡住（11-27 本机测试 92 项）。
+    val startFull = remember { needSetup }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = startFull)
+    // 打开以后才切到要配置的解读页：等卡片出现再展开，被打断就重试
+    ExpandWhen(sheet, needSetup)
     val turns by vm.turns.collectAsState()
     val generating = tab == "explain" && turns.lastOrNull()?.loading == true
     val scroll = rememberScrollState()
@@ -537,6 +544,10 @@ fun AssistantSheet(
     // 换页签时回到顶部（两个页签共用一个滚动位置）
     LaunchedEffect(tab) { runCatching { scroll.scrollTo(0) } }
     ModalBottomSheet(onDismissRequest = { vm.close(); onDismiss() }, sheetState = sheet) {
+        // 键盘弹起（三步配置、继续问、问这本书的输入框）时展开到全屏，输入框和按钮不被键盘挡住。
+        // 在卡片自己的内容里读键盘状态：卡片是单独的窗口，外面读不到它的键盘
+        val imeShown = WindowInsets.isImeVisible
+        ExpandWhen(sheet, imeShown)
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "阅读助手" }) {
             TabRow(selectedTabIndex = if (tab == "explain") 1 else 0, containerColor = Color.Transparent) {
                 Tab(selected = tab != "explain", onClick = { vm.selectTab("translate") }, text = { Text(if (Prompts.isLookup(p.text)) "查词" else "翻译") })
@@ -548,6 +559,28 @@ fun AssistantSheet(
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                 if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg)
             }
+        }
+    }
+}
+
+/**
+ * [condition] 为真时把卡片展开到全屏。卡片刚打开时 ModalBottomSheet 自己也在做「停在半屏」的动画，
+ * 两个动画抢同一把锁，后来的会把先来的取消掉；所以等卡片出现以后再展开，被打断就再试（最多 6 次）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExpandWhen(sheet: SheetState, condition: Boolean) {
+    LaunchedEffect(condition) {
+        if (!condition) return@LaunchedEffect
+        repeat(6) {
+            androidx.compose.runtime.snapshotFlow { sheet.currentValue }.first { it != SheetValue.Hidden }
+            try {
+                sheet.expand()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!isActive) throw e
+            }
+            if (sheet.currentValue == SheetValue.Expanded && sheet.targetValue == SheetValue.Expanded) return@LaunchedEffect
+            kotlinx.coroutines.delay(150)
         }
     }
 }

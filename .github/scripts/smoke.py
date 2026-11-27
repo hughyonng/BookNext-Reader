@@ -1291,6 +1291,15 @@ if select_text(body_point()):
     setup = wait_any(["连接 AI 助手，三步就好"], timeout=8)
     shot("92-AI解读-三步配置")
     check("92-AI解读-没配置时显示三步配置", setup is not None, "没配置 AI 时解读页签没显示三步配置")
+    # 92c. 11-27 本机测试回归：三步配置停在半屏，键盘一弹就挡住 Key、地址和「连接」，后面所有 AI 项都没连上。
+    # 要求：没配 AI 时打开解读，卡片直接全屏（顶部在屏幕上方），「3. 连接」在屏幕上能看到（不用往上拖）
+    if setup:
+        time.sleep(1.5)
+        b = sheet_bounds()
+        conn = find(text="3. 连接")
+        print(f"92c 三步配置卡片顶部 y={b[1] if b else None}，「3. 连接」位置={conn}", flush=True)
+        check("92c-三步配置直接全屏", b is not None and b[1] < H * 0.2 and conn is not None and conn[1] < H * 0.9,
+              f"三步配置卡片没有全屏（顶部 y={b[1] if b else None}）或「3. 连接」不在屏幕上（{conn}）")
     if setup:
         tap_text("更多", wait=1.5)
         tap_text("自定义服务", wait=1.5)

@@ -1284,10 +1284,12 @@ private suspend fun openEpubPublication(
                                 val selection = runCatching { nav.currentSelection() }.getOrNull()
                                 val j = parseJsJson(runCatching { evalInPage(selCtxJs(0)) }.getOrNull())
                                 if (my != seq) return@launch
-                                // 「网页=x,y」是正文网页在屏幕上的左上角：位置（rect）是相对这个网页的，测试脚本要加上它才是屏幕坐标
-                                // （网页在容器里有状态栏和边缘信息的留白，run 56 只加容器位置时点歪了约 117 像素）
+                                // 位置（rect）和长按菜单用的是同一个坐标：相对阅读区（就是 container）。「容器=x,y」是它在屏幕上的左上角，
+                                // 测试脚本加上它才是屏幕坐标。run 56 时这里没记容器位置（脚本当 0，点高了约 117 像素）；
+                                // run 58 改加正文网页的位置（网页=…，比容器又低了约 117 像素的留白），又点低了。两个都记下来，脚本用容器
+                                val cl = IntArray(2).also { a -> runCatching { container.getLocationOnScreen(a) } }
                                 val wl = IntArray(2).also { a -> runCatching { currentWebView(container)?.getLocationOnScreen(a) } }
-                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，网页=${wl[0]},${wl[1]}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字")
+                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，容器=${cl[0]},${cl[1]}，网页=${wl[0]},${wl[1]}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字")
                                 onSelection(SelInfo(
                                     text = text.trim(),
                                     locatorJson = selection?.locator?.toJSON()?.toString() ?: "",

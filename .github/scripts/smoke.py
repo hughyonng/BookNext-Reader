@@ -485,6 +485,18 @@ check("04-我的标签", wait_any(["阅读统计"], timeout=6) is not None and h
       "「我的」里缺少 阅读统计 / 设置 / 备份与恢复")
 
 # 设置页 + 界面浅色 / 深色
+def open_ai_settings():
+    """从设置页进 AI 助手设置。设置页上有两个「AI 助手」：红色小标题（点了没反应）和下面的卡片，
+    scroll_find("AI 助手") 找到的是小标题，所以 run 56、58 的 112、118～125、127 一直停在设置页（P11）。
+    改为点卡片里的说明文字（和第 100 项一样），并等 AI 助手页出现"""
+    p = scroll_find("连接你自己的 AI 服务", contains=True)
+    tap(p, 2)
+    ok = wait_any(["连接你自己的 AI 服务"], timeout=6) is not None and find(text="外观") is None
+    if not ok:
+        print("进 AI 助手设置失败", flush=True)
+    return ok
+
+
 def open_settings():
     go_tab("我的")
     p = find(text="设置")
@@ -950,19 +962,14 @@ def last_selection_center():
     """App 日志里最后一次「选中文字」的位置（相对正文区域）换成屏幕坐标：长按会吸附到最近的字，点划线要点在字上"""
     log = adb("logcat", "-d", "-s", "BookNext:I")
     m = None
-    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)(?:，网页=(\d+),(\d+))?", log):
+    for m in re.finditer(r"选中文字：.*?RectF\(([\d.]+), ([\d.]+), ([\d.]+), ([\d.]+)\)(?:，容器=(\d+),(\d+))?", log):
         pass
     if not m:
         return None
     l, t_, r, b = (float(v) for v in m.groups()[:4])
-    # 位置是相对正文网页的：加上同一行日志里网页在屏幕上的左上角（App 自 run 57 起记录）。
-    # 以前加的是「点划线判断」里的容器位置，容器比网页高出状态栏 + 边缘信息留白，run 56 点歪了约 117 像素，点到了上一行的注释
-    if m.group(5) is not None:
-        ox, oy = int(m.group(5)), int(m.group(6))
-    else:
-        ox, oy = 0, 0
-        for c in re.finditer(r"网页=(\d+),(\d+)", log):
-            ox, oy = int(c.group(1)), int(c.group(2))
+    # 位置和长按菜单一样是相对阅读区（容器）的：加上同一行日志里的「容器=x,y」（App 自 run 59 起记录）。
+    # run 56 没有这个值（当 0，点高了约 117 像素，点到上一行的注释）；run 58 加的是正文网页的位置（点低了约 117 像素）
+    ox, oy = (int(m.group(5)), int(m.group(6))) if m.group(5) is not None else (0, 0)
     return (int((l + r) / 2) + ox, int((t_ + b) / 2) + oy)
 
 
@@ -1408,7 +1415,7 @@ go_home()
 
 # ---- 112. AI 助手设置：解读面板里的指令（新建 / 排序 / 删除）
 if open_settings():
-    tap(scroll_find("AI 助手"), 2)
+    open_ai_settings()
     sec = scroll_find("解读面板里的指令")
     check("112-AI设置-指令管理", sec is not None and scroll_find("新建指令") is not None and find(desc="指令 说得更简单") is not None,
           "AI 助手设置里没有指令管理")
@@ -1418,7 +1425,7 @@ if open_settings():
 # ---- 127. AI 高级选项（3.0.141 起就有，一直没有测试项）：翻译单独用的模型、简要 / 详细、自定义解读要求、清缓存
 # 用假 AI 服务记下的最后一次请求（fake_ai.LAST）核对：翻译请求用的是单独的模型，解读请求带上了自定义要求和「详细」的字数要求
 if open_settings():
-    tap(scroll_find("AI 助手"), 2)
+    open_ai_settings()
     tap(scroll_find("展开高级选项"), 1.5)
     tf = scroll_find("翻译用的模型")
     if tf:
@@ -1452,7 +1459,7 @@ if open_settings():
     go_home()
     # 改回去，免得影响后面的测试
     if open_settings():
-        tap(scroll_find("AI 助手"), 2)
+        open_ai_settings()
         tap(scroll_find("展开高级选项"), 1.5)
         tf = scroll_find("翻译用的模型")
         if tf:
@@ -1466,7 +1473,7 @@ if open_settings():
 
 # ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
 if open_settings():
-    tap(scroll_find("AI 助手"), 2)
+    open_ai_settings()
     sec = scroll_find("离线翻译")
     acc = scroll_find("更准确版", contains=True)
     shot("118-AI设置-离线翻译")
@@ -1489,7 +1496,7 @@ if select_text(body_point()):
     check("119-选离线翻译但没下载时自动回退并说明", hint is not None and not record_crash("119"),
           "选「离线翻译」但没下载模型时，没有说明原因或闪退了")
     # 换回 AI 助手（引擎选择会记住，免得影响后面的测试）
-    tap(scroll_find("AI 助手"), 2)
+    open_ai_settings()
     check("120-切换翻译引擎不闪退", not record_crash("120"), "切换翻译引擎时闪退")
     close_sheet()
 else:
@@ -1510,7 +1517,7 @@ def guide_find(text, desc=False, contains=True, tries=6):
 
 
 if open_settings():
-    tap(scroll_find("AI 助手"), 2)
+    open_ai_settings()
     sec = scroll_find("本机模型设置")
     e4b = scroll_find("Gemma 4 E4B", contains=True)
     shot("121-AI设置-本机模型")
@@ -1561,7 +1568,7 @@ if open_settings():
     go_home()
     # 关回去：后面的测试用在线（假）AI 服务
     if open_settings():
-        tap(scroll_find("AI 助手"), 2)
+        open_ai_settings()
         tap(scroll_find("用本机模型"), 2)
         check("125b-关掉本机模型", wait_any(["现在用：在线服务"], timeout=6) is not None, "关掉「用本机模型」后没有改回在线服务")
         go_home()

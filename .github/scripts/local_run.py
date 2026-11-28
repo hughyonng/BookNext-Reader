@@ -35,6 +35,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPTS = os.path.join(REPO, ".github", "scripts")
 LOCAL = os.path.join(REPO, "apk", "local")
 DEBUG_APK = os.path.join(LOCAL, "debug", "BookNext-debug.apk")
+RELEASE_TEST_APK = os.path.join(LOCAL, "release", "BookNext-x86_64.apk")
 SETUP_LOG = os.path.join(LOCAL, "setup.log")
 
 ADB = os.path.join(SDK, "platform-tools", "adb.exe")
@@ -239,6 +240,11 @@ def run_smoke(only=""):
     rd = os.path.join(LOCAL, stamp)
     os.makedirs(os.path.join(rd, "debug"), exist_ok=True)
     shutil.copy(DEBUG_APK, os.path.join(rd, "debug", "BookNext-debug.apk"))
+    # 指定单项测试默认只装 debug；完整测试才同时验证 release。可用 INCLUDE_RELEASE=1 强制包含。
+    include_release = (not only) or os.environ.get("INCLUDE_RELEASE") == "1"
+    if include_release and os.path.exists(RELEASE_TEST_APK):
+        os.makedirs(os.path.join(rd, "out"), exist_ok=True)
+        shutil.copy(RELEASE_TEST_APK, os.path.join(rd, "out", "BookNext-x86_64.apk"))
     open(os.path.join(LOCAL, "latest.txt"), "w", encoding="utf-8").write(stamp + "\n")
     status = {"state": "running", "only": only or "全部", "start": datetime.now().isoformat(timespec="seconds"),
               "apk_size": os.path.getsize(DEBUG_APK), "apk_time": datetime.fromtimestamp(os.path.getmtime(DEBUG_APK)).isoformat(timespec="seconds")}

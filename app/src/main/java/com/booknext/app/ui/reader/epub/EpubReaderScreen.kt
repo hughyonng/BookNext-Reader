@@ -702,24 +702,44 @@ fun EpubReaderScreen(
         applyBilingualProbe(allWebViews(root), probe)
     }
     // C1 正式实现：候选一属性 + CSS。先应用已有译文，再把当前可见和后续约 30 段交给翻译队列。
-    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, bilingualUi.revision, navReady, prefs, vertical) {
+    LaunchedEffect(
+        bilingualUi.mode,
+        bilingualUi.engine,
+        bilingualUi.revision,
+        navReady,
+        prefs,
+        vertical,
+        look.paged,
+    ) {
         if (bilingual == null) return@LaunchedEffect
+        delay(350)
         val root = epubContainerRef ?: return@LaunchedEffect
         val web = currentWebView(root) ?: return@LaunchedEffect
         runCatching {
             val raw = evalInWebView(web, BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations))
             if (com.booknext.app.BuildConfig.DEBUG) {
                 val j = parseJsJson(raw)
+                delay(300)
+                val still = runCatching { evalInWebView(web, BilingualReader.countAppliedJs()) }.getOrNull()
                 android.util.Log.i(
                     "BookNext",
                     "双语C1：应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} " +
-                        "引擎=${bilingualUi.engineLabel} 同段=${j?.get("same")} 前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"}",
+                        "引擎=${bilingualUi.engineLabel} 同段=${j?.get("same")} 核对=${still ?: "?"} " +
+                        "前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"}",
                 )
             }
         }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
     }
-    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, navReady, prefs, vertical) {
+    LaunchedEffect(
+        bilingualUi.mode,
+        bilingualUi.engine,
+        navReady,
+        prefs,
+        vertical,
+        look.paged,
+    ) {
         if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
+        delay(350)
         val root = epubContainerRef ?: return@LaunchedEffect
         val web = currentWebView(root) ?: return@LaunchedEffect
         val raw = runCatching { evalInWebView(web, BilingualReader.collectJs()) }.getOrNull()
@@ -1554,7 +1574,11 @@ private suspend fun openEpubPublication(
                     if (text.length > 10) withContext(Dispatchers.Main) { onChapterText(text.take(3000)) }
                 }
             }
-            override fun onPageLoaded() { inject() }
+            override fun onPageLoaded() {
+                // 新 WebView 的 DOM 会丢掉 data-bn-* 属性；页面每次加载完都通知外层重新注入。
+                onReady()
+                inject()
+            }
         },
     )
 

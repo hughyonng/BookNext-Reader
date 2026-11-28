@@ -61,6 +61,9 @@ data class BilingualUi(
     val done: Int = 0,
     val total: Int = 0,
     val prefetch: BilingualPrefetch = BilingualPrefetch.OFF,
+    val prefetchDone: Int = 0,
+    val prefetchTotal: Int = 0,
+    val switchingMode: Boolean = false,
     val cacheCount: Int = 0,
     val unusableCount: Int = 0,
     /** 每次译文变化加一，阅读页据此重新注入 */
@@ -122,7 +125,7 @@ return JSON.stringify({page:page,paragraphs:blocks.slice(first,first+$MAX_AHEAD)
 
     /**
      * 从 EPUB 章节 XHTML 里提取与 collectJs 相近的段落文字，用于下一章预翻。
-     * 段落键带 `prefetch` 前缀：真正翻到该章后即使 DOM 序号变化，逐段 AI 缓存仍会按原文命中。
+     * 段落键和网页里的 data-bn-key 使用同一规则；逐段 AI 缓存还会按原文兜底命中。
      */
     fun parseChapterParagraphs(page: String, html: String): BilingualPage {
         data class Frame(
@@ -149,9 +152,7 @@ return JSON.stringify({page:page,paragraphs:blocks.slice(first,first+$MAX_AHEAD)
             if (!frame.aside && !frame.hasBlockChild) {
                 val text = normalizeParagraph(frame.text.toString())
                 if (text.isNotBlank()) {
-                    result += BilingualParagraph("$page|${
-                        frame.index
-                    }|prefetch-${hash(text)}", text)
+                    result += BilingualParagraph("$page|${frame.index}|${hash(text)}", text)
                 }
             }
         }
@@ -332,6 +333,7 @@ class BilingualViewModel @Inject constructor(
     val translations: StateFlow<Map<String, String>> = _translations.asStateFlow()
 
     private var bookId = ""
+    private var activePage = ""
     private var worker: Job? = null
     private val queue = LinkedHashMap<String, BilingualParagraph>()
     private val queued = HashSet<String>()
@@ -343,6 +345,7 @@ class BilingualViewModel @Inject constructor(
         val tag: String,
         val chapter: String,
         val sourceHash: String,
+        val prefetch: Boolean,
     )
 
     private class BatchFailure(val paragraph: BilingualParagraph, message: String) : Exception(message)
@@ -350,13 +353,18 @@ class BilingualViewModel @Inject constructor(
     fun open(id: String) {
         if (id == bookId) return
         bookId = id
+        activePage = ""
         worker?.cancel()
         queue.clear()
         queued.clear()
         prefetchKeys.clear()
         _translations.value = emptyMap()
         _ui.update {
-            it.copy(mode = BilingualMode.ORIGINAL, status = null, done = 0, total = 0, cacheCount = 0, unusableCount = 0, revision = it.revision + 1)
+            it.copy(
+                mode = BilingualMode.ORIGINAL, status = null,
+                done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0,
+                cacheCount = 0, unusableCount = 0, revision = it.revision + 1,
+            )
         }
         viewModelScope.launch {
             runCatching {
@@ -373,8 +381,16 @@ class BilingualViewModel @Inject constructor(
             queue.clear()
             queued.clear()
             prefetchKeys.clear()
+            _ui.update { it.copy(done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0) }
         }
-        _ui.update { it.copy(mode = mode, status = null, revision = it.revision + 1) }
+        _ui.update {
+            it.copy(
+                mode = mode,
+                status = null,
+                switchingMode = mode == BilingualMode.ONLY_TRANSLATION && _translations.value.isNotEmpty(),
+                revision = it.revision + 1,
+            )
+        }
     }
 
     fun setEngine(engine: TrEngine) {
@@ -392,13 +408,36 @@ class BilingualViewModel @Inject constructor(
                 status = notReady(engine),
                 done = 0,
                 total = 0,
+                prefetchDone = 0,
+                prefetchTotal = 0,
+                switchingMode = false,
                 revision = it.revision + 1,
             )
         }
     }
 
     fun request(page: BilingualPage) {
+        if (activePage.isNotBlank() && activePage != page.page) {
+            // 切到新章节：旧章尚未开始的自动任务全部丢弃，已完成的译文仍在持久缓存里。
+            worker?.cancel()
+            queue.clear()
+            queued.clear()
+            prefetchKeys.clear()
+            _ui.update {
+                it.copy(done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0, status = null)
+            }
+        }
+        activePage = page.page
+        // 当前章永远优先：临时取下已排队的下一章任务，当前章入队后再放回队尾。
+        val heldPrefetch = queue.entries.filter { prefetchKeys.contains(it.key) }.toList()
+        heldPrefetch.forEach { queue.remove(it.key); queued.remove(it.key) }
         enqueue(page, prefetch = false)
+        heldPrefetch.forEach {
+            if (!queued.contains(it.key)) {
+                queue[it.key] = it.value
+                queued += it.key
+            }
+        }
     }
 
     /** 下一章预翻：排在当前页之后，不改变当前译文和显示方式。 */
@@ -409,14 +448,20 @@ class BilingualViewModel @Inject constructor(
     private fun enqueue(page: BilingualPage, prefetch: Boolean) {
         if (_ui.value.mode == BilingualMode.ORIGINAL || page.paragraphs.isEmpty()) return
         val current = _translations.value
+        var added = 0
         for (p in page.paragraphs) {
             if (current.containsKey(p.key) || queued.contains(p.key)) continue
             queue[p.key] = p
             queued += p.key
             if (prefetch) prefetchKeys += p.key
+            added++
         }
-        if (queue.isEmpty()) return
-        _ui.update { it.copy(total = it.done + queue.size, status = "正在翻译 ${it.done}/${it.done + queue.size} 段") }
+        if (added == 0) return
+        _ui.update {
+            val next = if (prefetch) it.copy(prefetchTotal = it.prefetchTotal + added)
+            else it.copy(total = it.total + added)
+            next.copy(status = bilingualStatus(next))
+        }
         Log.i(
             "BookNext",
             if (prefetch) "双语预翻：下一章=${page.page} 段落=${page.paragraphs.size} 引擎=${engineLabel(_ui.value.engine)}"
@@ -430,7 +475,20 @@ class BilingualViewModel @Inject constructor(
         pending.forEach { key -> if (queued.contains(key)) queue.remove(key) }
         queued.removeAll(prefetchKeys.toSet())
         prefetchKeys.clear()
-        if (queue.isEmpty() && worker?.isActive != true) _ui.update { it.copy(status = null) }
+        _ui.update {
+            val next = it.copy(prefetchTotal = (it.prefetchTotal - pending.size).coerceAtLeast(it.prefetchDone))
+            next.copy(status = if (queue.isEmpty() && worker?.isActive != true) null else bilingualStatus(next))
+        }
+    }
+
+    fun modeRenderReady() {
+        if (_ui.value.switchingMode) _ui.update { it.copy(switchingMode = false) }
+    }
+
+    fun modeRenderFailed(reason: String? = null) {
+        if (_ui.value.switchingMode) {
+            _ui.update { it.copy(switchingMode = false, status = reason ?: it.status) }
+        }
     }
 
     fun setPrefetch(policy: BilingualPrefetch) {
@@ -469,11 +527,7 @@ class BilingualViewModel @Inject constructor(
             if (r.isSuccess) {
                 val text = r.getOrNull().orEmpty().trim()
                 if (text.isNotBlank()) {
-                    _translations.update { it + (p.key to text) }
-                    _ui.update {
-                        val done = it.done + 1
-                        it.copy(done = done, status = if (queue.isEmpty()) null else "正在翻译 $done/${it.total} 段", revision = it.revision + 1)
-                    }
+                    accept(p, text, wasPrefetch)
                 }
             } else {
                 val msg = r.exceptionOrNull()?.message ?: "翻译失败"
@@ -494,17 +548,17 @@ class BilingualViewModel @Inject constructor(
         Log.i("BookNext", "双语翻译完成：${_ui.value.done}/${_ui.value.total} 段，引擎=${_ui.value.engineLabel}")
     }
 
-    /** 在线 AI / 离线 AI 每批最多 6 段；命中缓存的段不发请求，解析失败自动退回逐段。 */
+    /** 在线 AI / 离线 AI 每批最多 5 段；首批完成就立刻刷新页面，解析失败自动退回逐段。 */
     private suspend fun translateAiBatch(engine: TrEngine) {
-        val entries = queue.entries.take(6).toList()
+        val entries = queue.entries.take(5).toList()
         val missing = mutableListOf<Prepared>()
         for ((key, paragraph) in entries) {
             queue.remove(key)
             queued.remove(key)
-            prefetchKeys.remove(key)
-            val prepared = prepared(paragraph, engine)
+            val wasPrefetch = prefetchKeys.remove(key)
+            val prepared = prepared(paragraph, engine, wasPrefetch)
             val cached = lookupCached(prepared, engine)
-            if (cached != null) accept(paragraph, cached) else missing += prepared
+            if (cached != null) accept(paragraph, cached, wasPrefetch) else missing += prepared
         }
         for ((target, group) in missing.groupBy { it.target }) {
             if (group.size >= 2) {
@@ -520,7 +574,7 @@ class BilingualViewModel @Inject constructor(
                 if (parsed != null) {
                     group.forEachIndexed { i, p ->
                         save(p, engine, parsed[i])
-                        accept(p.paragraph, parsed[i])
+                        accept(p.paragraph, parsed[i], p.prefetch)
                     }
                 } else {
                     for (p in group) translatePreparedOne(p, engine)
@@ -538,7 +592,7 @@ class BilingualViewModel @Inject constructor(
         )
         if (out.isBlank()) throw BatchFailure(prepared.paragraph, "${engine.label}没有返回译文")
         save(prepared, engine, out)
-        accept(prepared.paragraph, out)
+        accept(prepared.paragraph, out, prepared.prefetch)
     }
 
     private suspend fun generateAiText(
@@ -561,7 +615,7 @@ class BilingualViewModel @Inject constructor(
         return sb.toString().trim()
     }
 
-    private fun prepared(paragraph: BilingualParagraph, engine: TrEngine): Prepared {
+    private fun prepared(paragraph: BilingualParagraph, engine: TrEngine, prefetch: Boolean): Prepared {
         val target = Prompts.autoTarget(paragraph.text, settings.bilingualTargetLang)
         return Prepared(
             paragraph = paragraph,
@@ -569,6 +623,7 @@ class BilingualViewModel @Inject constructor(
             tag = modelTag(engine),
             chapter = paragraph.key.substringBefore('|'),
             sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty(),
+            prefetch = prefetch,
         )
     }
 
@@ -623,18 +678,23 @@ class BilingualViewModel @Inject constructor(
         }.onFailure { Log.w("BookNext", "双语译文写缓存失败", it) }
     }
 
-    private fun accept(paragraph: BilingualParagraph, text: String) {
+    private fun accept(paragraph: BilingualParagraph, text: String, prefetch: Boolean) {
         val out = text.trim()
         if (out.isBlank()) return
         _translations.update { it + (paragraph.key to out) }
         _ui.update {
-            val done = it.done + 1
-            it.copy(
-                done = done,
-                status = if (queue.isEmpty()) null else "正在翻译 $done/${it.total} 段",
-                revision = it.revision + 1,
-            )
+            val next = if (prefetch) it.copy(prefetchDone = it.prefetchDone + 1)
+            else it.copy(done = it.done + 1)
+            next.copy(status = if (queue.isEmpty()) null else bilingualStatus(next), revision = next.revision + 1)
         }
+    }
+
+    private fun bilingualStatus(ui: BilingualUi): String? {
+        val parts = buildList {
+            if (ui.total > 0) add("本页翻译 ${ui.done}/${ui.total} 段")
+            if (ui.prefetchTotal > 0) add("下一章预翻 ${ui.prefetchDone}/${ui.prefetchTotal} 段")
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
     private suspend fun translateOne(paragraph: BilingualParagraph, engine: TrEngine, force: Boolean = false): String {

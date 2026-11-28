@@ -647,6 +647,34 @@ fun EpubReaderScreen(
         }
     }
 
+    fun translateChapterByIndex(idx: Int, nextChapter: Boolean) {
+        scope.launch {
+            val vm = bilingual ?: return@launch
+            val pub = epubPublicationRef ?: return@launch
+            val link = pub.readingOrder.getOrNull(idx) ?: run {
+                Toast.makeText(ctx, "没有下一章了", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val page = link.href.toString().substringAfterLast('/')
+            val html = withContext(Dispatchers.IO) {
+                runCatching { pub.get(link)?.read()?.getOrNull()?.toString(Charsets.UTF_8) }.getOrNull()
+            } ?: return@launch
+            val parsed = BilingualReader.parseChapterParagraphs(page, html)
+            if (parsed.paragraphs.isEmpty()) {
+                Toast.makeText(ctx, "这一章没有可翻译的段落", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (nextChapter) {
+                vm.prefetch(parsed)
+                Toast.makeText(ctx, "开始预翻下一章：${parsed.paragraphs.size} 段", Toast.LENGTH_SHORT).show()
+            } else {
+                if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+                vm.request(parsed)
+                Toast.makeText(ctx, "开始翻译本章：${parsed.paragraphs.size} 段", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     // 「AI 读书」里点了出处：跳到那一章的那个位置，并高亮开头几个字
     LaunchedEffect(navReady) {
         com.booknext.app.ai.AiCorpus.jumps.collect { j ->
@@ -724,6 +752,7 @@ fun EpubReaderScreen(
                 .onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
         }
         delay(100)
+        var onlyVerified = false
         repeat(3) { attempt ->
             val web = currentWebView(root) ?: return@LaunchedEffect
             val raw = runCatching {
@@ -737,6 +766,13 @@ fun EpubReaderScreen(
             ) {
                 runCatching { evalInWebView(web, BilingualReader.verifyOnlyTranslationJs()) }.getOrNull()
             } else null
+            if (
+                bilingualUi.mode == BilingualMode.ONLY_TRANSLATION &&
+                count > 0 &&
+                onlyOk?.contains("\"ok\":true") == true
+            ) {
+                onlyVerified = true
+            }
             if (com.booknext.app.BuildConfig.DEBUG) {
                 val j = parseJsJson(raw)
                 android.util.Log.i(
@@ -747,10 +783,20 @@ fun EpubReaderScreen(
                         "前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"}",
                 )
             }
-            if (bilingualUi.mode == BilingualMode.ORIGINAL || bilingualTranslations.isEmpty() || count > 0) {
+            if (bilingualUi.mode == BilingualMode.ORIGINAL || bilingualTranslations.isEmpty()) {
+                return@LaunchedEffect
+            }
+            if (bilingualUi.mode != BilingualMode.ONLY_TRANSLATION && count > 0) {
+                return@LaunchedEffect
+            }
+            if (onlyVerified) {
+                bilingual.modeRenderReady()
                 return@LaunchedEffect
             }
             delay(250)
+        }
+        if (bilingualUi.mode == BilingualMode.ONLY_TRANSLATION && bilingualUi.switchingMode) {
+            bilingual.modeRenderFailed("译文已生成，但当前页暂未刷新")
         }
     }
     LaunchedEffect(
@@ -1227,6 +1273,8 @@ fun EpubReaderScreen(
             onBilingualEngineChange = { bilingual?.setEngine(it) },
             onBilingualPrefetchChange = { bilingual?.setPrefetch(it) },
             onBilingualClearUnusable = { bilingual?.clearUnusable() },
+            onBilingualTranslateChapter = { translateChapterByIndex(curChapter, nextChapter = false) },
+            onBilingualTranslateNextChapter = { translateChapterByIndex(curChapter + 1, nextChapter = true) },
         )
         // 搜索结果
         if (showEpubSearchResults) {
@@ -1273,6 +1321,18 @@ fun EpubReaderScreen(
                 onClick = { showEpubBackToResults = false; showEpubSearchResults = true },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 120.dp),
             ) { Icon(Icons.Default.Search, "返回搜索结果") }
+        }
+        if (bilingualUi.switchingMode) {
+            Box(
+                Modifier.fillMaxSize().background(Color(look.bg(sysDark)).copy(alpha = 0.96f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text("正在切换到仅译文…", color = Color(look.fg(sysDark)))
+                }
+            }
         }
     }
     retranslateParagraph?.let { paragraph ->

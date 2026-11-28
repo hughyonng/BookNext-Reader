@@ -143,6 +143,8 @@ fun ReaderToolbarOverlay(
     onBilingualEngineChange: (TrEngine) -> Unit = {},
     onBilingualPrefetchChange: (BilingualPrefetch) -> Unit = {},
     onBilingualClearUnusable: () -> Unit = {},
+    onBilingualTranslateChapter: () -> Unit = {},
+    onBilingualTranslateNextChapter: () -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -231,6 +233,8 @@ fun ReaderToolbarOverlay(
                                     onEngine = onBilingualEngineChange,
                                     onPrefetch = onBilingualPrefetchChange,
                                     onClearUnusable = onBilingualClearUnusable,
+                                    onTranslateChapter = onBilingualTranslateChapter,
+                                    onTranslateNextChapter = onBilingualTranslateNextChapter,
                                 )
                             }
                             bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
@@ -348,6 +352,8 @@ private fun BilingualControl(
     onEngine: (TrEngine) -> Unit,
     onPrefetch: (BilingualPrefetch) -> Unit,
     onClearUnusable: () -> Unit,
+    onTranslateChapter: () -> Unit,
+    onTranslateNextChapter: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -395,6 +401,23 @@ private fun BilingualControl(
                     onClick = { open = false; onPrefetch(p) },
                 )
             }
+            HorizontalDivider()
+            Text(
+                "手动翻译",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            DropdownMenuItem(
+                text = { Text("翻译本章") },
+                leadingIcon = { Icon(Icons.Default.Book, null) },
+                onClick = { open = false; onTranslateChapter() },
+            )
+            DropdownMenuItem(
+                text = { Text("翻译下一章") },
+                leadingIcon = { Icon(Icons.Default.SkipNext, null) },
+                onClick = { open = false; onTranslateNextChapter() },
+            )
             if (unusableCount > 0) {
                 HorizontalDivider()
                 DropdownMenuItem(

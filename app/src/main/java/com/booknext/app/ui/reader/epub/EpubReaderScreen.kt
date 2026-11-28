@@ -702,7 +702,7 @@ fun EpubReaderScreen(
         applyBilingualProbe(allWebViews(root), probe)
     }
     // C1 正式实现：候选一属性 + CSS。先应用已有译文，再把当前可见和后续约 30 段交给翻译队列。
-    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, bilingualUi.revision, navReady) {
+    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, bilingualUi.revision, navReady, prefs, vertical) {
         if (bilingual == null) return@LaunchedEffect
         val root = epubContainerRef ?: return@LaunchedEffect
         val web = currentWebView(root) ?: return@LaunchedEffect
@@ -718,7 +718,7 @@ fun EpubReaderScreen(
             }
         }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
     }
-    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, navReady) {
+    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, navReady, prefs, vertical) {
         if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
         val root = epubContainerRef ?: return@LaunchedEffect
         val web = currentWebView(root) ?: return@LaunchedEffect

@@ -11,6 +11,8 @@ import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.MiniJson
 import com.booknext.app.ai.Prompts
+import com.booknext.app.data.local.db.BilingualTranslationDao
+import com.booknext.app.data.local.db.BilingualTranslationEntity
 import com.booknext.app.data.remote.OnlineTranslator
 import com.booknext.app.offline.OfflineTranslator
 import com.booknext.app.offline.TrEngine
@@ -142,6 +144,7 @@ class BilingualViewModel @Inject constructor(
     private val offline: OfflineTranslator,
     private val online: OnlineTranslator,
     private val cache: AiCache,
+    private val store: BilingualTranslationDao,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(
         BilingualUi(
@@ -226,7 +229,7 @@ class BilingualViewModel @Inject constructor(
             val entry = queue.entries.first()
             queue.remove(entry.key)
             val p = entry.value
-            val r = runCatching { translateOne(p.text, engine) }
+            val r = runCatching { translateOne(p, engine) }
             queued.remove(p.key)
             if (r.isSuccess) {
                 val text = r.getOrNull().orEmpty().trim()
@@ -252,15 +255,21 @@ class BilingualViewModel @Inject constructor(
         Log.i("BookNext", "双语翻译完成：${_ui.value.done}/${_ui.value.total} 段，引擎=${_ui.value.engineLabel}")
     }
 
-    private suspend fun translateOne(text: String, engine: TrEngine): String {
+    private suspend fun translateOne(paragraph: BilingualParagraph, engine: TrEngine): String {
+        val text = paragraph.text
         val target = Prompts.autoTarget(text, settings.bilingualTargetLang)
-        val tag = when (engine) {
-            TrEngine.CLOUD -> "cloud/" + aiEngine.translator(AiSource.CLOUD).cacheTag
-            TrEngine.LOCAL -> "local/" + aiEngine.translator(AiSource.LOCAL).cacheTag
-            TrEngine.HUNYUAN -> "hunyuan/" + offline.model.id
-            TrEngine.GENERAL -> "general/" + online.preferred.key
+        val tag = modelTag(engine)
+        val chapter = paragraph.key.substringBefore('|')
+        val sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty()
+        if (bookId.isNotBlank()) {
+            runCatching {
+                store.get(
+                    bookId, chapter, paragraph.key, target, engine.key, tag,
+                    BILINGUAL_PROMPT_VERSION, BILINGUAL_GLOSSARY_VERSION,
+                )
+            }.getOrNull()?.translation?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        val key = AiCacheKeys.of("bilingual", text, target, tag)
+        val key = AiCacheKeys.of("bilingual", text, target, engine.key + "/" + tag)
         cache.get(key)?.let { return it }
         val out = when (engine) {
             TrEngine.CLOUD, TrEngine.LOCAL -> {
@@ -286,7 +295,32 @@ class BilingualViewModel @Inject constructor(
         }
         if (out.isBlank()) throw IllegalStateException("${engine.label}没有返回译文")
         cache.put(key, "bilingual", out)
+        if (bookId.isNotBlank()) {
+            runCatching {
+                store.put(
+                    BilingualTranslationEntity(
+                        bookId = bookId,
+                        chapter = chapter,
+                        paragraphKey = paragraph.key,
+                        sourceHash = sourceHash,
+                        targetLang = target,
+                        engine = engine.key,
+                        model = tag,
+                        promptVersion = BILINGUAL_PROMPT_VERSION,
+                        glossaryVersion = BILINGUAL_GLOSSARY_VERSION,
+                        translation = out,
+                    ),
+                )
+            }.onFailure { Log.w("BookNext", "双语译文写缓存失败", it) }
+        }
         return out
+    }
+
+    private fun modelTag(engine: TrEngine): String = when (engine) {
+        TrEngine.CLOUD -> aiEngine.translator(AiSource.CLOUD).cacheTag
+        TrEngine.LOCAL -> aiEngine.translator(AiSource.LOCAL).cacheTag
+        TrEngine.HUNYUAN -> offline.model.id
+        TrEngine.GENERAL -> online.preferred.key
     }
 
     private fun notReady(engine: TrEngine): String? {
@@ -307,5 +341,10 @@ class BilingualViewModel @Inject constructor(
             TrEngine.HUNYUAN -> if (offline.availability().ready) offline.model.label else "混元翻译（未下载）"
             TrEngine.GENERAL -> online.preferred.label
         }
+    }
+
+    companion object {
+        private const val BILINGUAL_PROMPT_VERSION = 1
+        private const val BILINGUAL_GLOSSARY_VERSION = 0
     }
 }

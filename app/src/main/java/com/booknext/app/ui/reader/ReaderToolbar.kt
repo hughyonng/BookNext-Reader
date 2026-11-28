@@ -200,34 +200,46 @@ fun ReaderToolbarOverlay(
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 Surface(color = barBg.copy(alpha = 0.97f), contentColor = barFg) {
-                    Row(
-                        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回书架") }
-                        Text(
-                            state.chapterTitle?.takeIf { it.isNotBlank() } ?: state.title,
-                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                        )
-                        state.bilingualMode?.let { mode ->
-                            BilingualControl(
-                                mode = mode,
-                                engine = state.bilingualEngine ?: TrEngine.GENERAL,
-                                engineLabel = state.bilingualEngineLabel,
-                                status = state.bilingualStatus,
-                                accent = accent,
-                                onMode = onBilingualModeChange,
-                                onEngine = onBilingualEngineChange,
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回书架") }
+                            Text(
+                                state.chapterTitle?.takeIf { it.isNotBlank() } ?: state.title,
+                                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                            )
+                            state.bilingualMode?.let { mode ->
+                                BilingualControl(
+                                    mode = mode,
+                                    engine = state.bilingualEngine ?: TrEngine.GENERAL,
+                                    engineLabel = state.bilingualEngineLabel,
+                                    status = state.bilingualStatus,
+                                    accent = accent,
+                                    onMode = onBilingualModeChange,
+                                    onEngine = onBilingualEngineChange,
+                                )
+                            }
+                            bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
+                            val marked = state.currentPage in state.bookmarks
+                            IconButton(onClick = onAddBookmark) {
+                                Icon(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = if (marked) "取消书签" else "加书签", tint = if (marked) accent else barFg)
+                            }
+                            IconButton(onClick = { showSearch = true; onSearchRequest() }) { Icon(Icons.Default.Search, contentDescription = "搜索") }
+                        }
+                        state.bilingualStatus?.takeIf { it.isNotBlank() }?.let { msg ->
+                            Text(
+                                msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (msg.contains("失败") || msg.contains("没") || msg.contains("不可") || msg.contains("限流")) barFg else accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
                             )
                         }
-                        bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
-                        val marked = state.currentPage in state.bookmarks
-                        IconButton(onClick = onAddBookmark) {
-                            Icon(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = if (marked) "取消书签" else "加书签", tint = if (marked) accent else barFg)
-                        }
-                        IconButton(onClick = { showSearch = true; onSearchRequest() }) { Icon(Icons.Default.Search, contentDescription = "搜索") }
                     }
                 }
             }

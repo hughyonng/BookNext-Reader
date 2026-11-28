@@ -4,8 +4,14 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [BookEntity::class, AnnotationEntity::class, ReadingSessionEntity::class, com.booknext.app.ai.AiCacheEntity::class],
-    version = 5,
+    entities = [
+        BookEntity::class,
+        AnnotationEntity::class,
+        ReadingSessionEntity::class,
+        com.booknext.app.ai.AiCacheEntity::class,
+        BilingualTranslationEntity::class,
+    ],
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -13,6 +19,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun annotationDao(): AnnotationDao
     abstract fun readingSessionDao(): ReadingSessionDao
     abstract fun aiCacheDao(): com.booknext.app.ai.AiCacheDao
+    abstract fun bilingualTranslationDao(): BilingualTranslationDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -50,6 +57,23 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `ai_cache` (`cacheKey` TEXT NOT NULL, `kind` TEXT NOT NULL, `value` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`cacheKey`))")
                 db.execSQL("ALTER TABLE annotations ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** v6：C3 双语段落译文缓存。只新增表，原有书目、笔记、阅读进度都不动。 */
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `bilingual_translations` (" +
+                        "`bookId` TEXT NOT NULL, `chapter` TEXT NOT NULL, `paragraphKey` TEXT NOT NULL, " +
+                        "`sourceHash` TEXT NOT NULL, `targetLang` TEXT NOT NULL, `engine` TEXT NOT NULL, " +
+                        "`model` TEXT NOT NULL, `promptVersion` INTEGER NOT NULL, `glossaryVersion` INTEGER NOT NULL, " +
+                        "`translation` TEXT NOT NULL, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`bookId`,`chapter`,`paragraphKey`,`targetLang`,`engine`,`model`,`promptVersion`,`glossaryVersion`))",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bilingual_translations_bookId` ON `bilingual_translations` (`bookId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_bilingual_translations_bookId_chapter` ON `bilingual_translations` (`bookId`, `chapter`)")
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.booknext.app.ui.settings
 
 import android.content.Context
+import android.app.ActivityManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -19,6 +20,7 @@ import com.booknext.app.localai.LocalLlm
 import com.booknext.app.localai.LocalModel
 import com.booknext.app.localai.LocalModelManager
 import com.booknext.app.localai.LocalModels
+import com.booknext.app.localai.LocalBackend
 import com.booknext.app.localai.LocalStatus
 import com.booknext.app.offline.ModelFormat
 import com.booknext.app.offline.ModelState
@@ -37,7 +39,10 @@ class LocalModelViewModel @Inject constructor(
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     val status: StateFlow<LocalStatus> = llm.status
-    val importer = ModelImporter(ctx, manager, ModelFormat.LITERTLM, viewModelScope)
+    val importer = ModelImporter(
+        ctx, manager, ModelFormat.LITERTLM, viewModelScope,
+        extraFormats = setOf(ModelFormat.GGUF),
+    )
 
     fun state(m: LocalModel): StateFlow<ModelState> = manager.state(m)
     fun start(m: LocalModel) { settings.localModelId = m.id; manager.start(m) }
@@ -49,6 +54,15 @@ class LocalModelViewModel @Inject constructor(
     fun choose(m: LocalModel) { settings.localModelId = m.id; llm.release() }
 
     val chosenId: String get() = LocalModels.chosen(settings.localModelId).id
+    val chosenModel: LocalModel get() = LocalModels.chosen(settings.localModelId)
+
+    val totalMemory: Long by lazy {
+        runCatching {
+            val mi = ActivityManager.MemoryInfo()
+            (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
+            mi.totalMem
+        }.getOrDefault(Long.MAX_VALUE)
+    }
 
     private val _metered = MutableStateFlow(settings.localAllowMetered)
     val metered: StateFlow<Boolean> = _metered
@@ -71,23 +85,30 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     var gpuTick by remember { mutableIntStateOf(0) }
 
     Text("本机模型（离线 AI）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "本机模型设置" })
-    Text("在手机上直接跑谷歌 Gemma 4，不联网，选中的文字不离开手机。在翻译、解读、AI 读书页面上选「离线 AI」时，用这里选好的模型；" +
+    Text("在手机上直接跑 Gemma 4 或 Qwen3.5，不联网，选中的文字不离开手机。在翻译、解读、AI 读书页面上选「离线 AI」时，用这里选好的模型；" +
         "第一次用要加载几秒到十几秒。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
     LocalModels.ALL.forEach { m ->
         val st by vm.state(m).collectAsState()
+        val block = LocalModels.deviceBlockReason(m, vm.totalMemory)
+        val shown = if (block == null) m else m.copy(available = false, unavailableReason = block)
         ModelCardView(
-            m = m, st = st, descPrefix = "本机模型", usableHere = m.available,
+            m = shown, st = st, descPrefix = "本机模型", usableHere = LocalModels.usable(shown),
             onStart = { vm.start(m) }, onPause = { vm.pause(m) }, onCancel = { vm.cancel(m) }, onDelete = { confirmDelete = m },
             chosen = vm.chosenId == m.id, onChoose = { vm.choose(m) },
         )
+        LocalModels.deviceWarning(m, vm.totalMemory)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        }
     }
 
     // 显卡 / 处理器
     key(gpuTick) {
         val line = when {
             status.loading -> "正在加载本机模型…"
+            vm.chosenModel.backend == LocalBackend.LLAMA_CPP && status.loadedId == vm.chosenId ->
+                "已加载，使用 llama.cpp · 处理器"
             status.onGpu == true -> "已加载，正在用显卡算（快）"
             status.onGpu == false -> "已加载，正在用处理器算" + if (vm.gpuBroken) "（这台手机的显卡跑不了）" else ""
             vm.gpuBroken -> "上次显卡跑不了，之后会直接用处理器（慢一些）"
@@ -96,13 +117,15 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.semantics { contentDescription = "本机模型运行状态" })
         status.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
-        if (vm.gpuBroken) TextButton(onClick = { vm.retryGpu(); gpuTick++ }) { Text("再试显卡") }
+        if (vm.gpuBroken && vm.chosenModel.backend == LocalBackend.LITERT_LM) {
+            TextButton(onClick = { vm.retryGpu(); gpuTick++ }) { Text("再试显卡") }
+        }
     }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
-            Text("默认只在 Wi-Fi 下载，模型有 2～4 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("默认只在 Wi-Fi 下载，模型有 2.4～5.7 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "本机模型允许用移动数据下载" })
     }

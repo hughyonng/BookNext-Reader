@@ -63,7 +63,9 @@ class ModelImporter<M : ModelSpec>(
     private val store: ModelStore<M>,
     val format: ModelFormat,
     private val scope: CoroutineScope,
+    extraFormats: Set<ModelFormat> = emptySet(),
 ) {
+    val formats: Set<ModelFormat> = extraFormats + format
     private val _ui = MutableStateFlow(ImportUi(folder = ModelFolder.saved(ctx)?.let { ModelFolder.displayName(it) }))
     val ui: StateFlow<ImportUi> = _ui
 
@@ -90,7 +92,7 @@ class ModelImporter<M : ModelSpec>(
         }
         _ui.value = _ui.value.copy(scanning = true, message = null)
         scope.launch(Dispatchers.IO) {
-            val r = runCatching { ModelImport.scan(ModelFolder.list(ctx, tree), store.models, format) }
+            val r = runCatching { ModelImport.scan(ModelFolder.list(ctx, tree), store.models, formats) }
             r.onFailure { Log.w("BookNext", "扫描模型文件夹失败", it) }
             _ui.value = _ui.value.copy(
                 scanning = false, scanned = true, rows = r.getOrDefault(emptyList()),
@@ -105,7 +107,7 @@ class ModelImporter<M : ModelSpec>(
         runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         val f = ModelFolder.describe(ctx, uri)
         if (f == null) { _ui.value = _ui.value.copy(message = "读不了这个文件"); return }
-        when (val m = ModelImport.match(f.name, f.size, store.models, format)) {
+        when (val m = ModelImport.match(f.name, f.size, store.models, formats)) {
             is FileMatch.Exact -> importAs(f, m.model)
             is FileMatch.Renamed -> importAs(f, m.model)
             is FileMatch.WrongFormat -> _ui.value = _ui.value.copy(message = "「${f.name}」：" + ModelImport.wrongFormatText(m.expected))
@@ -212,7 +214,7 @@ fun <M : ModelSpec> ModelImportPanel(importer: ModelImporter<M>, guideTitle: Str
     var guide by remember { mutableStateOf(false) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { importer.onFolderPicked(it) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { importer.onFilePicked(it) }
-    val ext = importer.format.ext
+    val ext = importer.formats.joinToString(" / ") { it.ext }
 
     Text("自己下载模型", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
     Text("网络不好时，可以在电脑或浏览器里下载 $ext 文件，放进手机的 ${ModelImport.FOLDER} 文件夹，再回来导入。",
@@ -245,7 +247,7 @@ fun <M : ModelSpec> ModelImportPanel(importer: ModelImporter<M>, guideTitle: Str
         // P22（run 72 / 75 的 123b）：没授权文件夹时，以前点说明页的「重新扫描」会先关掉说明页，提示写在设置页这一节的最下面，
         // 常常在屏幕外看不到（测试脚本也就时有时无地找不到）。现在没授权时说明页不关，提示直接写在「重新扫描」按钮下面；
         // 授权过的照旧关掉说明页、回到设置页看扫描结果。
-        ModelGuideSheet(guideTitle, importer.format, importer.models,
+        ModelGuideSheet(guideTitle, importer.formats, importer.models,
             message = ui.message.takeIf { ui.folder == null },
             onRescan = { importer.rescan(); if (importer.ui.value.folder != null) guide = false },
             onDismiss = { guide = false })
@@ -277,7 +279,7 @@ private fun ScanRowView(row: Pair<FoundFile, FileMatch>, onImport: () -> Unit) {
 /** 说明页：格式、每个模型的准确文件名 / 大小 / sha256 / 下载页（可复制、可点开）、放哪个文件夹 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelGuideSheet(title: String, format: ModelFormat, models: List<ModelSpec>, message: String? = null, onRescan: () -> Unit, onDismiss: () -> Unit) {
+fun ModelGuideSheet(title: String, formats: Set<ModelFormat>, models: List<ModelSpec>, message: String? = null, onRescan: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
@@ -285,9 +287,12 @@ fun ModelGuideSheet(title: String, format: ModelFormat, models: List<ModelSpec>,
             .semantics { contentDescription = "自己下载模型说明" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text("1. 支持的格式", style = MaterialTheme.typography.titleSmall)
-            Text("这里只认 ${format.ext} 文件（${format.label}）。" +
-                if (format == ModelFormat.LITERTLM) "本机 AI 用通用版 .litertlm，不要下载带 -gpu、-web 或芯片名（如 Tensor、Qualcomm）的版本。"
-                else "离线翻译用下面两个 .gguf 文件之一。", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "这里只认 " + formats.joinToString(" / ") { it.ext } + " 文件。" +
+                    if (ModelFormat.LITERTLM in formats) "本机 AI 的 Gemma 用通用版 .litertlm，Qwen 用 .gguf；不要下载带 -gpu、-web 或芯片名的 Gemma 版本。"
+                    else "离线翻译用下面的 .gguf 文件之一。",
+                style = MaterialTheme.typography.bodyMedium,
+            )
 
             Text("2. 下载哪个文件", style = MaterialTheme.typography.titleSmall)
             models.filter { it.available }.forEach { m -> GuideModel(ctx, m) }

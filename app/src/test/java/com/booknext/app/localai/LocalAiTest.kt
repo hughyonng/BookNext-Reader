@@ -35,6 +35,45 @@ class LocalAiTest {
             LocalModels.E4B.sources[0].url)
         assertEquals("https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
             LocalModels.E4B.sources[1].url)
+        assertEquals("qwen3.5-4b-q4km", LocalModels.QWEN4.id)
+        assertEquals("Qwen3.5-4B-Q4_K_M.gguf", LocalModels.QWEN4.fileName)
+        assertEquals(2_740_937_888L, LocalModels.QWEN4.sizeBytes)
+        assertEquals("00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4", LocalModels.QWEN4.sha256)
+        assertEquals(LocalBackend.LLAMA_CPP, LocalModels.QWEN4.backend)
+        assertEquals("qwen3.5-9b-q4km", LocalModels.QWEN9.id)
+        assertEquals(5_680_522_464L, LocalModels.QWEN9.sizeBytes)
+        assertEquals("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8", LocalModels.QWEN9.sha256)
+        assertEquals(
+            "https://modelscope.cn/models/unsloth/Qwen3.5-4B-GGUF/resolve/master/Qwen3.5-4B-Q4_K_M.gguf",
+            LocalModels.QWEN4.sources[0].url,
+        )
+        assertEquals(
+            "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
+            LocalModels.QWEN9.sources[1].url,
+        )
+    }
+
+    @Test fun qwenBackendAndDeviceGuards() {
+        assertEquals(com.booknext.app.offline.ModelFormat.GGUF, LocalModels.QWEN4.format)
+        assertEquals(com.booknext.app.offline.ModelFormat.LITERTLM, LocalModels.E4B.format)
+        assertEquals(4, LocalModels.llamaThreads(8))
+        assertEquals(4, LocalModels.llamaThreads(12))
+        assertEquals(4, LocalModels.llamaThreads(6))
+        assertEquals(2, LocalModels.llamaThreads(2))
+        assertTrue(LocalModels.deviceBlockReason(LocalModels.QWEN9, 8L shl 30)!!.contains("8 GB"))
+        assertNull(LocalModels.deviceBlockReason(LocalModels.QWEN9, 11L shl 30))
+        assertTrue(LocalModels.deviceWarning(LocalModels.QWEN9, 11L shl 30)!!.contains("12 GB"))
+        assertNull(LocalModels.deviceWarning(LocalModels.QWEN9, 15L shl 30))
+    }
+
+    @Test fun qwenPromptUsesChatMlAndClosesThinking() {
+        val parts = LocalPrompt.Parts("只输出译文", emptyList(), "Hello")
+        val prompt = QwenChatPrompt.fullPrompt(parts)
+        assertTrue(prompt.startsWith("<|im_start|>system\n"))
+        assertTrue(prompt.contains("<|im_start|>user\nHello<|im_end|>"))
+        assertTrue(prompt.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        assertEquals("你好", QwenChatPrompt.clean("<think>\n思考\n</think>\n\n你好<|im_end|>"))
+        assertEquals("上半", QwenChatPrompt.clean("上半<think>未结束"))
     }
 
     @Test fun memoryHintOnly() {

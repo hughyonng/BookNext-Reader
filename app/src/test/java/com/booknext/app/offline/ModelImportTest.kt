@@ -43,6 +43,14 @@ class ModelImportTest {
         assertTrue(ModelImport.match("gemma-4-E4B-it.litertlm.part", LocalModels.E4B.sizeBytes, lite, ModelFormat.LITERTLM) is FileMatch.WrongFormat)
     }
 
+    @Test fun localAiImporterAcceptsGemmaAndQwenButKeepsBackendSeparated() {
+        val formats = setOf(ModelFormat.LITERTLM, ModelFormat.GGUF)
+        assertTrue(ModelImport.match(LocalModels.E4B.fileName, LocalModels.E4B.sizeBytes, LocalModels.ALL, formats) is FileMatch.Exact)
+        assertTrue(ModelImport.match(LocalModels.QWEN4.fileName, LocalModels.QWEN4.sizeBytes, LocalModels.ALL, formats) is FileMatch.Exact)
+        assertTrue(ModelImport.match("renamed.gguf", LocalModels.QWEN4.sizeBytes, LocalModels.ALL, formats) is FileMatch.Renamed)
+        assertTrue(ModelImport.match("qwen.wrong", LocalModels.QWEN4.sizeBytes, LocalModels.ALL, formats) is FileMatch.WrongFormat)
+    }
+
     @Test fun rightNameWrongSizeIsIncomplete() {
         val m = OfflineModels.STANDARD
         val r = ModelImport.match(m.fileName, m.sizeBytes - 1024, gguf, ModelFormat.GGUF)
@@ -128,12 +136,12 @@ class ModelImportTest {
 
     // ── 清单本身（说明页和改名识别都依赖它） ──
     @Test fun catalogsWellFormed() {
-        for ((list, fmt) in listOf(gguf to ModelFormat.GGUF, lite to ModelFormat.LITERTLM)) {
+        for ((list, fmt) in listOf(gguf to ModelFormat.GGUF, lite to null)) {
             assertEquals("每个清单的大小都不重复（改名识别靠它）", list.size, list.map { it.sizeBytes }.toSet().size)
             assertEquals(1, list.count { it.recommended })
             list.forEach { m ->
-                assertEquals(fmt, m.format)
-                assertTrue(m.fileName.endsWith(fmt.ext))
+                if (fmt != null) assertEquals(fmt, m.format)
+                assertTrue(m.fileName.endsWith(m.format.ext))
                 assertTrue(m.sha256.matches(Regex("[0-9a-f]{64}")))
                 assertTrue(m.pages.any { it.url.startsWith("https://modelscope.cn/models/") })
                 assertTrue(m.pages.any { it.url.startsWith("https://huggingface.co/") })

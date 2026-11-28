@@ -80,6 +80,8 @@ data class BilingualUi(
 object BilingualReader {
     const val BLOCK_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li,blockquote,dd,dt,figcaption"
     const val MAX_AHEAD = 24
+    /** 在线 AI / 离线 AI 一次最多翻 2 段，首批尽快显示，避免长批次期间整页空白。 */
+    const val AI_BATCH_SIZE = 2
     private val BLOCK_TAGS = setOf("p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dd", "dt", "figcaption")
     private val TAG = Regex("(?s)<!--.*?-->|<![^>]*>|</?\\s*([A-Za-z][A-Za-z0-9:_-]*)(?:\\s[^>]*)?/?>")
     private val ENTITY = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);")
@@ -273,6 +275,7 @@ if(!document.getElementById('bn-c1-style')){var s=d.createElement('style');s.id=
 function leaf(el){return !el.querySelector(sel);}
 function first(){var xs=d.querySelectorAll(sel);for(var i=0;i<xs.length;i++){var el=xs[i];if(!leaf(el)||el.closest('aside'))continue;var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth&&(el.textContent||'').trim())return el;}return null;}
 var anchor=first();var old=anchor?anchor.getBoundingClientRect():null;var beforeKey=anchor?(anchor.getAttribute('data-bn-key')||''):'';var n=0;
+d.documentElement.classList.remove('bn-only');
 var xs=d.querySelectorAll('[data-bn-key]');
 for(var i=0;i<xs.length;i++){var el=xs[i],key=el.getAttribute('data-bn-key')||'',tr=data[key];if(mode!=='original'&&tr){var cs=getComputedStyle(el);el.style.setProperty('--bn-fs',cs.fontSize);el.setAttribute('data-bn-tr',tr);void el.offsetHeight;n++;}else{el.removeAttribute('data-bn-tr');el.style.removeProperty('--bn-fs');}}
 if(mode==='only')d.documentElement.classList.add('bn-only');else d.documentElement.classList.remove('bn-only');
@@ -288,7 +291,7 @@ if(beforeKey&&afterKey!==beforeKey){
  for(var j=0;j<xs2.length;j++){if(xs2[j].getAttribute('data-bn-key')===beforeKey){target=xs2[j];break;}}
  if(target&&target.isConnected){target.scrollIntoView({block:'start',inline:'nearest'});moved=true;after=first();afterKey=after?(after.getAttribute('data-bn-key')||''):'';}
 }
-return JSON.stringify({page:(location.pathname.split('/').pop()||'chapter.xhtml'),shown:n,mid:mode,moved:moved,before:beforeKey,after:afterKey,same:beforeKey===afterKey});
+return JSON.stringify({page:(location.pathname.split('/').pop()||'chapter.xhtml'),href:location.href,keyed:d.querySelectorAll('[data-bn-key]').length,withTr:d.querySelectorAll('[data-bn-tr]').length,shown:n,mid:mode,moved:moved,before:beforeKey,after:afterKey,same:beforeKey===afterKey});
 }catch(e){return JSON.stringify({error:''+e});}})(${MiniJson.quote(mode.key)},$data)
 """
     }
@@ -548,9 +551,9 @@ class BilingualViewModel @Inject constructor(
         Log.i("BookNext", "双语翻译完成：${_ui.value.done}/${_ui.value.total} 段，引擎=${_ui.value.engineLabel}")
     }
 
-    /** 在线 AI / 离线 AI 每批最多 5 段；首批完成就立刻刷新页面，解析失败自动退回逐段。 */
+    /** 在线 AI / 离线 AI 每批最多 2 段；首批完成就立刻刷新页面，解析失败自动退回逐段。 */
     private suspend fun translateAiBatch(engine: TrEngine) {
-        val entries = queue.entries.take(5).toList()
+        val entries = queue.entries.take(BilingualReader.AI_BATCH_SIZE).toList()
         val missing = mutableListOf<Prepared>()
         for ((key, paragraph) in entries) {
             queue.remove(key)

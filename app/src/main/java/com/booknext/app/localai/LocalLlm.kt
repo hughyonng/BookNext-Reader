@@ -7,10 +7,13 @@ import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.ChatMessage
 import com.booknext.app.ai.TextGenerator
+import com.booknext.app.offline.LlamaNative
 import com.booknext.app.offline.ModelSizes
+import com.booknext.app.offline.NativeStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.Executors
+import kotlin.coroutines.coroutineContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,8 +42,8 @@ data class LocalStatus(
 )
 
 /**
- * 本机 AI（第 3 轮第 8 项）：谷歌 LiteRT-LM + Gemma 4，在手机上离线跑。
- * - 第一次用时在后台加载模型（几秒到十几秒），之后常驻；删模型、换模型时释放；
+ * 本机 AI（第 3 轮第 8 项）：Gemma 4 走 LiteRT-LM，Qwen3.5 走已有的 llama.cpp，在手机上离线跑。
+ * - 第一次用时在后台加载模型（几秒到几十秒），之后常驻；删模型、换模型时释放；
  * - 默认用显卡算；显卡加载失败、或第一次回答还没出字就出错（例如缺 OpenCL 驱动），自动改用处理器重来，并记住，之后直接用处理器；
  * - 内存不够只提示、不拦着；任何错误都转成中文提示，不让 App 闪退；
  * - 所有 LiteRT-LM 调用都在一个专用后台线程上（官方要求）。
@@ -55,13 +59,18 @@ class LocalLlm @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Mutex()
     private var runtime: LiteRtRuntime? = null
+    private var llamaHandle: Long = 0L
+    private var llamaPath: String? = null
     @Volatile private var lastAvail = Long.MAX_VALUE
 
     private val _status = MutableStateFlow(LocalStatus())
     val status: StateFlow<LocalStatus> = _status
 
     init {
-        models.onModelRemoved = { m -> if (runtime?.modelPath == models.modelFile(m).absolutePath) release() }
+        models.onModelRemoved = { m ->
+            val path = models.modelFile(m).absolutePath
+            if (runtime?.modelPath == path || llamaPath == path) release()
+        }
     }
 
     /** 用户选的本机模型 */
@@ -69,8 +78,28 @@ class LocalLlm @Inject constructor(
 
     fun availability(): LocalAvailability {
         val m = model
-        return if (models.isReady(m)) LocalAvailability(true)
-        else LocalAvailability(false, "还没有下载本机模型「${m.label}」（设置 → AI 助手 → 本机模型：在 App 里下载，或自己下载后导入）")
+        if (!models.isReady(m)) {
+            return LocalAvailability(false, "还没有下载本机模型「${m.label}」（设置 → AI 助手 → 本机模型：在 App 里下载，或自己下载后导入）")
+        }
+        LocalModels.deviceBlockReason(m, totalMemory())?.let { return LocalAvailability(false, it) }
+        if (!LocalModels.usable(m)) {
+            return LocalAvailability(false, "模型文件格式与运行后端不匹配：${m.fileName}")
+        }
+        if (m.backend == LocalBackend.LLAMA_CPP) {
+            val free = availableMemory()
+            if (!LocalModels.memoryEnough(free, m)) {
+                return LocalAvailability(
+                    false,
+                    "${m.label}需要约 ${ModelSizes.gbText(m.minRamBytes)} 可用内存，现在只有 ${ModelSizes.gbText(free)}。请关闭其他应用后再试",
+                )
+            }
+            return when (LlamaNative.status) {
+                NativeStatus.Ready -> LocalAvailability(true)
+                NativeStatus.MissingLibrary -> LocalAvailability(false, "这个版本不含 llama.cpp 本机推理引擎")
+                NativeStatus.UnsupportedCpu -> LocalAvailability(false, "这台手机的处理器不支持 ${m.label}")
+            }
+        }
+        return LocalAvailability(true)
     }
 
     /** 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器 */
@@ -85,6 +114,9 @@ class LocalLlm @Inject constructor(
             lock.withLock {
                 runtime?.close()
                 runtime = null
+                if (llamaHandle != 0L) LlamaNative.nativeFree(llamaHandle)
+                llamaHandle = 0L
+                llamaPath = null
                 _status.value = LocalStatus(note = _status.value.note)
             }
         }
@@ -104,6 +136,38 @@ class LocalLlm @Inject constructor(
         val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, m.contextTokens / 2)
         val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
+        if (m.backend == LocalBackend.LLAMA_CPP) {
+            lock.withLock {
+                val h = try {
+                    ensureLlamaLoaded(m)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    emit(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
+                    return@withLock
+                }
+                val job = coroutineContext[Job]
+                val reg = job?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) LlamaNative.nativeCancel(h)
+                }
+                try {
+                    val bytes = LlamaNative.nativeGenerate(h, QwenChatPrompt.fullPrompt(parts), maxOut)
+                    val out = QwenChatPrompt.clean(String(bytes ?: ByteArray(0), Charsets.UTF_8))
+                    if (out.isBlank()) emit(AiChunk.Failed("${m.label}没有返回内容", false))
+                    else {
+                        emit(AiChunk.Text(out))
+                        emit(AiChunk.Done)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    emit(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
+                } finally {
+                    reg?.dispose()
+                }
+            }
+            return@flow
+        }
         lock.withLock {
             var retried = false
             var fellBack = false
@@ -179,10 +243,46 @@ class LocalLlm @Inject constructor(
         }
     }
 
+    private fun ensureLlamaLoaded(m: LocalModel): Long {
+        val path = models.modelFile(m).absolutePath
+        if (!path.endsWith(m.format.ext, ignoreCase = true)) {
+            throw IllegalStateException("模型格式与 llama.cpp 后端不匹配：${m.fileName}")
+        }
+        if (llamaHandle != 0L && llamaPath == path) return llamaHandle
+        runtime?.close()
+        runtime = null
+        if (llamaHandle != 0L) LlamaNative.nativeFree(llamaHandle)
+        llamaHandle = 0L
+        llamaPath = null
+        lastAvail = availableMemory()
+        if (!LocalModels.memoryEnough(lastAvail, m)) {
+            Log.w("BookNext", "本机 GGUF：可用内存 ${ModelSizes.gbText(lastAvail)} 低于建议值，照样尝试加载")
+        }
+        _status.value = LocalStatus(loading = true, note = _status.value.note)
+        val threads = LocalModels.llamaThreads(Runtime.getRuntime().availableProcessors())
+        val t0 = System.currentTimeMillis()
+        try {
+            llamaHandle = LlamaNative.nativeLoad(path, threads, m.contextTokens)
+            llamaPath = path
+            Log.i("BookNext", "本机 GGUF 已加载：${m.fileName}，线程 $threads，用时 ${System.currentTimeMillis() - t0} ms")
+            _status.value = LocalStatus(loadedId = m.id, onGpu = false, note = "llama.cpp · 处理器")
+            return llamaHandle
+        } catch (e: Throwable) {
+            _status.value = LocalStatus(note = LocalPrompt.friendly(e, m, lastAvail))
+            throw e
+        }
+    }
+
     private fun availableMemory(): Long = runCatching {
         val mi = ActivityManager.MemoryInfo()
         (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
         mi.availMem
+    }.getOrDefault(Long.MAX_VALUE)
+
+    private fun totalMemory(): Long = runCatching {
+        val mi = ActivityManager.MemoryInfo()
+        (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
+        mi.totalMem
     }.getOrDefault(Long.MAX_VALUE)
 }
 

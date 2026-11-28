@@ -1958,7 +1958,15 @@ check("143-双语C1-仅译文正常", any("应用=only" in l for l in blog("双�
 end = time.time() + 8
 only_ok = False
 while time.time() < end:
-    if any("仅译文核对={\"on\":true" in l and '"ok":true' in l for l in blog("双语C1：应用=only")):
+    only_lines = blog("双语C1：应用=only")
+    if any(
+        '仅译文核对="{\\"on\\":true' in l
+        and '\\"ok\\":true' in l
+        and "有译文=" in l
+        and "有译文=0 " not in l
+        and "地址=" in l
+        for l in only_lines
+    ):
         only_ok = True
         break
     time.sleep(1)
@@ -2122,23 +2130,40 @@ if bilingual_open_menu():
     tap(find(text="在线 AI"), 2)
 bilingual_pick("对照")
 time.sleep(3)
-check("150-双语C2-本页和下一章进度分开", wait_any(["本页翻译"], timeout=8, contains=True) is not None,
-      "顶栏没有单独的「本页翻译」进度")
 op = bilingual_open_menu()
 has_current = find(text="翻译本章") is not None if op else False
 has_next = find(text="翻译下一章") is not None if op else False
 check("150b-双语C2-有两个手动按钮", has_current and has_next, f"翻译本章={has_current}，翻译下一章={has_next}")
+cur_started = False
 if has_current:
+    queue_before = len(blog("双语翻译队列："))
     tap(find(text="翻译本章"), 2)
-    cur = wait_any(["开始翻译本章"], timeout=8, contains=True)
-    check("150c-双语C2-开始翻译本章", cur is not None, "点翻译本章后没有开始")
+    end = time.time() + 12
+    while time.time() < end:
+        if len(blog("双语翻译队列：")) > queue_before:
+            cur_started = True
+            break
+        time.sleep(1)
+    check("150c-双语C2-开始翻译本章", cur_started, "点翻译本章后没有出现「本页翻译」进度")
     shot("150-双语C2-翻译本章")
+next_started = False
 if bilingual_open_menu():
     if find(text="翻译下一章") is not None:
+        prefetch_before = len(blog("双语预翻：下一章=c2.xhtml"))
         tap(find(text="翻译下一章"), 2)
-        nxt = wait_any(["开始预翻下一章"], timeout=8, contains=True)
-        check("150d-双语C2-开始预翻下一章", nxt is not None, "点翻译下一章后没有开始")
+        end = time.time() + 12
+        while time.time() < end:
+            if len(blog("双语预翻：下一章=c2.xhtml")) > prefetch_before:
+                next_started = True
+                break
+            time.sleep(1)
+        check("150d-双语C2-开始预翻下一章", next_started, "点翻译下一章后没有出现「下一章预翻」进度")
         shot("150-双语C2-翻译下一章")
+check(
+    "150-双语C2-本页和下一章进度分开",
+    cur_started and next_started,
+    f"本页翻译进度={cur_started}，下一章预翻进度={next_started}",
+)
 
 go_home()
 

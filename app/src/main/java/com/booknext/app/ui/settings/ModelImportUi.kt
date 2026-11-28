@@ -242,7 +242,13 @@ fun <M : ModelSpec> ModelImportPanel(importer: ModelImporter<M>, guideTitle: Str
     ui.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
 
     if (guide) {
-        ModelGuideSheet(guideTitle, importer.format, importer.models, onRescan = { guide = false; importer.rescan() }, onDismiss = { guide = false })
+        // P22（run 72 / 75 的 123b）：没授权文件夹时，以前点说明页的「重新扫描」会先关掉说明页，提示写在设置页这一节的最下面，
+        // 常常在屏幕外看不到（测试脚本也就时有时无地找不到）。现在没授权时说明页不关，提示直接写在「重新扫描」按钮下面；
+        // 授权过的照旧关掉说明页、回到设置页看扫描结果。
+        ModelGuideSheet(guideTitle, importer.format, importer.models,
+            message = ui.message.takeIf { ui.folder == null },
+            onRescan = { importer.rescan(); if (importer.ui.value.folder != null) guide = false },
+            onDismiss = { guide = false })
     }
 }
 
@@ -271,7 +277,7 @@ private fun ScanRowView(row: Pair<FoundFile, FileMatch>, onImport: () -> Unit) {
 /** 说明页：格式、每个模型的准确文件名 / 大小 / sha256 / 下载页（可复制、可点开）、放哪个文件夹 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelGuideSheet(title: String, format: ModelFormat, models: List<ModelSpec>, onRescan: () -> Unit, onDismiss: () -> Unit) {
+fun ModelGuideSheet(title: String, format: ModelFormat, models: List<ModelSpec>, message: String? = null, onRescan: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
@@ -297,6 +303,7 @@ fun ModelGuideSheet(title: String, format: ModelFormat, models: List<ModelSpec>,
                 "导入成功后原文件可以删掉省空间。也可以用「选择文件导入」直接选一个文件。",
                 style = MaterialTheme.typography.bodyMedium)
             Button(onClick = onRescan, modifier = Modifier.semantics { contentDescription = "说明页 重新扫描" }) { Text("重新扫描") }
+            message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary) }
             Spacer(Modifier.height(12.dp))
         }
     }

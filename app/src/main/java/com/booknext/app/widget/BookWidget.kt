@@ -82,7 +82,7 @@ class BookGlanceWidget : GlanceAppWidget() {
                 Spacer(GlanceModifier.width(12.dp))
             }
             Column(GlanceModifier.fillMaxWidth()) {
-                Text(if (book != null) "继续阅读" else "BookNext", style = TextStyle(color = ColorProvider(Color(0xFFB3422E)), fontSize = 12.sp))
+                Text(if (book != null) "继续阅读" else "BookNext Reader", style = TextStyle(color = ColorProvider(Color(0xFFB3422E)), fontSize = 12.sp))
                 Text(book?.title ?: "还没有读过的书，点这里打开书架", maxLines = 2,
                     style = TextStyle(color = ink, fontSize = 15.sp, fontWeight = FontWeight.Bold))
                 if (book != null) {

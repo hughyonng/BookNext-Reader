@@ -48,6 +48,7 @@ import com.booknext.app.ui.reader.TtsTag
 import com.booknext.app.ui.reader.TtsTags
 import androidx.compose.ui.graphics.toArgb
 import com.booknext.app.ai.MiniJson
+import com.booknext.app.offline.TrEngine
 import com.booknext.app.ui.reader.look.Fonts
 import com.booknext.app.ui.reader.look.Look
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
@@ -77,6 +79,31 @@ private var epubPendingHighlight: String = ""
 /** AI 读书用的「书的键」（同一本书的原文、繁简转换版、PDF 电子书形态共用 bookId） */
 private var epubCorpusKey: String = ""
 
+/** 当前是否有可用网络、是否按流量计费。预翻策略由用户自己选。 */
+private fun activeNetwork(ctx: android.content.Context): Pair<Boolean, Boolean> {
+    val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        ?: return false to true
+    val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+    val connected = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    return connected to cm.isActiveNetworkMetered
+}
+
+private suspend fun buildEpubSearchIndex(
+    publication: org.readium.r2.shared.publication.Publication,
+): List<Pair<Int, String>> = withContext(Dispatchers.IO) {
+    val index = mutableListOf<Pair<Int, String>>()
+    for (chIdx in publication.readingOrder.indices) {
+        val link = publication.readingOrder.getOrNull(chIdx) ?: continue
+        try {
+            val bytes = publication.get(link)?.read()?.getOrNull() ?: continue
+            val text = bytes.toString(Charsets.UTF_8).replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+            if (text.length > 30) index += chIdx to text
+        } catch (_: Exception) {
+        }
+    }
+    index
+}
+
 /** 选中文字时从 WebView 取到的信息 */
 private class SelInfo(
     val text: String,
@@ -90,9 +117,10 @@ private class SelInfo(
 
 /** 选区前后的文字、所在段落（AI 解读只用前文，不发后文；「从这里朗读」才取后文） */
 private fun selCtxJs(maxAfter: Int): String = """
-(function(){var s=window.getSelection();if(!s||s.rangeCount==0||s.isCollapsed)return null;var r=s.getRangeAt(0);
-var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);var before=b.toString();
-var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContainer,r.endOffset);a.setEnd(document.body,document.body.childNodes.length);after=a.toString().slice(0,$maxAfter);}
+(function(){${BilingualProbe.BN_TXT_FN}
+var s=window.getSelection();if(!s||s.rangeCount==0||s.isCollapsed)return null;var r=s.getRangeAt(0);
+var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);var before=bnTxt(b);
+var after='';if($maxAfter>0){var a=document.createRange();a.setStart(r.endContainer,r.endOffset);a.setEnd(document.body,document.body.childNodes.length);after=bnTxt(a).slice(0,$maxAfter);}
 var n=r.startContainer;var el=n.nodeType==1?n:n.parentElement;
 while(el&&el!==document.body&&!/^(p|div|li|blockquote|h[1-6]|dd|dt|td|pre|figcaption)${'$'}/i.test(el.tagName))el=el.parentElement;
 var para=(el&&el!==document.body)?el.textContent:'';
@@ -158,12 +186,14 @@ private const val TTS_MAX_CHARS = 60000
  * 翻页模式下正文是分栏排的，caretRangeFromPoint 用的是屏幕坐标，所以能找到当前这一页的字。
  */
 private fun ttsFromVisibleJs(maxChars: Int): String = """
-(function(){try{var W=innerWidth,H=innerHeight,r=null;var xs=[W*0.5,W*0.15,W*0.85,12,W-12];
+(function(){try{${BilingualProbe.BN_TXT_FN}
+${BilingualProbe.BN_SKIP_FN}
+var W=innerWidth,H=innerHeight,r=null;var xs=[W*0.5,W*0.15,W*0.85,12,W-12];
 outer:for(var y=6;y<H*0.7;y+=14){for(var k=0;k<xs.length;k++){var c=document.caretRangeFromPoint(xs[k],y);
-if(c&&c.startContainer&&c.startContainer.nodeType==3&&document.body.contains(c.startContainer)&&c.startContainer.nodeValue.trim().length){r=c;break outer;}}}
+if(c&&c.startContainer&&c.startContainer.nodeType==3&&document.body.contains(c.startContainer)&&!bnSkip(c.startContainer)&&c.startContainer.nodeValue.trim().length){r=c;break outer;}}}
 if(!r)return null;var a=document.createRange();a.setStart(r.startContainer,r.startOffset);a.setEnd(document.body,document.body.childNodes.length);
-var text=a.toString();var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);
-var head=b.toString().slice(-400);var m=Math.max(head.lastIndexOf('。'),head.lastIndexOf('！'),head.lastIndexOf('？'),head.lastIndexOf('.'),head.lastIndexOf('!'),head.lastIndexOf('?'),head.lastIndexOf('\n'));
+var text=bnTxt(a);var b=document.createRange();b.setStart(document.body,0);b.setEnd(r.startContainer,r.startOffset);
+var head=bnTxt(b).slice(-400);var m=Math.max(head.lastIndexOf('。'),head.lastIndexOf('！'),head.lastIndexOf('？'),head.lastIndexOf('.'),head.lastIndexOf('!'),head.lastIndexOf('?'),head.lastIndexOf('\n'));
 var all=(m>=0?head.slice(m+1):'')+text;var cut=all.length>$maxChars;
 return JSON.stringify({text:all.slice(0,$maxChars),cut:cut});}catch(e){return null;}})()
 """
@@ -220,7 +250,11 @@ se.scrollTop=se.scrollTop+q.top-innerHeight*0.25;return 'scroll';}catch(e){retur
  * 优先用 CSS Highlight API 上色（不改网页结构），不支持时叠一层半透明色块。[show] 为 false 时只找位置（用来判断要不要翻页）。
  */
 private fun ttsMarkJs(text: String, before: String, color: String, show: Boolean): String = """
-(function(t,b,col,show){try{var body=document.body;var full=body.textContent||'';
+(function(t,b,col,show){try{${BilingualProbe.BN_SKIP_FN}
+var body=document.body;var hasTr=!!document.querySelector('.bn-tr');
+var flt=hasTr?{acceptNode:function(n){return bnSkip(n)?2:1;}}:null;var full;
+if(hasTr){var w0=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,flt);var ps=[],n0;while((n0=w0.nextNode()))ps.push(n0.nodeValue);full=ps.join('');}
+else full=body.textContent||'';
 function sc(i){if(!b)return 0;var k=0,m=Math.min(b.length,i);while(k<m&&full.charCodeAt(i-1-k)===b.charCodeAt(b.length-1-k))k++;return k;}
 var last=typeof window.__bnTtsAt==='number'?window.__bnTtsAt:0;var best=-1,bs=-1,cnt=0,i=full.indexOf(t);
 while(i>=0&&cnt<500){var s=sc(i)*4+(i>=last?2:0);if(s>bs||(s===bs&&Math.abs(i-last)<Math.abs(best-last))){bs=s;best=i;}i=full.indexOf(t,i+1);cnt++;}
@@ -229,7 +263,7 @@ if(best<0){var h=t.slice(0,Math.min(24,t.length));i=full.indexOf(h,Math.max(0,la
 if(i>=0){best=i;how='head';t=full.substr(i,t.length);}}
 if(best<0)return JSON.stringify({ok:false,found:false});
 window.__bnTtsAt=best;var end=best+t.length;
-var w=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,null);var pos=0,sn=null,so=0,en=null,eo=0,nd;
+var w=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,flt);var pos=0,sn=null,so=0,en=null,eo=0,nd;
 while((nd=w.nextNode())){var L=nd.nodeValue.length;if(!sn&&pos+L>best){sn=nd;so=best-pos;}if(sn&&pos+L>=end){en=nd;eo=end-pos;break;}pos+=L;}
 if(!sn||!en)return JSON.stringify({ok:false,found:true,how:how});
 var r=document.createRange();r.setStart(sn,so);r.setEnd(en,eo);window.__bnTtsRange=r;
@@ -389,6 +423,10 @@ private var epubContainerRef: android.view.View? = null
 private suspend fun evalInPage(script: String): String? {
     val root = epubContainerRef ?: return null
     val wv = currentWebView(root) ?: return null
+    return evalInWebView(wv, script)
+}
+
+private suspend fun evalInWebView(wv: WebView, script: String): String? {
     return kotlinx.coroutines.suspendCancellableCoroutine { c ->
         wv.evaluateJavascript(script) { r -> if (c.isActive) c.resumeWith(Result.success(r)) }
     }
@@ -433,6 +471,44 @@ fun buildEpubPrefs(look: Look, sysDark: Boolean, vertical: Boolean): EpubPrefere
         readingProgression = if (vertical) ReadingProgression.RTL else ReadingProgression.LTR,
         publisherStyles = false,
     )
+}
+
+/** 阅读区里所有的 WebView（翻页模式下前后章各有一个） */
+private fun allWebViews(root: android.view.View): List<WebView> {
+    val out = ArrayList<WebView>()
+    fun walk(v: android.view.View) {
+        if (v is WebView) out += v else if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+    }
+    walk(root)
+    return out
+}
+
+/**
+ * 第 4 轮 C0（只在测试版）：把双语小样的当前选择应用到这些网页。网页里已经是这个状态时脚本直接返回（翻页时不重复改），
+ * 真改了网页就写一行「双语小样：…」日志，并让阅读页重画划线（Readium 画框时还没有译文，位置会偏）。
+ */
+private fun applyBilingualProbe(webs: List<WebView>, s: BilingualProbe.State) {
+    if (!com.booknext.app.BuildConfig.DEBUG) return
+    val js = BilingualProbe.applyJs(s)
+    webs.forEach { w ->
+        runCatching {
+            w.evaluateJavascript(js) { raw ->
+                val line = BilingualProbe.describe(parseJsJson(raw))
+                if (line != null) {
+                    android.util.Log.i("BookNext", line)
+                    BilingualProbe.applied.value = BilingualProbe.applied.value + 1
+                }
+            }
+        }.onFailure { android.util.Log.w("BookNext", "双语小样：注入失败", it) }
+    }
+}
+
+/** 测试版：把当前网页里每条划线的位置写进日志（没有划线时不写） */
+private suspend fun logMarks(moment: String) {
+    if (!com.booknext.app.BuildConfig.DEBUG) return
+    val r = parseJsJson(runCatching { evalInPage(BilingualProbe.MARKS_DIAG_JS) }.getOrNull())
+    val n = (r?.get("n") as? Number)?.toInt() ?: 0
+    if (n > 0 || r?.get("err") != null) android.util.Log.i("BookNext", BilingualProbe.describeMarks(moment, r))
 }
 
 /** 找当前屏幕上露出面积最大的 WebView（翻页模式下每章各有一个） */
@@ -513,6 +589,7 @@ fun EpubReaderScreen(
     showProgressBar: Boolean = false,
     /** 记住章内位置用的键（同一本书的原文和繁简转换后共用；PDF 电子书形态单独一个） */
     positionKey: String = "",
+    bilingual: BilingualViewModel? = null,
 ) {
     val bridge = LocalReaderBridge.current
     epubCorpusKey = bridge?.bookId?.takeIf { it.isNotBlank() } ?: file.absolutePath
@@ -531,6 +608,7 @@ fun EpubReaderScreen(
     // 长按菜单：选中文字（sel）或点了已有划线（tapped）
     var sel by remember { mutableStateOf<SelInfo?>(null) }
     var tapped by remember { mutableStateOf<Pair<com.booknext.app.data.local.db.AnnotationEntity, android.graphics.RectF?>?>(null) }
+    var retranslateParagraph by remember { mutableStateOf<BilingualParagraph?>(null) }
     val menuPrefs = remember { SelectionMenuPrefs(ctx) }
     var menuKind by remember { mutableStateOf(menuPrefs.lastKind) }
     var navReady by remember { mutableIntStateOf(0) }
@@ -539,7 +617,12 @@ fun EpubReaderScreen(
     var epubSearchMatches by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
     var showEpubSearchResults by remember { mutableStateOf(false) }
     var showEpubBackToResults by remember { mutableStateOf(false) }
+    var epubSearching by remember { mutableStateOf(false) }
     var curChapter by remember { mutableIntStateOf(initialPage) }
+    val noBilingualUi = remember { MutableStateFlow(BilingualUi()) }
+    val noBilingualMap = remember { MutableStateFlow<Map<String, String>>(emptyMap()) }
+    val bilingualUi by (bilingual?.ui ?: noBilingualUi).collectAsState()
+    val bilingualTranslations by (bilingual?.translations ?: noBilingualMap).collectAsState()
     // 上次读到这一章的哪里（0～1）；只在章节对得上时用
     val initialProgression = remember(positionKey, initialPage) {
         if (positionKey.isEmpty()) null
@@ -610,11 +693,85 @@ fun EpubReaderScreen(
         origSections = secs
         bridge?.reportUnlocated?.invoke(miss)
     }
-    LaunchedEffect(anns, navReady, origSections) {
+    // 第 4 轮 C0（只在测试版）：双语小样。改了选择就应用到所有网页；真改了网页（probeTick 加一）就重画划线
+    val probe by BilingualProbe.state.collectAsState()
+    val probeTick by BilingualProbe.applied.collectAsState()
+    LaunchedEffect(probe, navReady) {
+        if (!com.booknext.app.BuildConfig.DEBUG) return@LaunchedEffect
+        val root = epubContainerRef ?: return@LaunchedEffect
+        applyBilingualProbe(allWebViews(root), probe)
+    }
+    // C1 正式实现：候选一属性 + CSS。先应用已有译文，再把当前可见和后续约 30 段交给翻译队列。
+    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, bilingualUi.revision, navReady) {
+        if (bilingual == null) return@LaunchedEffect
+        val root = epubContainerRef ?: return@LaunchedEffect
+        val web = currentWebView(root) ?: return@LaunchedEffect
+        runCatching {
+            val raw = evalInWebView(web, BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations))
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                val j = parseJsJson(raw)
+                android.util.Log.i(
+                    "BookNext",
+                    "双语C1：应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} " +
+                        "引擎=${bilingualUi.engineLabel} 同段=${j?.get("same")} 前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"}",
+                )
+            }
+        }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
+    }
+    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, navReady) {
+        if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
+        val root = epubContainerRef ?: return@LaunchedEffect
+        val web = currentWebView(root) ?: return@LaunchedEffect
+        val raw = runCatching { evalInWebView(web, BilingualReader.collectJs()) }.getOrNull()
+        BilingualReader.parseCollected(raw)?.let {
+            if (com.booknext.app.BuildConfig.DEBUG) android.util.Log.i("BookNext", "双语C1：采集 网页=${it.page} 段数=${it.paragraphs.size}")
+            bilingual.request(it)
+        }
+    }
+    // C2：到章首后按用户选择预翻下一章；关闭预翻时清掉尚未开始的下章队列。
+    LaunchedEffect(curChapter, bilingualUi.mode, bilingualUi.engine, bilingualUi.prefetch, navReady) {
+        val vm = bilingual ?: return@LaunchedEffect
+        if (bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
+        when (bilingualUi.prefetch) {
+            BilingualPrefetch.OFF -> return@LaunchedEffect
+            else -> Unit
+        }
+        val (connected, metered) = activeNetwork(ctx)
+        if (!BilingualReader.canPrefetch(bilingualUi.prefetch, connected, metered)) {
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                android.util.Log.i("BookNext", "双语预翻：跳过（网络=${if (connected) "有" else "无"}，按流量计费=$metered，策略=${bilingualUi.prefetch.key}）")
+            }
+            return@LaunchedEffect
+        }
+        val pub = epubPublicationRef ?: return@LaunchedEffect
+        val next = curChapter + 1
+        val link = pub.readingOrder.getOrNull(next) ?: return@LaunchedEffect
+        val page = link.href.toString().substringAfterLast('/')
+        val html = withContext(Dispatchers.IO) {
+            runCatching { pub.get(link)?.read()?.getOrNull()?.toString(Charsets.UTF_8) }.getOrNull()
+        } ?: return@LaunchedEffect
+        val parsed = BilingualReader.parseChapterParagraphs(page, html)
+        if (parsed.paragraphs.isNotEmpty()) {
+            android.util.Log.i("BookNext", "双语预翻：开始 下一章=$page 段落=${parsed.paragraphs.size} 策略=${bilingualUi.prefetch.key}")
+            vm.prefetch(parsed)
+        }
+    }
+    LaunchedEffect(anns, navReady, origSections, probeTick, bilingualUi.revision) {
         val nav = epubNavigatorRef ?: return@LaunchedEffect
         val convert: ((com.booknext.app.data.local.db.AnnotationEntity) -> Locator?)? =
             if (reflowForm) { a -> origSections[a.id]?.let { sec -> originalToLocator(a, pdfStarts, sec) } } else null
+        if (probeTick > 0 || bilingualUi.revision > 0) {
+            // 先记下 Readium 原来画的框和文字差多少，再清掉重画（看重画能不能把位置纠正过来）
+            delay(300)
+            logMarks("加或去译文后、重画前")
+            runCatching { nav.applyDecorations(emptyList(), "highlights") }
+        }
         runCatching { nav.applyDecorations(annotationDecorations(anns, convert), "highlights") }
+        // 测试版：划线画好后把每条的位置记进日志（划线、删划线、加 / 去译文后都会走到这里）
+        if (com.booknext.app.BuildConfig.DEBUG) {
+            delay(800)
+            logMarks(if (probeTick > 0 || bilingualUi.revision > 0) "重画后" else "划线更新后")
+        }
     }
     touch.onImage = { url ->
         scope.launch(Dispatchers.IO) {
@@ -694,6 +851,8 @@ fun EpubReaderScreen(
                 Toast.makeText(ctx, "正在准备朗读，请稍候再试", Toast.LENGTH_SHORT).show()
                 return@launch
             }
+            if (com.booknext.app.BuildConfig.DEBUG) android.util.Log.i("BookNext",
+                "听书开始：取到 ${text.length} 字，含译文=${BilingualProbe.containsTranslation(text)}，双语=${BilingualProbe.state.value.key}")
             val tb = ttsB
             if (tb == null) { onTtsRequest(text); return@launch }
             val lengths = epubSearchIndex?.map { it.first to it.second.length } ?: emptyList()
@@ -815,6 +974,16 @@ fun EpubReaderScreen(
                 else handlers?.onAction?.invoke(a, payloadOf(info).copy(fromHere = text))
                 clearSel()
             }
+            MenuAction.BILINGUAL_RETRANSLATE -> scope.launch(Dispatchers.Main) {
+                val raw = runCatching { evalInPage(BilingualReader.findParagraphJs()) }.getOrNull()
+                val paragraph = BilingualReader.parseParagraph(raw)
+                clearSel()
+                if (paragraph == null) {
+                    Toast.makeText(ctx, "这一段还没有译文，先切到对照或仅译文", Toast.LENGTH_SHORT).show()
+                } else {
+                    retranslateParagraph = paragraph
+                }
+            }
             else -> {
                 handlers?.onAction?.invoke(a, payloadOf(info))
                 clearSel()
@@ -875,7 +1044,13 @@ fun EpubReaderScreen(
                 containerSize = areaSize,
                 kind = existing?.let { MarkKind.of(it.type) } ?: menuKind,
                 existing = existing,
-                actions = if (existing != null) menuPrefs.visible.filter { it != MenuAction.PARAGRAPH && it != MenuAction.TTS } else menuPrefs.visible,
+                actions = if (existing != null) {
+                    menuPrefs.visible.filter { it != MenuAction.PARAGRAPH && it != MenuAction.TTS && it != MenuAction.BILINGUAL_RETRANSLATE }
+                } else {
+                    menuPrefs.visible.filter {
+                        it != MenuAction.BILINGUAL_RETRANSLATE || bilingualUi.mode != BilingualMode.ORIGINAL
+                    }
+                },
                 night = night,
                 onKindChange = { k ->
                     if (existing != null) handlers.onRestyle(existing, k, HighlightStyles.colorOf(existing))
@@ -936,6 +1111,13 @@ fun EpubReaderScreen(
                 chapterTitle = chapterTitle,
                 progressLine = progressLine,
                 pageLabel = "节",
+                bilingualMode = if (bilingual != null) bilingualUi.mode else null,
+                bilingualEngine = bilingualUi.engine,
+                bilingualEngineLabel = bilingualUi.engineLabel,
+                bilingualStatus = bilingualUi.status,
+                bilingualPrefetch = bilingualUi.prefetch,
+                bilingualCacheCount = bilingualUi.cacheCount,
+                bilingualUnusableCount = bilingualUi.unusableCount,
             ),
             visible = uiVisible,
             onVisibleChange = { uiVisible = it },
@@ -969,11 +1151,18 @@ fun EpubReaderScreen(
                 if (query.isNotBlank()) {
                     val variants = bridge?.searchVariants?.invoke(query) ?: listOf(query)
                     epubSearchQuery = query
-                    epubSearchMatches = (epubSearchIndex ?: emptyList()).mapNotNull { (chIdx, text) ->
-                        if (variants.any { v -> text.contains(v, ignoreCase = true) }) chIdx to text else null
-                    }
+                    epubSearchMatches = emptyList()
+                    epubSearching = true
                     showEpubSearchResults = true
                     showEpubBackToResults = false
+                    scope.launch {
+                        val index = epubSearchIndex ?: epubPublicationRef?.let { buildEpubSearchIndex(it) }.orEmpty()
+                        if (epubSearchIndex == null) epubSearchIndex = index
+                        epubSearchMatches = index.mapNotNull { (chIdx, text) ->
+                            if (variants.any { v -> text.contains(v, ignoreCase = true) }) chIdx to text else null
+                        }
+                        epubSearching = false
+                    }
                 }
             },
             onSearchRequest = { if (epubSearchMatches.isNotEmpty()) showEpubSearchResults = true },
@@ -991,6 +1180,10 @@ fun EpubReaderScreen(
             onDictionaryLookup = onDictionaryLookup,
             onSetReaderBgColor = onSetReaderBgColor,
             readerBgColor = readerBgColor,
+            onBilingualModeChange = { bilingual?.setMode(it) },
+            onBilingualEngineChange = { bilingual?.setEngine(it) },
+            onBilingualPrefetchChange = { bilingual?.setPrefetch(it) },
+            onBilingualClearUnusable = { bilingual?.clearUnusable() },
         )
         // 搜索结果
         if (showEpubSearchResults) {
@@ -1001,11 +1194,15 @@ fun EpubReaderScreen(
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("搜索：$epubSearchQuery", color = srFg, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text("${epubSearchMatches.size} 个章节", color = srFg.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            if (epubSearching) "搜索中…" else "${epubSearchMatches.size} 个章节",
+                            color = srFg.copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         TextButton(onClick = { showEpubSearchResults = false }) { Text("关闭") }
                     }
                     HorizontalDivider()
-                    if (epubSearchMatches.isEmpty()) {
+                    if (!epubSearching && epubSearchMatches.isEmpty()) {
                         Text("没有找到（已同时搜索简体和繁体写法）", color = srFg.copy(alpha = 0.6f), modifier = Modifier.padding(24.dp))
                     }
                     LazyColumn(Modifier.fillMaxSize()) {
@@ -1034,6 +1231,35 @@ fun EpubReaderScreen(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 24.dp, bottom = 120.dp),
             ) { Icon(Icons.Default.Search, "返回搜索结果") }
         }
+    }
+    retranslateParagraph?.let { paragraph ->
+        AlertDialog(
+            onDismissRequest = { retranslateParagraph = null },
+            title = { Text("换个引擎重翻") },
+            text = {
+                Column {
+                    Text(
+                        paragraph.text.take(180) + if (paragraph.text.length > 180) "…" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TrEngine.entries.forEach { e ->
+                        TextButton(
+                            onClick = {
+                                retranslateParagraph = null
+                                bilingual?.retranslate(paragraph, e)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(e.chipLabel, modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { retranslateParagraph = null }) { Text("取消") } },
+        )
     }
     footnote?.let { FootnoteSheet(it) { footnote = null } }
     imageBytes?.let { ImageViewer(it) { imageBytes = null } }
@@ -1236,6 +1462,7 @@ private suspend fun openEpubPublication(
     val publication = publicationOpener.open(asset = asset, allowUserInteraction = false).fold(
         onSuccess = { it }, onFailure = { err -> onError("EPUB 解析失败：${err.message}"); return })
     epubPublicationRef = publication
+    epubSearchIndex = null
     epubContainerRef = container
 
     val locator: Locator? = publication.readingOrder.getOrNull(initialPage)?.let { link ->
@@ -1267,6 +1494,11 @@ private suspend fun openEpubPublication(
             }
             val list = ArrayList<WebView>(); all(container, list)
             list.forEach { it.evaluateJavascript(typographyJs(vertical), null) }
+            // 第 4 轮 C0（只在测试版）：新打开的一章也按双语小样的选择加 / 不加译文；再把划线位置记进日志
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                applyBilingualProbe(list, BilingualProbe.state.value)
+                scope.launch(Dispatchers.Main) { delay(1200); logMarks("打开或翻页后") }
+            }
         }, 250)
     }
 
@@ -1342,15 +1574,7 @@ private suspend fun openEpubPublication(
         onReady()
         // 后台建搜索索引（也用来估算本章剩余时间）
         scope.launch(Dispatchers.IO) {
-            val index = mutableListOf<Pair<Int, String>>()
-            for (chIdx in publication.readingOrder.indices) {
-                val link = publication.readingOrder.getOrNull(chIdx) ?: continue
-                try {
-                    val bytes = publication.get(link)?.read()?.getOrNull() ?: continue
-                    val text = bytes.toString(Charsets.UTF_8).replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-                    if (text.length > 30) index.add(chIdx to text)
-                } catch (_: Exception) {}
-            }
+            val index = buildEpubSearchIndex(publication)
             epubSearchIndex = index
             // 同一份文字交给「AI 读书」（问这本书 / 章节工具）：只在内存里，离开阅读页就清掉
             com.booknext.app.ai.AiCorpus.publish(epubCorpusKey.ifEmpty { file.absolutePath }, index.map { (i, text) ->
@@ -1386,7 +1610,13 @@ private suspend fun openEpubPublication(
                                 // run 58 改加正文网页的位置（网页=…，比容器又低了约 117 像素的留白），又点低了。两个都记下来，脚本用容器
                                 val cl = IntArray(2).also { a -> runCatching { container.getLocationOnScreen(a) } }
                                 val wl = IntArray(2).also { a -> runCatching { currentWebView(container)?.getLocationOnScreen(a) } }
-                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，容器=${cl[0]},${cl[1]}，网页=${wl[0]},${wl[1]}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字")
+                                android.util.Log.i("BookNext", "选中文字：${text.trim().length} 字，位置=${selection?.rect}，容器=${cl[0]},${cl[1]}，网页=${wl[0]},${wl[1]}，有定位=${selection != null}，段落 ${(MiniJson.str(j?.get("para")) ?: "").length} 字，前文 ${(MiniJson.str(j?.get("before")) ?: "").length} 字" +
+                                    (if (com.booknext.app.BuildConfig.DEBUG) "，含译文=${BilingualProbe.containsTranslation(text)}" +
+                                        "，段落含译文=${BilingualProbe.containsTranslation(MiniJson.str(j?.get("para")))}" +
+                                        "，前文含译文=${BilingualProbe.containsTranslation(MiniJson.str(j?.get("before")))}" +
+                                        "，定位前后文含译文=${BilingualProbe.containsTranslation(selection?.locator?.text?.before) || BilingualProbe.containsTranslation(selection?.locator?.text?.after)}" +
+                                        "，定位原文含译文=${BilingualProbe.containsTranslation(selection?.locator?.text?.highlight)}" +
+                                        "，内容=「${text.trim().take(20)}」，双语=${BilingualProbe.state.value.key}" else ""))
                                 onSelection(SelInfo(
                                     text = text.trim(),
                                     locatorJson = selection?.locator?.toJSON()?.toString() ?: "",

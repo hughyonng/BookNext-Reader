@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """生成虚拟手机测试用的示例书（只用 Python 标准库）：
-samples/ 下：sample.epub（含注释和插图）、vertical.epub（竖排）、trad.epub（繁体）、
+samples/ 下：sample.epub（含注释和插图）、vertical.epub（竖排）、trad.epub（繁体）、bilingual.epub（双语小样，220 段英文）、
 pdfsample.pdf（文字版 6 页）、pdfscan.pdf（扫描版）、pdfenglish.pdf（英文两端对齐 + 脚注上标）、txtsample.txt、sample.mobi。"""
 import os
 import struct
@@ -72,6 +72,27 @@ def epub(path):
     make_epub(path, "测试电子书", "zh-CN",
               [(CH1, note + ("<p>%s</p>" % PARA) * 40), (CH2, ("<p>%s</p>" % PARA) * 40)],
               image=True, ident="booknext-sample")
+
+
+BPARA = ("The old lighthouse keeper climbed the stairs every evening, counting each step as if it were a promise. "
+         "Below him the harbour lights came on one by one, and the sea kept its own slow time.")
+
+
+def epub_bilingual(path):
+    """第 4 轮 C0 双语小样：第 1 章约 220 段英文（含小标题、列表、引用），测给一整章加译文的耗时和划线、位置；
+    第 2 章短一些，测翻页到新一章时也会加译文。每段开头带编号（P001…），日志里好认是哪一段"""
+    body = []
+    for i in range(1, 221):
+        if i % 40 == 1:
+            body.append("<h3>Part %d</h3>" % (i // 40 + 1))
+        if i == 60:
+            body.append("<ul><li>First list item about the harbour.</li><li>Second list item about the tide.</li></ul>")
+        if i == 90:
+            body.append("<blockquote>A quoted line: the sea remembers everything.</blockquote>")
+        body.append("<p>P%03d. %s</p>" % (i, BPARA))
+    ch2 = "".join("<p>Q%03d. %s</p>" % (i, BPARA) for i in range(1, 31))
+    make_epub(path, "Bilingual Probe", "en",
+              [("Chapter One", "".join(body)), ("Chapter Two", ch2)], ident="booknext-bilingual")
 
 
 VPARA = "公元2026年11月24日，“竖排”测试开始。BookNext 支持从右往左翻页，标点、数字12和英文都要正确显示。"
@@ -308,6 +329,7 @@ def mobi(path):
 epub(os.path.join(OUT, "sample.epub"))
 epub_vertical(os.path.join(OUT, "vertical.epub"))
 epub_trad(os.path.join(OUT, "trad.epub"))
+epub_bilingual(os.path.join(OUT, "bilingual.epub"))
 pdf(os.path.join(OUT, "pdfsample.pdf"))
 pdf_scan(os.path.join(OUT, "pdfscan.pdf"))
 pdf_english(os.path.join(OUT, "pdfenglish.pdf"))

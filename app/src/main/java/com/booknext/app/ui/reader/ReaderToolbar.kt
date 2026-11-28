@@ -44,6 +44,9 @@ import com.booknext.app.data.local.db.ReadingSessionEntity
 import com.booknext.app.ui.common.InkDark
 import com.booknext.app.ui.common.InkLight
 import com.booknext.app.ui.common.tnum
+import com.booknext.app.offline.TrEngine
+import com.booknext.app.ui.reader.epub.BilingualMode
+import com.booknext.app.ui.reader.epub.BilingualPrefetch
 import com.booknext.app.ui.reader.options.VisualOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -74,6 +77,14 @@ data class ReaderToolbarState(
     val progressLine: String? = null,
     /** 进度条单位：页 / 章 / 节 */
     val pageLabel: String = "页",
+    /** 非空时顶栏显示双语显示方式和引擎（目前 EPUB / TXT 支持） */
+    val bilingualMode: BilingualMode? = null,
+    val bilingualEngine: TrEngine? = null,
+    val bilingualEngineLabel: String = "",
+    val bilingualStatus: String? = null,
+    val bilingualPrefetch: BilingualPrefetch = BilingualPrefetch.OFF,
+    val bilingualCacheCount: Int = 0,
+    val bilingualUnusableCount: Int = 0,
 )
 
 /**
@@ -128,6 +139,10 @@ fun ReaderToolbarOverlay(
     onTtsStateChange: (TtsState) -> Unit = {},
     onOpenTtsSettings: () -> Unit = {},
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
+    onBilingualModeChange: (BilingualMode) -> Unit = {},
+    onBilingualEngineChange: (TrEngine) -> Unit = {},
+    onBilingualPrefetchChange: (BilingualPrefetch) -> Unit = {},
+    onBilingualClearUnusable: () -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -191,23 +206,51 @@ fun ReaderToolbarOverlay(
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 Surface(color = barBg.copy(alpha = 0.97f), contentColor = barFg) {
-                    Row(
-                        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回书架") }
-                        Text(
-                            state.chapterTitle?.takeIf { it.isNotBlank() } ?: state.title,
-                            style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                        )
-                        bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
-                        val marked = state.currentPage in state.bookmarks
-                        IconButton(onClick = onAddBookmark) {
-                            Icon(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = if (marked) "取消书签" else "加书签", tint = if (marked) accent else barFg)
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回书架") }
+                            Text(
+                                state.chapterTitle?.takeIf { it.isNotBlank() } ?: state.title,
+                                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                            )
+                            state.bilingualMode?.let { mode ->
+                                BilingualControl(
+                                    mode = mode,
+                                    engine = state.bilingualEngine ?: TrEngine.GENERAL,
+                                    engineLabel = state.bilingualEngineLabel,
+                                    status = state.bilingualStatus,
+                                    prefetch = state.bilingualPrefetch,
+                                    cacheCount = state.bilingualCacheCount,
+                                    unusableCount = state.bilingualUnusableCount,
+                                    accent = accent,
+                                    onMode = onBilingualModeChange,
+                                    onEngine = onBilingualEngineChange,
+                                    onPrefetch = onBilingualPrefetchChange,
+                                    onClearUnusable = onBilingualClearUnusable,
+                                )
+                            }
+                            bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
+                            val marked = state.currentPage in state.bookmarks
+                            IconButton(onClick = onAddBookmark) {
+                                Icon(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = if (marked) "取消书签" else "加书签", tint = if (marked) accent else barFg)
+                            }
+                            IconButton(onClick = { showSearch = true; onSearchRequest() }) { Icon(Icons.Default.Search, contentDescription = "搜索") }
                         }
-                        IconButton(onClick = { showSearch = true; onSearchRequest() }) { Icon(Icons.Default.Search, contentDescription = "搜索") }
+                        state.bilingualStatus?.takeIf { it.isNotBlank() }?.let { msg ->
+                            Text(
+                                msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (msg.contains("失败") || msg.contains("没") || msg.contains("不可") || msg.contains("限流")) barFg else accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -287,6 +330,102 @@ fun ReaderToolbarOverlay(
                     onDismiss = { showSearch = false },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun BilingualControl(
+    mode: BilingualMode,
+    engine: TrEngine,
+    engineLabel: String,
+    status: String?,
+    prefetch: BilingualPrefetch,
+    cacheCount: Int,
+    unusableCount: Int,
+    accent: Color,
+    onMode: (BilingualMode) -> Unit,
+    onEngine: (TrEngine) -> Unit,
+    onPrefetch: (BilingualPrefetch) -> Unit,
+    onClearUnusable: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.height(40.dp),
+        ) {
+            Icon(Icons.Default.Translate, "双语显示方式和引擎", Modifier.size(17.dp), tint = if (mode == BilingualMode.ORIGINAL) LocalContentColor.current else accent)
+            Spacer(Modifier.width(3.dp))
+            Text(mode.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text("显示方式", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            BilingualMode.entries.forEach { m ->
+                DropdownMenuItem(
+                    text = { Text(m.label) },
+                    leadingIcon = { if (m == mode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onMode(m) },
+                )
+            }
+            HorizontalDivider()
+            Text("AI 引擎 · $engineLabel", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            TrEngine.entries.forEach { e ->
+                DropdownMenuItem(
+                    text = { Text(e.chipLabel) },
+                    leadingIcon = { if (e == engine) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onEngine(e) },
+                )
+            }
+            HorizontalDivider()
+            Text(
+                "下一章预翻",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            BilingualPrefetch.entries.forEach { p ->
+                DropdownMenuItem(
+                    text = { Text(p.label) },
+                    leadingIcon = { if (p == prefetch) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onPrefetch(p) },
+                )
+            }
+            if (unusableCount > 0) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("清理失败或过期译文（$unusableCount）") },
+                    leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                    onClick = { open = false; confirmClear = true },
+                )
+            } else if (cacheCount > 0) {
+                Text(
+                    "本书已缓存 $cacheCount 段译文",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+            status?.takeIf { it.isNotBlank() }?.let {
+                HorizontalDivider()
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 280.dp))
+            }
+        }
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("清理失败或过期译文") },
+                text = { Text("会删除本书 $unusableCount 条失败或旧版本译文，已完成的可用译文不受影响。") },
+                confirmButton = {
+                    TextButton(onClick = { confirmClear = false; onClearUnusable() }) { Text("清理") }
+                },
+                dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+            )
         }
     }
 }

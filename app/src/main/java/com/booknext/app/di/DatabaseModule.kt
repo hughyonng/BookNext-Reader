@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.BookDao
+import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
 import com.booknext.app.data.local.prefs.ReaderPrefs
@@ -28,13 +29,20 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, "booknext.db")
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+            )
             .build()
 
     @Provides fun provideBookDao(db: AppDatabase): BookDao = db.bookDao()
     @Provides fun provideAnnotationDao(db: AppDatabase): AnnotationDao = db.annotationDao()
     @Provides fun provideReadingSessionDao(db: AppDatabase): ReadingSessionDao = db.readingSessionDao()
     @Provides fun provideAiCacheDao(db: AppDatabase): com.booknext.app.ai.AiCacheDao = db.aiCacheDao()
+    @Provides fun provideBilingualTranslationDao(db: AppDatabase): BilingualTranslationDao = db.bilingualTranslationDao()
 
     // ── Prefs ─────────────────────────────────────────────
 

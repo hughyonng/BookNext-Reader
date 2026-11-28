@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.booknext.app.ui.common.tnum
+import com.booknext.app.ui.reader.epub.BilingualProbe
 import com.booknext.app.ui.reader.look.Fonts
 import com.booknext.app.ui.reader.look.Look
 import com.booknext.app.ui.reader.look.ReadThemes
@@ -261,4 +262,19 @@ private fun ModesPage(b: ReaderBridge) {
     SwitchLine("音量键翻页", null, l.volumeKeys) { v -> b.updateLook { it.copy(volumeKeys = v) } }
     Text("翻页动画", style = MaterialTheme.typography.bodyMedium)
     Chips(listOf("slide" to "滑动", "cover" to "覆盖", "none" to "无"), l.pageAnim) { v -> b.updateLook { it.copy(pageAnim = v) } }
+    // 第 4 轮 C0：双语对照的技术小样，只在测试版出现（正式版看不到）
+    if (com.booknext.app.BuildConfig.DEBUG && b.kind != "pdf") BilingualProbeSection()
+}
+
+/** 双语小样（开发中）：用假译文比较「候选一：属性+样式」和「候选二：插入节点」，见 BilingualProbe */
+@Composable
+private fun BilingualProbeSection() {
+    val s by BilingualProbe.state.collectAsState()
+    Label("双语小样（开发中）")
+    Text("只在测试版出现：用不联网的假译文比较两种显示方式（只对 EPUB / TXT 的电子书生效）",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Chips(BilingualProbe.Mode.entries.map { it to it.label }, s.mode) { m -> BilingualProbe.state.value = BilingualProbe.state.value.copy(mode = m) }
+    SwitchLine("仅译文", "隐藏原文、只显示译文（看选区和划线怎么表现）", s.onlyTranslation, enabled = s.mode != BilingualProbe.Mode.OFF) { v ->
+        BilingualProbe.state.value = BilingualProbe.state.value.copy(onlyTranslation = v)
+    }
 }

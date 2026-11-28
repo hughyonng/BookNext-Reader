@@ -43,7 +43,7 @@ fun ShareDialog(
                     onClick = {
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "我正在阅读《$title》- 分享自 BookNext")
+                            putExtra(Intent.EXTRA_TEXT, "我正在阅读《$title》- 分享自 BookNext Reader")
                         }
                         context.startActivity(Intent.createChooser(intent, "分享到"))
                         onDismiss()

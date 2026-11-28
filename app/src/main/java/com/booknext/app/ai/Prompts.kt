@@ -95,6 +95,37 @@ object Prompts {
         )
     }
 
+    /** C2：在线 AI / 离线 AI 一次翻 5～8 段，用固定标记把结果拆回去。 */
+    fun translateBatchMessages(texts: List<String>, target: String): List<ChatMessage> {
+        val lang = langName(target)
+        val body = texts.mapIndexed { i, text -> "<<<${i + 1}>>>\n${text.trim()}" }.joinToString("\n\n")
+        return listOf(
+            ChatMessage(
+                "system",
+                "你是专业翻译。把每一段独立翻译成$lang。必须保留 <<<编号>>> 标记，" +
+                    "编号和顺序都不能改；每段只输出译文，不要解释。不要合并段落。",
+            ),
+            ChatMessage("user", body),
+        )
+    }
+
+    /** 解析批量译文；缺段、空段或编号不对时返回 null，让调用方退回逐段重试。 */
+    fun parseBatchTranslations(raw: String, expected: Int): List<String>? {
+        if (expected <= 0) return null
+        val found = mutableMapOf<Int, String>()
+        val re = Regex("(?s)<<<(\\d+)>>>(.*?)(?=<<<\\d+>>>|\\z)")
+        var next = 1
+        for (m in re.findAll(raw)) {
+            val i = m.groupValues[1].toIntOrNull()?.takeIf { it in 1..expected } ?: continue
+            if (i != next) return null
+            val text = m.groupValues[2].trim()
+            if (text.isEmpty()) return null
+            found[i] = text
+            next++
+        }
+        return (1..expected).map { found[it] }.takeIf { it.all { v -> !v.isNullOrBlank() } }?.map { it!! }
+    }
+
     fun detailHint(detail: String): String = when (detail) {
         "concise" -> "控制在 150 字左右"
         "detailed" -> "可以展开讲，控制在 600 字以内"

@@ -46,6 +46,7 @@ import com.booknext.app.ui.common.InkLight
 import com.booknext.app.ui.common.tnum
 import com.booknext.app.offline.TrEngine
 import com.booknext.app.ui.reader.epub.BilingualMode
+import com.booknext.app.ui.reader.epub.BilingualPrefetch
 import com.booknext.app.ui.reader.options.VisualOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -81,6 +82,9 @@ data class ReaderToolbarState(
     val bilingualEngine: TrEngine? = null,
     val bilingualEngineLabel: String = "",
     val bilingualStatus: String? = null,
+    val bilingualPrefetch: BilingualPrefetch = BilingualPrefetch.OFF,
+    val bilingualCacheCount: Int = 0,
+    val bilingualUnusableCount: Int = 0,
 )
 
 /**
@@ -137,6 +141,8 @@ fun ReaderToolbarOverlay(
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
     onBilingualModeChange: (BilingualMode) -> Unit = {},
     onBilingualEngineChange: (TrEngine) -> Unit = {},
+    onBilingualPrefetchChange: (BilingualPrefetch) -> Unit = {},
+    onBilingualClearUnusable: () -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -217,9 +223,14 @@ fun ReaderToolbarOverlay(
                                     engine = state.bilingualEngine ?: TrEngine.GENERAL,
                                     engineLabel = state.bilingualEngineLabel,
                                     status = state.bilingualStatus,
+                                    prefetch = state.bilingualPrefetch,
+                                    cacheCount = state.bilingualCacheCount,
+                                    unusableCount = state.bilingualUnusableCount,
                                     accent = accent,
                                     onMode = onBilingualModeChange,
                                     onEngine = onBilingualEngineChange,
+                                    onPrefetch = onBilingualPrefetchChange,
+                                    onClearUnusable = onBilingualClearUnusable,
                                 )
                             }
                             bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
@@ -329,11 +340,17 @@ private fun BilingualControl(
     engine: TrEngine,
     engineLabel: String,
     status: String?,
+    prefetch: BilingualPrefetch,
+    cacheCount: Int,
+    unusableCount: Int,
     accent: Color,
     onMode: (BilingualMode) -> Unit,
     onEngine: (TrEngine) -> Unit,
+    onPrefetch: (BilingualPrefetch) -> Unit,
+    onClearUnusable: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     Box {
         TextButton(
             onClick = { open = true },
@@ -364,11 +381,51 @@ private fun BilingualControl(
                     onClick = { open = false; onEngine(e) },
                 )
             }
+            HorizontalDivider()
+            Text(
+                "下一章预翻",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            BilingualPrefetch.entries.forEach { p ->
+                DropdownMenuItem(
+                    text = { Text(p.label) },
+                    leadingIcon = { if (p == prefetch) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onPrefetch(p) },
+                )
+            }
+            if (unusableCount > 0) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("清理失败或过期译文（$unusableCount）") },
+                    leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                    onClick = { open = false; confirmClear = true },
+                )
+            } else if (cacheCount > 0) {
+                Text(
+                    "本书已缓存 $cacheCount 段译文",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
             status?.takeIf { it.isNotBlank() }?.let {
                 HorizontalDivider()
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 280.dp))
             }
+        }
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("清理失败或过期译文") },
+                text = { Text("会删除本书 $unusableCount 条失败或旧版本译文，已完成的可用译文不受影响。") },
+                confirmButton = {
+                    TextButton(onClick = { confirmClear = false; onClearUnusable() }) { Text("清理") }
+                },
+                dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+            )
         }
     }
 }

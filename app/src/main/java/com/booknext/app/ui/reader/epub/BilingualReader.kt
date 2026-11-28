@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.ArrayDeque
 import javax.inject.Inject
 
 /** 阅读正文的显示方式。翻译只写入 data-bn-tr 属性，不改变原文文字。 */
@@ -34,6 +35,17 @@ enum class BilingualMode(val key: String, val label: String) {
 
     companion object {
         fun of(key: String?): BilingualMode = entries.firstOrNull { it.key == key } ?: ORIGINAL
+    }
+}
+
+/** 下一章预翻允许使用什么网络。默认关闭，由用户在双语菜单里主动选择。 */
+enum class BilingualPrefetch(val key: String, val label: String) {
+    OFF("off", "关闭"),
+    WIFI("wifi", "仅 Wi-Fi"),
+    ANY("any", "Wi-Fi 和移动数据");
+
+    companion object {
+        fun of(key: String?): BilingualPrefetch = entries.firstOrNull { it.key == key } ?: OFF
     }
 }
 
@@ -48,6 +60,9 @@ data class BilingualUi(
     val status: String? = null,
     val done: Int = 0,
     val total: Int = 0,
+    val prefetch: BilingualPrefetch = BilingualPrefetch.OFF,
+    val cacheCount: Int = 0,
+    val unusableCount: Int = 0,
     /** 每次译文变化加一，阅读页据此重新注入 */
     val revision: Long = 0,
 )
@@ -62,6 +77,9 @@ data class BilingualUi(
 object BilingualReader {
     const val BLOCK_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li,blockquote,dd,dt,figcaption"
     const val MAX_AHEAD = 24
+    private val BLOCK_TAGS = setOf("p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "dd", "dt", "figcaption")
+    private val TAG = Regex("(?s)<!--.*?-->|<![^>]*>|</?\\s*([A-Za-z][A-Za-z0-9:_-]*)(?:\\s[^>]*)?/?>")
+    private val ENTITY = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);")
 
     private const val CSS =
         "[data-bn-tr]::after{content:attr(data-bn-tr);display:block;margin-top:.3em;font-size:.88em;" +
@@ -93,6 +111,137 @@ return JSON.stringify({page:page,paragraphs:blocks.slice(first,first+$MAX_AHEAD)
 }catch(e){return JSON.stringify({page:'',paragraphs:[],error:''+e});}})()
 """
 
+    /** 判断当前网络是否允许预翻；纯函数，方便单元测试。 */
+    fun canPrefetch(policy: BilingualPrefetch, connected: Boolean, metered: Boolean): Boolean =
+        connected && when (policy) {
+            BilingualPrefetch.OFF -> false
+            BilingualPrefetch.WIFI -> !metered
+            BilingualPrefetch.ANY -> true
+        }
+
+    /**
+     * 从 EPUB 章节 XHTML 里提取与 collectJs 相近的段落文字，用于下一章预翻。
+     * 段落键带 `prefetch` 前缀：真正翻到该章后即使 DOM 序号变化，逐段 AI 缓存仍会按原文命中。
+     */
+    fun parseChapterParagraphs(page: String, html: String): BilingualPage {
+        data class Frame(
+            val tag: String,
+            val index: Int,
+            val aside: Boolean,
+            val text: StringBuilder = StringBuilder(),
+            var hasBlockChild: Boolean = false,
+        )
+
+        val stack = ArrayDeque<Frame>()
+        val result = mutableListOf<BilingualParagraph>()
+        var allIndex = 0
+        var asideDepth = 0
+        var cursor = 0
+
+        fun appendText(raw: String) {
+            if (raw.isEmpty()) return
+            val decoded = decodeEntities(raw)
+            stack.peekLast()?.text?.append(decoded)
+        }
+
+        fun closeFrame(frame: Frame) {
+            if (!frame.aside && !frame.hasBlockChild) {
+                val text = normalizeParagraph(frame.text.toString())
+                if (text.isNotBlank()) {
+                    result += BilingualParagraph("$page|${
+                        frame.index
+                    }|prefetch-${hash(text)}", text)
+                }
+            }
+        }
+
+        for (m in TAG.findAll(html)) {
+            appendText(html.substring(cursor, m.range.first))
+            cursor = m.range.last + 1
+            val raw = m.value
+            if (raw.startsWith("<!--") || raw.startsWith("<!")) continue
+            val name = (m.groups[1]?.value ?: "").substringAfterLast(':').lowercase()
+            val closing = raw.startsWith("</")
+            val selfClosing = raw.endsWith("/>")
+            if (name == "br") {
+                stack.peekLast()?.text?.append(' ')
+                continue
+            }
+            if (name == "aside") {
+                if (closing) asideDepth = (asideDepth - 1).coerceAtLeast(0) else if (!selfClosing) asideDepth++
+                continue
+            }
+            if (name !in BLOCK_TAGS) continue
+            if (closing) {
+                val at = stack.indexOfLast { it.tag == name }
+                if (at >= 0) {
+                    while (stack.size > at) closeFrame(stack.removeLast())
+                }
+            } else {
+                val parent = stack.peekLast()
+                parent?.hasBlockChild = true
+                val frame = Frame(name, allIndex++, asideDepth > 0)
+                stack.addLast(frame)
+                if (parent != null) parent.text.append(frame.text)
+                if (selfClosing) closeFrame(stack.removeLast())
+            }
+        }
+        appendText(html.substring(cursor))
+        while (stack.isNotEmpty()) closeFrame(stack.removeLast())
+        return BilingualPage(page, result.distinctBy { it.text })
+    }
+
+    /** 长按文字所在的段落；没有 data-bn-key 时返回空。 */
+    fun findParagraphJs(): String = """
+(function(){try{
+var s=window.getSelection();if(!s||!s.rangeCount)return '{}';
+var n=s.getRangeAt(0).startContainer;
+var el=n.nodeType===1?n:n.parentElement;
+var b=el&&el.closest?el.closest('[data-bn-key]'):null;
+if(!b)return '{}';
+var text=(b.textContent||'').replace(/[\s\u00A0]+/g,' ').trim();
+return JSON.stringify({key:b.getAttribute('data-bn-key')||'',text:text,page:(b.ownerDocument.location.pathname.split('/').pop()||'')});
+}catch(e){return '{}';}})()
+"""
+
+    fun parseParagraph(raw: String?): BilingualParagraph? {
+        if (raw.isNullOrBlank() || raw == "null" || raw == "{}") return null
+        val value = MiniJson.parseOrNull(raw)
+        val text = value as? String ?: raw
+        val obj = MiniJson.obj(MiniJson.parseOrNull(text)) ?: return null
+        val key = MiniJson.str(obj["key"]).orEmpty()
+        val body = MiniJson.str(obj["text"]).orEmpty()
+        return if (key.isBlank() || body.isBlank()) null else BilingualParagraph(key, body)
+    }
+
+    private fun normalizeParagraph(text: String): String =
+        text.replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
+
+    private fun hash(text: String): String {
+        var h = 5381
+        for (ch in text) h = (h shl 5) + h + ch.code
+        return h.toUInt().toString(36)
+    }
+
+    private fun decodeEntities(text: String): String = ENTITY.replace(text) { m ->
+        when (val e = m.groupValues[1]) {
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos" -> "'"
+            "nbsp" -> " "
+            else -> {
+                val code = when {
+                    e.startsWith("#x", ignoreCase = true) -> e.drop(2).toIntOrNull(16)
+                    e.startsWith("#") -> e.drop(1).toIntOrNull()
+                    else -> null
+                }
+                code?.takeIf { Character.isValidCodePoint(it) }?.let { String(Character.toChars(it)) } ?: m.value
+            }
+        }
+    }
+
     /** 把已翻译的段落应用到网页；[translations] 的 key 由 [collectJs] 生成。 */
     fun applyJs(mode: BilingualMode, translations: Map<String, String>): String {
         val data = translations.entries.joinToString(prefix = "{", postfix = "}") {
@@ -105,7 +254,7 @@ var d=document;
 if(!document.getElementById('bn-c1-style')){var s=d.createElement('style');s.id='bn-c1-style';s.textContent=${MiniJson.quote(CSS)};(d.head||d.documentElement).appendChild(s);}
 function leaf(el){return !el.querySelector(sel);}
 function first(){var xs=d.querySelectorAll(sel);for(var i=0;i<xs.length;i++){var el=xs[i];if(!leaf(el)||el.closest('aside'))continue;var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth&&(el.textContent||'').trim())return el;}return null;}
-var anchor=first();var old=anchor?anchor.getBoundingClientRect():null;var n=0;
+var anchor=first();var old=anchor?anchor.getBoundingClientRect():null;var beforeKey=anchor?(anchor.getAttribute('data-bn-key')||''):'';var n=0;
 var xs=d.querySelectorAll('[data-bn-key]');
 for(var i=0;i<xs.length;i++){var el=xs[i],key=el.getAttribute('data-bn-key')||'',tr=data[key];if(mode!=='original'&&tr){var cs=getComputedStyle(el);el.style.setProperty('--bn-fs',cs.fontSize);el.setAttribute('data-bn-tr',tr);n++;}else{el.removeAttribute('data-bn-tr');el.style.removeProperty('--bn-fs');}}
 if(mode==='only')d.documentElement.classList.add('bn-only');else d.documentElement.classList.remove('bn-only');
@@ -114,7 +263,13 @@ if(anchor&&old&&anchor.isConnected){var now=anchor.getBoundingClientRect();var s
  var dx=now.left-old.left,dy=now.top-old.top;
  if(Math.abs(dx)>.5){se.scrollLeft+=dx;moved=true;}
  if(Math.abs(dy)>.5){se.scrollTop+=dy;moved=true;}}
-return JSON.stringify({page:(location.pathname.split('/').pop()||'chapter.xhtml'),shown:n,mid:mode,moved:moved});
+var after=first();var afterKey=after?(after.getAttribute('data-bn-key')||''):'';
+if(beforeKey&&afterKey!==beforeKey){
+ var target=null,xs2=d.querySelectorAll('[data-bn-key]');
+ for(var j=0;j<xs2.length;j++){if(xs2[j].getAttribute('data-bn-key')===beforeKey){target=xs2[j];break;}}
+ if(target&&target.isConnected){target.scrollIntoView({block:'start',inline:'nearest'});moved=true;after=first();afterKey=after?(after.getAttribute('data-bn-key')||''):'';}
+}
+return JSON.stringify({page:(location.pathname.split('/').pop()||'chapter.xhtml'),shown:n,mid:mode,moved:moved,before:beforeKey,after:afterKey,same:beforeKey===afterKey});
 }catch(e){return JSON.stringify({error:''+e});}})(${MiniJson.quote(mode.key)},$data)
 """
     }
@@ -150,6 +305,7 @@ class BilingualViewModel @Inject constructor(
         BilingualUi(
             engine = TrEngine.of(settings.bilingualEngine),
             engineLabel = engineLabel(TrEngine.of(settings.bilingualEngine)),
+            prefetch = BilingualPrefetch.of(settings.bilingualPrefetch),
         ),
     )
     val ui: StateFlow<BilingualUi> = _ui.asStateFlow()
@@ -161,6 +317,17 @@ class BilingualViewModel @Inject constructor(
     private var worker: Job? = null
     private val queue = LinkedHashMap<String, BilingualParagraph>()
     private val queued = HashSet<String>()
+    private val prefetchKeys = HashSet<String>()
+
+    private data class Prepared(
+        val paragraph: BilingualParagraph,
+        val target: String,
+        val tag: String,
+        val chapter: String,
+        val sourceHash: String,
+    )
+
+    private class BatchFailure(val paragraph: BilingualParagraph, message: String) : Exception(message)
 
     fun open(id: String) {
         if (id == bookId) return
@@ -168,9 +335,16 @@ class BilingualViewModel @Inject constructor(
         worker?.cancel()
         queue.clear()
         queued.clear()
+        prefetchKeys.clear()
         _translations.value = emptyMap()
         _ui.update {
-            it.copy(mode = BilingualMode.ORIGINAL, status = null, done = 0, total = 0, revision = it.revision + 1)
+            it.copy(mode = BilingualMode.ORIGINAL, status = null, done = 0, total = 0, cacheCount = 0, unusableCount = 0, revision = it.revision + 1)
+        }
+        viewModelScope.launch {
+            runCatching {
+                store.expireOldVersions(id, BILINGUAL_PROMPT_VERSION, BILINGUAL_GLOSSARY_VERSION, System.currentTimeMillis())
+            }
+            refreshCounts()
         }
     }
 
@@ -180,6 +354,7 @@ class BilingualViewModel @Inject constructor(
             worker?.cancel()
             queue.clear()
             queued.clear()
+            prefetchKeys.clear()
         }
         _ui.update { it.copy(mode = mode, status = null, revision = it.revision + 1) }
     }
@@ -190,6 +365,7 @@ class BilingualViewModel @Inject constructor(
         worker?.cancel()
         queue.clear()
         queued.clear()
+        prefetchKeys.clear()
         _translations.value = emptyMap()
         _ui.update {
             it.copy(
@@ -204,33 +380,74 @@ class BilingualViewModel @Inject constructor(
     }
 
     fun request(page: BilingualPage) {
+        enqueue(page, prefetch = false)
+    }
+
+    /** 下一章预翻：排在当前页之后，不改变当前译文和显示方式。 */
+    fun prefetch(page: BilingualPage) {
+        enqueue(page, prefetch = true)
+    }
+
+    private fun enqueue(page: BilingualPage, prefetch: Boolean) {
         if (_ui.value.mode == BilingualMode.ORIGINAL || page.paragraphs.isEmpty()) return
         val current = _translations.value
         for (p in page.paragraphs) {
             if (current.containsKey(p.key) || queued.contains(p.key)) continue
             queue[p.key] = p
             queued += p.key
+            if (prefetch) prefetchKeys += p.key
         }
         if (queue.isEmpty()) return
         _ui.update { it.copy(total = it.done + queue.size, status = "正在翻译 ${it.done}/${it.done + queue.size} 段") }
-        Log.i("BookNext", "双语翻译队列：网页=${page.page} 请求=${queue.size} 引擎=${engineLabel(_ui.value.engine)}")
+        Log.i(
+            "BookNext",
+            if (prefetch) "双语预翻：下一章=${page.page} 段落=${page.paragraphs.size} 引擎=${engineLabel(_ui.value.engine)}"
+            else "双语翻译队列：网页=${page.page} 请求=${queue.size} 引擎=${engineLabel(_ui.value.engine)}",
+        )
         if (worker?.isActive != true) worker = viewModelScope.launch { runQueue() }
+    }
+
+    fun cancelPrefetch() {
+        val pending = prefetchKeys.toList()
+        pending.forEach { key -> if (queued.contains(key)) queue.remove(key) }
+        queued.removeAll(prefetchKeys.toSet())
+        prefetchKeys.clear()
+        if (queue.isEmpty() && worker?.isActive != true) _ui.update { it.copy(status = null) }
+    }
+
+    fun setPrefetch(policy: BilingualPrefetch) {
+        settings.bilingualPrefetch = policy.key
+        if (policy == BilingualPrefetch.OFF) cancelPrefetch()
+        _ui.update { it.copy(prefetch = policy) }
     }
 
     private suspend fun runQueue() {
         val engine = _ui.value.engine
-        notReady(engine)?.let { reason ->
-            _ui.update { it.copy(status = reason) }
-            queue.clear()
-            queued.clear()
-            return
-        }
         while (queue.isNotEmpty()) {
+            if ((engine == TrEngine.CLOUD || engine == TrEngine.LOCAL) && queue.size >= 2) {
+                val r = runCatching { translateAiBatch(engine) }
+                if (r.isFailure) {
+                    val e = r.exceptionOrNull()!!
+                    val p = (e as? BatchFailure)?.paragraph ?: queue.values.firstOrNull()
+                        ?: BilingualParagraph("", "")
+                    val msg = e.message ?: "批量翻译失败"
+                    if (p.key.isNotBlank()) markFailed(p, engine, msg)
+                    Log.w("BookNext", "双语批量翻译失败：$msg")
+                    _ui.update { it.copy(status = msg) }
+                    queue.clear()
+                    queued.clear()
+                    prefetchKeys.clear()
+                    refreshCounts()
+                    return
+                }
+                continue
+            }
             val entry = queue.entries.first()
             queue.remove(entry.key)
             val p = entry.value
             val r = runCatching { translateOne(p, engine) }
             queued.remove(p.key)
+            val wasPrefetch = prefetchKeys.remove(p.key)
             if (r.isSuccess) {
                 val text = r.getOrNull().orEmpty().trim()
                 if (text.isNotBlank()) {
@@ -242,26 +459,173 @@ class BilingualViewModel @Inject constructor(
                 }
             } else {
                 val msg = r.exceptionOrNull()?.message ?: "翻译失败"
-                Log.w("BookNext", "双语翻译失败：$msg")
+                if (!wasPrefetch) markFailed(p, engine, msg)
+                Log.w("BookNext", if (wasPrefetch) "双语预翻失败：$msg" else "双语翻译失败：$msg")
                 _ui.update { it.copy(status = msg) }
                 Log.w("BookNext", "双语翻译队列停止：$msg")
                 queue.clear()
                 queued.clear()
+                prefetchKeys.clear()
+                refreshCounts()
                 return
             }
             if (engine == TrEngine.GENERAL && queue.isNotEmpty()) delay(900)
         }
         _ui.update { it.copy(status = null) }
+        refreshCounts()
         Log.i("BookNext", "双语翻译完成：${_ui.value.done}/${_ui.value.total} 段，引擎=${_ui.value.engineLabel}")
     }
 
-    private suspend fun translateOne(paragraph: BilingualParagraph, engine: TrEngine): String {
+    /** 在线 AI / 离线 AI 每批最多 6 段；命中缓存的段不发请求，解析失败自动退回逐段。 */
+    private suspend fun translateAiBatch(engine: TrEngine) {
+        val entries = queue.entries.take(6).toList()
+        val missing = mutableListOf<Prepared>()
+        for ((key, paragraph) in entries) {
+            queue.remove(key)
+            queued.remove(key)
+            prefetchKeys.remove(key)
+            val prepared = prepared(paragraph, engine)
+            val cached = lookupCached(prepared, engine)
+            if (cached != null) accept(paragraph, cached) else missing += prepared
+        }
+        for ((target, group) in missing.groupBy { it.target }) {
+            if (group.size >= 2) {
+                val raw = try {
+                    generateAiText(
+                        Prompts.translateBatchMessages(group.map { it.paragraph.text }, target),
+                        engine,
+                    )
+                } catch (e: Exception) {
+                    throw BatchFailure(group.first().paragraph, e.message ?: "批量翻译失败")
+                }
+                val parsed = Prompts.parseBatchTranslations(raw, group.size)
+                if (parsed != null) {
+                    group.forEachIndexed { i, p ->
+                        save(p, engine, parsed[i])
+                        accept(p.paragraph, parsed[i])
+                    }
+                } else {
+                    for (p in group) translatePreparedOne(p, engine)
+                }
+            } else {
+                group.singleOrNull()?.let { translatePreparedOne(it, engine) }
+            }
+        }
+    }
+
+    private suspend fun translatePreparedOne(prepared: Prepared, engine: TrEngine) {
+        val out = generateAiText(
+            Prompts.translateMessages(prepared.paragraph.text, prepared.target),
+            engine,
+        )
+        if (out.isBlank()) throw BatchFailure(prepared.paragraph, "${engine.label}没有返回译文")
+        save(prepared, engine, out)
+        accept(prepared.paragraph, out)
+    }
+
+    private suspend fun generateAiText(
+        messages: List<com.booknext.app.ai.ChatMessage>,
+        engine: TrEngine,
+    ): String {
+        notReady(engine)?.let { throw IllegalStateException(it) }
+        val source = if (engine == TrEngine.LOCAL) AiSource.LOCAL else AiSource.CLOUD
+        val gen = aiEngine.translator(source)
+        val sb = StringBuilder()
+        var failure: String? = null
+        gen.stream(messages).collect { c ->
+            when (c) {
+                is AiChunk.Text -> sb.append(c.text)
+                is AiChunk.Failed -> failure = c.message
+                AiChunk.Done -> Unit
+            }
+        }
+        failure?.takeIf { sb.isEmpty() }?.let { throw IllegalStateException(it) }
+        return sb.toString().trim()
+    }
+
+    private fun prepared(paragraph: BilingualParagraph, engine: TrEngine): Prepared {
+        val target = Prompts.autoTarget(paragraph.text, settings.bilingualTargetLang)
+        return Prepared(
+            paragraph = paragraph,
+            target = target,
+            tag = modelTag(engine),
+            chapter = paragraph.key.substringBefore('|'),
+            sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty(),
+        )
+    }
+
+    private suspend fun lookupCached(prepared: Prepared, engine: TrEngine): String? {
+        if (bookId.isNotBlank()) {
+            runCatching {
+                store.get(
+                    bookId,
+                    prepared.chapter,
+                    prepared.paragraph.key,
+                    prepared.target,
+                    engine.key,
+                    prepared.tag,
+                    BILINGUAL_PROMPT_VERSION,
+                    BILINGUAL_GLOSSARY_VERSION,
+                )
+            }.getOrNull()?.translation?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val key = AiCacheKeys.of(
+            "bilingual",
+            prepared.paragraph.text,
+            prepared.target,
+            engine.key + "/" + prepared.tag,
+        )
+        return cache.get(key)
+    }
+
+    private suspend fun save(prepared: Prepared, engine: TrEngine, out: String) {
+        val key = AiCacheKeys.of(
+            "bilingual",
+            prepared.paragraph.text,
+            prepared.target,
+            engine.key + "/" + prepared.tag,
+        )
+        cache.put(key, "bilingual", out)
+        if (bookId.isBlank()) return
+        runCatching {
+            store.put(
+                BilingualTranslationEntity(
+                    bookId = bookId,
+                    chapter = prepared.chapter,
+                    paragraphKey = prepared.paragraph.key,
+                    sourceHash = prepared.sourceHash,
+                    targetLang = prepared.target,
+                    engine = engine.key,
+                    model = prepared.tag,
+                    promptVersion = BILINGUAL_PROMPT_VERSION,
+                    glossaryVersion = BILINGUAL_GLOSSARY_VERSION,
+                    translation = out,
+                ),
+            )
+        }.onFailure { Log.w("BookNext", "双语译文写缓存失败", it) }
+    }
+
+    private fun accept(paragraph: BilingualParagraph, text: String) {
+        val out = text.trim()
+        if (out.isBlank()) return
+        _translations.update { it + (paragraph.key to out) }
+        _ui.update {
+            val done = it.done + 1
+            it.copy(
+                done = done,
+                status = if (queue.isEmpty()) null else "正在翻译 $done/${it.total} 段",
+                revision = it.revision + 1,
+            )
+        }
+    }
+
+    private suspend fun translateOne(paragraph: BilingualParagraph, engine: TrEngine, force: Boolean = false): String {
         val text = paragraph.text
         val target = Prompts.autoTarget(text, settings.bilingualTargetLang)
         val tag = modelTag(engine)
         val chapter = paragraph.key.substringBefore('|')
         val sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty()
-        if (bookId.isNotBlank()) {
+        if (bookId.isNotBlank() && !force) {
             runCatching {
                 store.get(
                     bookId, chapter, paragraph.key, target, engine.key, tag,
@@ -270,7 +634,8 @@ class BilingualViewModel @Inject constructor(
             }.getOrNull()?.translation?.takeIf { it.isNotBlank() }?.let { return it }
         }
         val key = AiCacheKeys.of("bilingual", text, target, engine.key + "/" + tag)
-        cache.get(key)?.let { return it }
+        if (!force) cache.get(key)?.let { return it }
+        notReady(engine)?.let { throw IllegalStateException(it) }
         val out = when (engine) {
             TrEngine.CLOUD, TrEngine.LOCAL -> {
                 val source = if (engine == TrEngine.LOCAL) AiSource.LOCAL else AiSource.CLOUD
@@ -314,6 +679,71 @@ class BilingualViewModel @Inject constructor(
             }.onFailure { Log.w("BookNext", "双语译文写缓存失败", it) }
         }
         return out
+    }
+
+    fun retranslate(paragraph: BilingualParagraph, engine: TrEngine) {
+        viewModelScope.launch {
+            _ui.update { it.copy(status = "正在用 ${engineLabel(engine)} 重翻这一段") }
+            runCatching { translateOne(paragraph, engine, force = true) }
+                .onSuccess { out ->
+                    if (out.isNotBlank()) {
+                        _translations.update { it + (paragraph.key to out) }
+                        _ui.update { it.copy(status = null, revision = it.revision + 1) }
+                        refreshCounts()
+                        Log.i("BookNext", "双语重翻完成：引擎=${engineLabel(engine)}，段落=${paragraph.key}")
+                    }
+                }
+                .onFailure {
+                    val msg = it.message ?: "重翻失败"
+                    _ui.update { it.copy(status = msg) }
+                    markFailed(paragraph, engine, msg)
+                    Log.w("BookNext", "双语重翻失败：$msg")
+                }
+        }
+    }
+
+    fun clearUnusable() {
+        viewModelScope.launch {
+            runCatching { store.clearUnusable(bookId) }
+            cache.clearKind("bilingual")
+            refreshCounts()
+        }
+    }
+
+    private suspend fun markFailed(paragraph: BilingualParagraph, engine: TrEngine, reason: String) {
+        if (bookId.isBlank()) return
+        val text = paragraph.text
+        val target = Prompts.autoTarget(text, settings.bilingualTargetLang)
+        val tag = modelTag(engine)
+        val chapter = paragraph.key.substringBefore('|')
+        val sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty()
+        runCatching {
+            if (store.get(bookId, chapter, paragraph.key, target, engine.key, tag, BILINGUAL_PROMPT_VERSION, BILINGUAL_GLOSSARY_VERSION) == null) {
+                store.put(
+                    BilingualTranslationEntity(
+                        bookId = bookId,
+                        chapter = chapter,
+                        paragraphKey = paragraph.key,
+                        sourceHash = sourceHash,
+                        targetLang = target,
+                        engine = engine.key,
+                        model = tag,
+                        promptVersion = BILINGUAL_PROMPT_VERSION,
+                        glossaryVersion = BILINGUAL_GLOSSARY_VERSION,
+                        translation = "",
+                        status = "failed",
+                    ),
+                )
+            }
+            refreshCounts()
+        }.onFailure { Log.w("BookNext", "记录双语失败状态失败：$reason", it) }
+    }
+
+    private suspend fun refreshCounts() {
+        if (bookId.isBlank()) return
+        val done = runCatching { store.countForBook(bookId) }.getOrDefault(0)
+        val bad = runCatching { store.countUnusable(bookId) }.getOrDefault(0)
+        _ui.update { it.copy(cacheCount = done, unusableCount = bad) }
     }
 
     private fun modelTag(engine: TrEngine): String = when (engine) {

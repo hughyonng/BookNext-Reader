@@ -53,8 +53,21 @@ interface BilingualTranslationDao {
     @Upsert
     suspend fun put(e: BilingualTranslationEntity)
 
-    @Query("SELECT COUNT(*) FROM bilingual_translations WHERE bookId=:bookId")
+    @Query("SELECT COUNT(*) FROM bilingual_translations WHERE bookId=:bookId AND status='done'")
     suspend fun countForBook(bookId: String): Int
+
+    @Query("SELECT COUNT(*) FROM bilingual_translations WHERE bookId=:bookId AND status!='done'")
+    suspend fun countUnusable(bookId: String): Int
+
+    @Query("DELETE FROM bilingual_translations WHERE bookId=:bookId AND status!='done'")
+    suspend fun clearUnusable(bookId: String)
+
+    @Query(
+        "UPDATE bilingual_translations SET status='expired', updatedAt=:now " +
+            "WHERE bookId=:bookId AND status='done' " +
+            "AND (promptVersion!=:promptVersion OR glossaryVersion!=:glossaryVersion)",
+    )
+    suspend fun expireOldVersions(bookId: String, promptVersion: Int, glossaryVersion: Int, now: Long)
 
     @Query("DELETE FROM bilingual_translations WHERE bookId=:bookId")
     suspend fun clearBook(bookId: String)

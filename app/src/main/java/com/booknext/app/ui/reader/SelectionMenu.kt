@@ -39,7 +39,8 @@ enum class MenuAction(val key: String, val label: String, val icon: ImageVector)
     AI("ai", "AI 解读", Icons.Default.AutoAwesome),
     QUOTE("quote", "金句卡片", Icons.Default.FormatQuote),
     PARAGRAPH("para", "选中本段", Icons.Default.ViewHeadline),
-    TTS("tts", "从这里朗读", Icons.Default.RecordVoiceOver);
+    TTS("tts", "从这里朗读", Icons.Default.RecordVoiceOver),
+    BILINGUAL_RETRANSLATE("retranslate", "换引擎重翻", Icons.Default.Refresh);
 
     companion object {
         fun byKey(k: String): MenuAction? = entries.firstOrNull { it.key == k }

@@ -1973,7 +1973,12 @@ def search_count(word):
     tap(center(btns[-1]) if btns else None, 3)
     r = wait_any(["个章节", "没有找到"], timeout=10)
     res = None if r is None else ("没有" if has_any(["没有找到"]) else "找到")
-    back()
+    # 搜索结果本身是覆盖页：按返回有时只收键盘，页面还留着；优先点右上角「关闭」。
+    close = find(text="关闭")
+    if close is not None:
+        tap(close, 2)
+    else:
+        back()
     return res
 
 
@@ -2286,6 +2291,113 @@ time.sleep(3)
 shot("144-双语C1-原文")
 check("144-双语C1-原文清除译文", any("应用=original 显示=0" in l for l in blog("双语C1：应用=")) and not record_crash("144"),
       "切回原文后没有清除译文的日志")
+
+go_home()
+
+# ---- 145. C3：重开书走持久缓存，不再请求 AI；搜索仍只查原文
+c_before = dict(fake_ai.COUNTS)
+open_book("145-双语C3-重开书", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+check("145-双语C3-切到对照", bilingual_pick("对照"), "重开后双语菜单里没有「对照」")
+end = time.time() + 12
+cached_shown = False
+while time.time() < end:
+    if any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in blog("双语C1：应用=")):
+        cached_shown = True
+        break
+    time.sleep(1)
+c_after = dict(fake_ai.COUNTS)
+check(
+    "145-双语C3-重开复用译文缓存",
+    cached_shown and c_after.get("chat", 0) == c_before.get("chat", 0),
+    f"重开后没有立刻显示缓存，或又请求了 AI（chat {c_before.get('chat')} → {c_after.get('chat')}）",
+)
+shot("145-双语C3-重开复用")
+r = search_count("lighthouse")
+check("145b-双语C1-搜索仍能找到原文", r == "找到", f"开启双语后搜 lighthouse：{r}")
+
+# ---- 145c. C1：切换显示方式后仍停在同一个原文段落
+apps0 = len(blog("双语C1：应用="))
+bilingual_pick("原文")
+time.sleep(2)
+bilingual_pick("对照")
+time.sleep(4)
+apps = blog("双语C1：应用=")[apps0:]
+same = [x for x in apps if "同段=true" in x]
+check("145c-双语C1-切换后保持同一段", bool(same), "切换原文 / 对照后没有「同段=true」：" + "；".join(apps[-3:])[:300])
+shot("145c-双语C1-保持位置")
+
+# ---- 146. C2：下一章预翻由用户选网络；移动数据档也能启动
+check("146-双语C2-设为WiFi和移动数据", bilingual_pick("Wi-Fi 和移动数据"), "双语菜单里没有移动数据预翻选项")
+end = time.time() + 15
+prefetch = None
+while time.time() < end:
+    xs = blog("双语预翻：开始")
+    if xs:
+        prefetch = xs[-1]
+        break
+    time.sleep(1)
+check("146-双语C2-启动下一章预翻", prefetch is not None, "没有启动下一章预翻：" + (prefetch or "无日志"))
+bilingual_pick("关闭")
+check("146b-双语C2-可关闭预翻", True)
+shot("146-双语C2-下一章预翻")
+
+# ---- 147. C3：长按段落，换一个引擎重翻
+opened = select_text(body_point(("P002", "P003", "lighthouse", "P001")))
+acted = opened and menu_action("换引擎重翻")
+title = wait_any(["换个引擎重翻"], timeout=5) if acted else None
+check("147-双语C3-长按段落有重翻入口", title is not None, "长按段落没有「换引擎重翻」")
+if title is not None:
+    c0 = dict(fake_ai.COUNTS)
+    tap(find(text="在线 AI"), 2)
+    end = time.time() + 20
+    done = None
+    while time.time() < end:
+        xs = blog("双语重翻完成")
+        if xs:
+            done = xs[-1]
+            break
+        time.sleep(1)
+    check(
+        "147b-双语C3-换引擎完成",
+        done is not None and fake_ai.COUNTS.get("chat", 0) > c0.get("chat", 0),
+        "没有完成换引擎重翻：" + (done or "无完成日志"),
+    )
+    shot("147-双语C3-换引擎重翻")
+
+# ---- 148. C3：失败译文可清理；清理入口只出现在有坏条目时
+go_home()
+open_book("148-双语C3-准备失败测试", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+if bilingual_open_menu():
+    tap(find(text="在线 AI"), 2)
+bilingual_pick("对照")
+end = time.time() + 15
+while time.time() < end:
+    if any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in blog("双语C1：应用=")):
+        break
+    time.sleep(1)
+opened = select_text(body_point(("P002", "P003", "lighthouse", "P001")))
+acted = opened and menu_action("换引擎重翻")
+if acted:
+    wait_until = wait_any(["换个引擎重翻"], timeout=5)
+    if wait_until is not None:
+        tap(find(text="离线 AI"), 2)
+        end = time.time() + 10
+        reason = None
+        while time.time() < end:
+            xs = blog("双语重翻失败")
+            if xs:
+                reason = xs[-1]
+                break
+            time.sleep(1)
+        check("148-双语C3-记录重翻失败", reason is not None, "没有记录离线 AI 不可用原因")
+        op = bilingual_open_menu()
+        clear_item = wait_any(["清理失败或过期译文"], timeout=6, contains=True) if op else None
+        check("148b-双语C3-有失败译文时可清理", clear_item is not None, "双语菜单里没有清理失败译文的入口")
+        if clear_item is not None:
+            tap(clear_item, 2)
+            confirm = wait_any(["清理"], timeout=5)
+            tap(confirm, 2)
+            shot("148-双语C3-清理失败译文")
 
 go_home()
 

@@ -94,6 +94,19 @@ class PromptsTest {
         assertEquals("再说一遍", f.last().content)
         assertEquals("user", f.last().role)
     }
+
+    @Test fun batchTranslationPromptAndParser() {
+        val m = Prompts.translateBatchMessages(listOf("One", "Two"), "zh-CN")
+        assertTrue(m[0].content.contains("<<<编号>>>"))
+        assertTrue(m[1].content.contains("<<<1>>>\nOne"))
+        assertTrue(m[1].content.contains("<<<2>>>\nTwo"))
+        assertEquals(
+            listOf("第一段", "第二段"),
+            Prompts.parseBatchTranslations("<<<1>>>\n第一段\n\n<<<2>>>\n第二段", 2),
+        )
+        assertNull(Prompts.parseBatchTranslations("<<<1>>>\n只有一段", 2))
+        assertNull(Prompts.parseBatchTranslations("<<<2>>>\n顺序不对\n<<<1>>>\n也不行", 2))
+    }
 }
 
 class SseParserTest {

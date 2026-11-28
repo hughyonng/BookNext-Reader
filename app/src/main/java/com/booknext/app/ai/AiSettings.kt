@@ -164,6 +164,11 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("bilingual.target", "auto") ?: "auto"
         set(v) { prefs.edit().putString("bilingual.target", v).apply() }
 
+    /** 下一章预翻网络：off / wifi / any（用户主动选择，默认关闭）。 */
+    var bilingualPrefetch: String
+        get() = prefs.getString("bilingual.prefetch", "off") ?: "off"
+        set(v) { prefs.edit().putString("bilingual.prefetch", v).apply() }
+
     /** 解读页的 AI 引擎：cloud（在线 AI）/ local（离线 AI），和 AI 读书各记各的 */
     var explainSource: String
         get() = prefs.getString("src.explain", "cloud") ?: "cloud"

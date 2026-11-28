@@ -9,7 +9,7 @@ import org.junit.Test
 
 class SelectionMenuTest {
     @Test fun defaultOrderAndNewActionsAppended() {
-        assertEquals(listOf("note", "copy", "translate", "ai", "quote", "para", "tts"), SelectionMenuPrefs.parseOrder(null).map { it.key })
+        assertEquals(listOf("note", "copy", "translate", "ai", "quote", "para", "tts", "retranslate"), SelectionMenuPrefs.parseOrder(null).map { it.key })
         val o = SelectionMenuPrefs.parseOrder("tts,copy,bogus,copy")
         assertEquals(MenuAction.TTS, o[0])
         assertEquals(MenuAction.COPY, o[1])

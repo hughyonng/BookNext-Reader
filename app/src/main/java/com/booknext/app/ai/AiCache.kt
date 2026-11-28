@@ -30,6 +30,9 @@ interface AiCacheDao {
     @Query("DELETE FROM ai_cache WHERE cacheKey = :key")
     suspend fun delete(key: String)
 
+    @Query("DELETE FROM ai_cache WHERE kind = :kind")
+    suspend fun clearKind(kind: String)
+
     @Query("DELETE FROM ai_cache")
     suspend fun clear()
 
@@ -63,6 +66,7 @@ class AiCache @Inject constructor(private val dao: AiCacheDao) {
         if (dao.count() > 600) dao.trim(500)
     }
     suspend fun remove(key: String) = dao.delete(key)
+    suspend fun clearKind(kind: String) = dao.clearKind(kind)
     suspend fun clear() = dao.clear()
     suspend fun count(): Int = dao.count()
 }

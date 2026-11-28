@@ -2115,5 +2115,32 @@ if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
 
 go_home()
 
+# ---- 150. C2：手动翻译本章 / 下一章，进度分开显示
+go_home()
+open_book("150-双语C2-手动翻译", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+if bilingual_open_menu():
+    tap(find(text="在线 AI"), 2)
+bilingual_pick("对照")
+time.sleep(3)
+check("150-双语C2-本页和下一章进度分开", wait_any(["本页翻译"], timeout=8, contains=True) is not None,
+      "顶栏没有单独的「本页翻译」进度")
+op = bilingual_open_menu()
+has_current = find(text="翻译本章") is not None if op else False
+has_next = find(text="翻译下一章") is not None if op else False
+check("150b-双语C2-有两个手动按钮", has_current and has_next, f"翻译本章={has_current}，翻译下一章={has_next}")
+if has_current:
+    tap(find(text="翻译本章"), 2)
+    cur = wait_any(["开始翻译本章"], timeout=8, contains=True)
+    check("150c-双语C2-开始翻译本章", cur is not None, "点翻译本章后没有开始")
+    shot("150-双语C2-翻译本章")
+if bilingual_open_menu():
+    if find(text="翻译下一章") is not None:
+        tap(find(text="翻译下一章"), 2)
+        nxt = wait_any(["开始预翻下一章"], timeout=8, contains=True)
+        check("150d-双语C2-开始预翻下一章", nxt is not None, "点翻译下一章后没有开始")
+        shot("150-双语C2-翻译下一章")
+
+go_home()
+
 
 finish()

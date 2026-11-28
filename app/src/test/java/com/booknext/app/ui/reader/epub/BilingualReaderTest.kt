@@ -97,7 +97,7 @@ class BilingualReaderTest {
             ),
             page.paragraphs.map { it.text },
         )
-        assertTrue(page.paragraphs.all { it.key.startsWith("chapter2.xhtml|") && it.key.contains("|prefetch-") })
+        assertTrue(page.paragraphs.all { it.key.startsWith("chapter2.xhtml|") && !it.key.contains("prefetch") })
         assertFalse(page.paragraphs.any { it.text.contains("Do not translate") })
     }
 

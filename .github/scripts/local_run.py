@@ -240,7 +240,9 @@ def run_smoke(only=""):
     rd = os.path.join(LOCAL, stamp)
     os.makedirs(os.path.join(rd, "debug"), exist_ok=True)
     shutil.copy(DEBUG_APK, os.path.join(rd, "debug", "BookNext-debug.apk"))
-    if os.path.exists(RELEASE_TEST_APK):
+    # 指定单项测试默认只装 debug；完整测试才同时验证 release。可用 INCLUDE_RELEASE=1 强制包含。
+    include_release = (not only) or os.environ.get("INCLUDE_RELEASE") == "1"
+    if include_release and os.path.exists(RELEASE_TEST_APK):
         os.makedirs(os.path.join(rd, "out"), exist_ok=True)
         shutil.copy(RELEASE_TEST_APK, os.path.join(rd, "out", "BookNext-x86_64.apk"))
     open(os.path.join(LOCAL, "latest.txt"), "w", encoding="utf-8").write(stamp + "\n")

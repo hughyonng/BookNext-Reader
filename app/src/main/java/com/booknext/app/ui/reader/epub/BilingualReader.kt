@@ -204,6 +204,10 @@ return JSON.stringify({key:b.getAttribute('data-bn-key')||'',text:text,page:(b.o
 }catch(e){return '{}';}})()
 """
 
+    /** 排版或 WebView 重新加载后，核对译文属性是否真的还挂在当前 DOM 上。 */
+    fun countAppliedJs(): String =
+        "(function(){return document.querySelectorAll('[data-bn-tr]').length;})()"
+
     fun parseParagraph(raw: String?): BilingualParagraph? {
         if (raw.isNullOrBlank() || raw == "null" || raw == "{}") return null
         val value = MiniJson.parseOrNull(raw)
@@ -256,8 +260,9 @@ function leaf(el){return !el.querySelector(sel);}
 function first(){var xs=d.querySelectorAll(sel);for(var i=0;i<xs.length;i++){var el=xs[i];if(!leaf(el)||el.closest('aside'))continue;var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth&&(el.textContent||'').trim())return el;}return null;}
 var anchor=first();var old=anchor?anchor.getBoundingClientRect():null;var beforeKey=anchor?(anchor.getAttribute('data-bn-key')||''):'';var n=0;
 var xs=d.querySelectorAll('[data-bn-key]');
-for(var i=0;i<xs.length;i++){var el=xs[i],key=el.getAttribute('data-bn-key')||'',tr=data[key];if(mode!=='original'&&tr){var cs=getComputedStyle(el);el.style.setProperty('--bn-fs',cs.fontSize);el.setAttribute('data-bn-tr',tr);n++;}else{el.removeAttribute('data-bn-tr');el.style.removeProperty('--bn-fs');}}
+for(var i=0;i<xs.length;i++){var el=xs[i],key=el.getAttribute('data-bn-key')||'',tr=data[key];if(mode!=='original'&&tr){var cs=getComputedStyle(el);el.style.setProperty('--bn-fs',cs.fontSize);el.setAttribute('data-bn-tr',tr);void el.offsetHeight;n++;}else{el.removeAttribute('data-bn-tr');el.style.removeProperty('--bn-fs');}}
 if(mode==='only')d.documentElement.classList.add('bn-only');else d.documentElement.classList.remove('bn-only');
+void (document.body&&document.body.offsetHeight);
 var moved=false;
 if(anchor&&old&&anchor.isConnected){var now=anchor.getBoundingClientRect();var se=d.scrollingElement||d.documentElement;
  var dx=now.left-old.left,dy=now.top-old.top;

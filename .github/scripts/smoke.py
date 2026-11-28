@@ -2091,9 +2091,11 @@ if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
     back()
 time.sleep(8)
 apps = blog("双语C1：应用=")[n0:]
+verify = [l for l in apps if "核对=" in l]
+shown_after = any(re.search(r"应用=dual 显示=[1-9]\d*.*核对=[1-9]\d*", l) for l in verify)
 check(
     "149-双语C1-切到滚动仍显示译文",
-    any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in apps),
+    shown_after,
     "切到上下滚动后没有重新注入译文：" + "；".join(apps[-3:])[:300],
 )
 shot("149-双语C1-上下滚动")

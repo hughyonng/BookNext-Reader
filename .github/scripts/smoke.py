@@ -258,6 +258,35 @@ def record_crash(name):
     return False
 
 
+def blog(tag):
+    """读取 App 写进 logcat 的诊断行。"""
+    return [l[l.find(tag):] for l in adb("logcat", "-d", "-s", "BookNext:I").splitlines() if tag in l]
+
+
+def search_count(word):
+    """阅读页搜索（只能输英文）：返回「找到」「没有」或 None（搜索框没出来）。"""
+    if not (show_toolbar() and tap(find(desc="搜索"))):
+        return None
+    field = wait_any(["搜索内容"], timeout=5)
+    if not field:
+        back()
+        return None
+    tap(field)
+    adb("shell", "input", "text", word)
+    time.sleep(1)
+    btns = [n for n in nodes() if n.get("text", "") == "搜索"]
+    tap(center(btns[-1]) if btns else None, 3)
+    r = wait_any(["个章节", "没有找到"], timeout=10)
+    res = None if r is None else ("没有" if has_any(["没有找到"]) else "找到")
+    # 搜索结果本身是覆盖页：按返回有时只收键盘，优先点右上角「关闭」。
+    close = find(text="关闭")
+    if close is not None:
+        tap(close, 2)
+    else:
+        back()
+    return res
+
+
 def check(name, ok, why="没有找到预期的界面", fatal=False):
     crashed = record_crash(name)
     shot(name)
@@ -509,6 +538,8 @@ else:
 
 # ================================================================ 2. 测试版：主界面
 print(adb("install", "-r", "-g", "debug/BookNext-debug.apk", timeout=240))
+# 本机反复测试时，卸载后系统可能从自动备份恢复旧数据；正式测试要求从未配置状态开始。
+adb("shell", "pm", "clear", PKG)
 adb("logcat", "-c")
 adb("logcat", "-b", "crash", "-c")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
@@ -1853,373 +1884,10 @@ go_home()
 open_book("126e-中文排版不变-EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], wait=30)
 go_home()
 
-# ================================================================ 9. 第 4 轮 C0：双语对照技术小样（只在测试版；131～139）
-# 用 Aa →「模式」页最下面的「双语小样（开发中）」给正文加假译文（「〔译〕BNTR 第 N 段 · …」，不联网），
-# 比较「候选一：属性+样式」和「候选二：插入节点」。App 每次改网页写一行「双语小样：…」，划线画好后写「划线核对（…）：…」，
-# 选中文字时写「选中文字：…含译文=…」，开始听书时写「听书开始：…含译文=…」，这里读日志判断。
-# 结论（两种候选各自哪几项过 / 不过）另存 smoke-out/131-双语小样结论.txt，给 C1 选方案用。
-PROBE_MODES = [("attr", "候选一：属性+样式"), ("node", "候选二：插入节点")]
-probe_report = []
-
-
-def blog(tag):
-    return [l[l.find(tag):] for l in adb("logcat", "-d", "-s", "BookNext:I").splitlines() if tag in l]
-
-
-def probe_lines_since(n0):
-    return blog("双语小样：")[n0:]
-
-
-def probe_best(lines):
-    """一次切换会给当前章和预加载的相邻章都写日志；段数最多的是当前打开的 Chapter One。"""
-    items = [x for x in (parse_probe(l) for l in lines) if x]
-    return max(items, key=lambda x: x["n"]) if items else None
-
-
-def parse_probe(line):
-    m = re.search(r"模式=(\w+) 仅译文=(\w+) 段落=(\d+) 清掉=(\d+) 用时=(\d+)ms 网页=(\S*) 恢复位置=(\S*) 同段=(\w+) 前=「(.*?)」 后=「(.*?)」 跨段：(.*)$", line)
-    if not m:
-        return None
-    k = ["mode", "only", "n", "removed", "ms", "page", "moved", "same", "before", "after", "cross"]
-    d = dict(zip(k, m.groups()))
-    for x in ("n", "removed", "ms"):
-        d[x] = int(d[x])
-    return d
-
-
-def parse_marks(line):
-    """划线核对（时机）：双语=… 条数=N 框=M 网页=… id「文字」偏差=d 屏幕内=v；…"""
-    m = re.search(r"划线核对（(.*?)）：双语=(\S+) 条数=(-?\d+) 框=(\d+) 网页=(\S*) ?(.*)$", line)
-    if not m:
-        return None
-    items = re.findall(r"(\S+?)「(.*?)」偏差=(\S+) 屏幕内=(\S+)", m.group(6))
-    return {"moment": m.group(1), "key": m.group(2), "n": int(m.group(3)), "items": items}
-
-
-def toggle_switch(label):
-    """点和 label 同一行的开关（Compose 的 Switch 在界面树里是 checkable 的节点）"""
-    n = find_node(text=label)
-    if n is None:
-        return False
-    y = center(n)[1]
-    best = None
-    for s in nodes():
-        if s.get("checkable") == "true":
-            sy = center(s)[1]
-            if abs(sy - y) < 90 and (best is None or abs(sy - y) < abs(center(best)[1] - y)):
-                best = s
-    if best is None:
-        return False
-    tap(center(best), 2)
-    return True
-
-
-def open_probe_panel():
-    """Aa →「模式」→ 滑到「双语小样（开发中）」"""
-    if not (show_toolbar() and tap(find(desc="Aa") or find(text="Aa"))):
-        return False
-    if not tap_text("模式"):
-        back()
-        return False
-    return scroll_find("候选二：插入节点", tries=12) is not None
-
-
-def probe_set(mode, only=False, wait=3):
-    """把双语小样改成 mode（off / attr / node）和 only（仅译文），关掉面板；返回这次新出现的「双语小样」日志"""
-    n0 = len(blog("双语小样："))
-    label = {"off": "不加译文", "attr": "候选一：属性+样式", "node": "候选二：插入节点"}[mode]
-    if not open_probe_panel():
-        return None
-    tap(find(text=label), 1.5)
-    if mode != "off":
-        sw = None
-        scroll_find("仅译文", tries=3)
-        n = find_node(text="仅译文")
-        if n is not None:
-            y = center(n)[1]
-            for s in nodes():
-                if s.get("checkable") == "true" and abs(center(s)[1] - y) < 90:
-                    sw = s
-        if sw is not None and (sw.get("checked") == "true") != only:
-            tap(center(sw), 1.5)
-    back()
-    time.sleep(wait)
-    hide_toolbar()
-    return probe_lines_since(n0)
-
-
-def last_sel_line(n0):
-    ls = blog("选中文字：")[n0:]
-    return ls[-1] if ls else None
-
-
-def flag(line, name):
-    m = re.search(name + r"=(true|false)", line or "")
-    return m.group(1) if m else None
-
-
-def search_count(word):
-    """阅读页搜索（只能输英文）：返回「找到」「没有」或 None（搜索框没出来）"""
-    if not (show_toolbar() and tap(find(desc="搜索"))):
-        return None
-    field = wait_any(["搜索内容"], timeout=5)
-    if not field:
-        back()
-        return None
-    tap(field)
-    adb("shell", "input", "text", word)
-    time.sleep(1)
-    btns = [n for n in nodes() if n.get("text", "") == "搜索"]
-    tap(center(btns[-1]) if btns else None, 3)
-    r = wait_any(["个章节", "没有找到"], timeout=10)
-    res = None if r is None else ("没有" if has_any(["没有找到"]) else "找到")
-    # 搜索结果本身是覆盖页：按返回有时只收键盘，页面还留着；优先点右上角「关闭」。
-    close = find(text="关闭")
-    if close is not None:
-        tap(close, 2)
-    else:
-        back()
-    return res
-
-
-def jump_chapter(label):
-    """当前阅读页 → 目录 → 指定章节；测试中途重开书后用来固定到双语示例第 1 章。"""
-    if not show_toolbar():
-        return False
-    if not tap(find(desc="目录") or find(text="目录"), 2):
-        return False
-    p = wait_any([label], timeout=8, contains=False)
-    if p is None:
-        back()
-        return False
-    tap(p, 4)
-    time.sleep(2)
-    return in_reader() or wait_any([label], timeout=5, contains=False) is not None
-
-
-def probe_open_clean(step, mode):
-    """从书架重开双语示例书并固定到 Chapter One，再应用指定候选。避免上一项停在搜索/设置/其它章节。"""
-    # 长按菜单可能挡住工具栏，单纯返回键有时会被 WebView 吃掉。强制结束进程既不删数据，也能清掉这些浮层。
-    adb("shell", "am", "force-stop", PKG)
-    time.sleep(2)
-    if not open_book(step, "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30, shoot=False):
-        return False
-    if not jump_chapter("Chapter One"):
-        return False
-    return mode == "off" or bool(probe_set(mode))
-
-
-go_home()
-open_book("131-打开双语示例书", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
-jump_chapter("Chapter One")
-BODY = ("P002", "P003", "lighthouse", "P001")
-for mode, label in PROBE_MODES:
-    tag = "候选一" if mode == "attr" else "候选二"
-    res = {"候选": label}
-    if not jump_chapter("Chapter One"):
-        check(f"131-{tag}-切到第一章", False, "目录里找不到 Chapter One")
-    # ---- ① 翻页模式下加译文：第 1 章约 228 段（220 段 + 小标题、列表、引用）
-    lines = probe_set(mode) or []
-    d = probe_best(lines)
-    err = [l for l in lines if "出错" in l]
-    shot(f"131-{tag}-翻页模式")
-    check(f"131-{tag}-加上译文", d is not None and d["n"] >= 200 and not err,
-          f"没有加译文的日志或段数不够：{(lines or ['（没有日志）'])[-1][:200]}")
-    # ---- ⑧ 一章约 200 段时的耗时
-    if d:
-        res["耗时"] = f"{d['n']} 段 {d['ms']} ms"
-        check(f"138-{tag}-200段耗时", d["ms"] < 1500, f"给 {d['n']} 段加译文用了 {d['ms']} ms（超过 1.5 秒）")
-        # ---- ② 跨两段的选区（App 脚本里选中再马上取消）：去掉译文后不能含译文；候选一连原始选区都不应含
-        res["跨段"] = d["cross"]
-        clean_ok = "去译文后含=false" in d["cross"]
-        raw_ok = "范围含译文=false" in d["cross"]
-        check(f"132-{tag}-跨段选区不含译文", clean_ok and (raw_ok or mode == "node"), f"跨段选区：{d['cross']}")
-    hide_toolbar()
-    for _ in range(2):
-        swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
-    check(f"131b-{tag}-翻页正常", in_reader() or not on_home(), "加译文后翻页离开了阅读页")
-    # ---- ⑤ 开 / 关前后阅读位置（屏幕上第一段原文）不变：先翻到中间页再切
-    n0 = len(blog("双语小样："))
-    off_lines = probe_set("off") or []
-    on_lines = probe_set(mode) or []
-    all_toggles = [parse_probe(l) for l in off_lines + on_lines if parse_probe(l)]
-    on_best = probe_best(on_lines)
-    visible_page = on_best["page"] if on_best else None
-    toggles = [x for x in all_toggles if visible_page is None or x["page"] == visible_page]
-    same = [x for x in toggles if x["moved"] in ("paged", "scroll")]
-    res["位置"] = "；".join(f"{x['mode']}:{x['before'][:12]}→{x['after'][:12]}({x['same']})" for x in toggles)
-    check(f"135-{tag}-开关前后同一段", bool(same) and all(x["same"] == "true" for x in same),
-          f"开 / 关双语后屏幕上第一段变了：{res['位置'][:240]}")
-    # ---- ② 长按选中原文：选区、所在段落、前文都不含译文
-    hide_toolbar()
-    s0 = len(blog("选中文字："))
-    ok = select_text(body_point(BODY))
-    ln = last_sel_line(s0)
-    res["长按选区"] = (ln or "（没选中）")[-160:]
-    check(f"132b-{tag}-长按选区不含译文", ok and ln is not None and flag(ln, "含译文") == "false" and flag(ln, "段落含译文") == "false"
-          and flag(ln, "前文含译文") == "false", f"长按后：{(ln or '没有选中文字的日志')[-200:]}")
-    if ok:
-        s1 = len(blog("选中文字："))
-        menu_action("选中本段")
-        time.sleep(1.5)
-        ln2 = last_sel_line(s1)
-        res["选中本段"] = (ln2 or "（日志没变）")[-160:]
-        check(f"132c-{tag}-选中本段不含译文", ln2 is None or flag(ln2, "含译文") == "false", f"选中本段后：{(ln2 or '')[-200:]}")
-        res["Readium定位前后文"] = flag(ln2 or ln, "定位前后文含译文")
-        # ---- ③ 开着双语时划线
-        m0 = len(blog("划线核对（"))
-        c = find(desc="黄 · 重点", contains=True)
-        tap(c, 3)
-        marks = [parse_marks(l) for l in blog("划线核对（")[m0:] if parse_marks(l)]
-        made = marks[-1] if marks else None
-        res["划线时"] = made
-        check(f"133-{tag}-开着双语划线", c is not None and made is not None and made["n"] >= 1,
-              "开着双语时划线后没有「划线核对」日志（或没找到黄色按钮）")
-        # 关掉双语：看 Readium 原来画的框偏了多少（重画前）、重画后对不对
-        m1 = len(blog("划线核对（"))
-        probe_set("off", wait=4)
-        after_off = [parse_marks(l) for l in blog("划线核对（")[m1:] if parse_marks(l)]
-        res["关掉双语"] = after_off
-        # 重开这本书：划线还在同一处原文
-        go_home()
-        m2 = len(blog("划线核对（"))
-        probe_open_clean(f"133b-{tag}-重开书", mode)
-        time.sleep(4)
-        reopen = [parse_marks(l) for l in blog("划线核对（")[m2:] if parse_marks(l)]
-        res["重开"] = reopen
-        texts_before = {i[0]: i[1] for i in (made["items"] if made else [])}
-        last = reopen[-1] if reopen else None
-        ok3 = last is not None and texts_before and all(
-            any(i[0] == k and i[1] == v for i in last["items"]) for k, v in texts_before.items() if v and v != "-")
-        check(f"133c-{tag}-关掉双语重开后划线还在原处", bool(ok3),
-              f"划线时 {texts_before}，重开后 {last['items'] if last else '（没有划线核对日志：划线可能不在当前页）'}")
-        # 原来的划线：再开双语，重画前 / 重画后各差多少
-        probe_set("off", wait=3)
-        m3 = len(blog("划线核对（"))
-        probe_set(mode, wait=4)
-        again = [parse_marks(l) for l in blog("划线核对（")[m3:] if parse_marks(l)]
-        res["再开双语"] = again
-        redrawn = [x for x in again if x["moment"] == "重画后"]
-        def off_ok(x):
-            ds = [float(i[2]) for i in x["items"] if i[2] not in ("-", "null")]
-            return bool(ds) and max(ds) <= 6
-        check(f"133d-{tag}-开双语后原来的划线画得对", bool(redrawn) and off_ok(redrawn[-1]),
-              f"开双语后划线核对：{[(x['moment'], x['items']) for x in again][:3]}")
-    else:
-        check(f"132c-{tag}-选中本段不含译文", False, "长按没出现菜单")
-    # ---- ④ 听书只读原文，当前句高亮正常
-    probe_open_clean(f"134-{tag}-听书前重开", mode)
-    h0 = len(blog("听书高亮："))
-    t0 = len(blog("听书开始："))
-    toolbar_tool(f"134-{tag}-听书面板", "听书", ["听书"], then_back=False)
-    time.sleep(8)
-    starts = blog("听书开始：")[t0:]
-    hl = blog("听书高亮：")[h0:]
-    res["听书"] = (starts[-1] if starts else "（没有听书开始日志）")[:120]
-    check(f"134-{tag}-听书只读原文", bool(starts) and "含译文=false" in starts[-1],
-          "没有「听书开始」日志（模拟器可能没有朗读引擎）" if not starts else starts[-1][:200])
-    seen = [l for l in hl if (re.search(r"画出=[1-9]", l) or "自己画=css" in l or "自己画=boxes" in l) and "屏幕内=true" in l]
-    check(f"134b-{tag}-听书高亮正常", bool(seen), "没有听书高亮日志（模拟器可能没有朗读引擎）" if not hl else hl[-1][:200])
-    tap_text("停止", desc_too=True)
-    back()
-    # ---- ⑥ 搜索只找原文：译文里才有的 BNTR 搜不到，原文里的 lighthouse 搜得到
-    probe_open_clean(f"136-{tag}-搜索前重开", mode)
-    r1 = search_count("BNTR")
-    r2 = search_count("lighthouse")
-    res["搜索"] = f"BNTR→{r1} lighthouse→{r2}"
-    check(f"136-{tag}-搜索只找原文", r1 == "没有" and r2 == "找到", f"搜索结果：{res['搜索']}")
-    # ---- ① 上下滚动模式下也显示在段后
-    if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
-        tap_text("排版")
-        n0 = len(blog("双语小样："))
-        sw = scroll_find("上下滚动", tries=6) and toggle_switch("上下滚动")
-        back()
-        time.sleep(5)
-        sl = [parse_probe(l) for l in probe_lines_since(n0) if parse_probe(l)]
-        shot(f"131c-{tag}-滚动模式")
-        check(f"131c-{tag}-滚动模式也加上译文", bool(sw) and any(x["n"] >= 200 for x in sl) and not record_crash("131c"),
-              "切到上下滚动后没有重新加译文的日志" if sw else "Aa 面板里找不到「上下滚动」开关")
-        hide_toolbar()
-        swipe(W // 2, int(H * 0.75), W // 2, int(H * 0.3))
-        record_crash(f"131c-{tag}-滚动")
-        if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
-            tap_text("排版")
-            if scroll_find("上下滚动", tries=6):
-                toggle_switch("上下滚动")
-            back()
-            time.sleep(4)
-    # ---- ⑨ 仅译文模式：长按会选中什么、能不能划线（只记录，不判对错；不闪退为通过）
-    reset_only = probe_open_clean(f"139-{tag}-仅译文前重开", mode)
-    lines = (probe_set(mode, only=True) or []) if reset_only else []
-    only_best = probe_best(lines)
-    shot(f"139-{tag}-仅译文")
-    s0 = len(blog("选中文字："))
-    long_press((W // 2, int(H * 0.45)))
-    time.sleep(2)
-    ln = last_sel_line(s0)
-    res["仅译文"] = {"日志": (only_best["page"] + " " + str(only_best["n"]) + " 段" if only_best else "（没有日志）"), "长按": (ln or "没有选中任何文字")[-160:],
-                   "出菜单": menu_open(2)}
-    check(f"139-{tag}-仅译文不闪退", bool(lines) and not record_crash("139"), "切「仅译文」没有日志或闪退")
-    adb("shell", "input", "tap", str(W // 2), str(int(H * 0.08)))
-    time.sleep(1)
-    probe_set("off")
-    probe_report.append(res)
-    # 两种候选之间：重开书，让划线、位置从干净状态开始
-    go_home()
-    probe_open_clean(f"131-{tag}-测完重开", mode)
-
-# ---- ⑦ 竖排 EPUB、TXT 转成的电子书、繁简转换后的书：加 / 去译文不出错、不闪退、能翻页
-go_home()
-for name, book, expect, swipe_dir in [("竖排", "vertical.epub", ["竖排测试书", "第一回"], "right"),
-                                      ("TXT", "txtsample.txt", ["txtsample", "第一章", "天下大势"], "left")]:
-    open_book(f"137-{name}-打开", book, expect, wait=30, shoot=False)
-    for mode, label in PROBE_MODES:
-        tag = "候选一" if mode == "attr" else "候选二"
-        lines = probe_set(mode) or []
-        d = next((parse_probe(l) for l in reversed(lines) if parse_probe(l)), None)
-        hide_toolbar()
-        if swipe_dir == "right":
-            swipe(int(W * 0.15), H // 2, int(W * 0.85), H // 2)
-        else:
-            swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
-        shot(f"137-{name}-{tag}")
-        check(f"137-{name}-{tag}", d is not None and d["n"] > 0 and not any("出错" in l for l in lines) and not record_crash("137"),
-              f"{name}：{(lines or ['（没有加译文的日志）'])[-1][:200]}")
-        probe_set("off")
-    go_home()
-# 繁简转换后的书
-open_book("137-繁简-打开", "trad.epub", ["繁體測試書", "圖書館", "第一章", "图书馆"], wait=30, shoot=False)
-if wait_any(["这本书是繁体，要转成简体吗？"], timeout=6):
-    tap_text("不用了")
-converted = False
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
-    p = scroll_find("转简体", tries=4)
-    if p:
-        tap(p, 2)
-        end = time.time() + 30
-        while time.time() < end and has_any(["转简体"]):
-            time.sleep(2)
-        converted = True
-    back()
-time.sleep(4)
-for mode, label in PROBE_MODES:
-    tag = "候选一" if mode == "attr" else "候选二"
-    lines = probe_set(mode) or []
-    d = next((parse_probe(l) for l in reversed(lines) if parse_probe(l)), None)
-    shot(f"137-繁简转换后-{tag}")
-    check(f"137-繁简转换后-{tag}", converted and d is not None and d["n"] > 0 and not record_crash("137"),
-          "没转成简体" if not converted else f"{(lines or ['（没有加译文的日志）'])[-1][:200]}")
-    probe_set("off")
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
-    tap(scroll_find("原文", tries=4), 3)
-    time.sleep(5)
-    if has_any(["转简体"]):
-        back()
-go_home()
-with open(f"{OUT}/131-双语小样结论.txt", "w") as f:
-    for r in probe_report:
-        f.write(json.dumps(r, ensure_ascii=False, indent=1) + "\n\n")
-print("双语小样两种候选的记录：", json.dumps(probe_report, ensure_ascii=False)[:3000], flush=True)
+# ----------------------------------------------------------------
+# 第 4 轮 C0 技术对比（131～139）已完成并归档到 apk\screens82\c0-legacy-smoke.txt。
+# 日常和正式测试不再运行候选二；当前正式实现和 140～148 都只测候选一。
+# ----------------------------------------------------------------
 
 # ================================================================ 10. C1 双语正式功能（候选一）
 def bilingual_open_menu():
@@ -2398,6 +2066,40 @@ if acted:
             confirm = wait_any(["清理"], timeout=5)
             tap(confirm, 2)
             shot("148-双语C3-清理失败译文")
+
+go_home()
+
+# ---- 149. C1：切到上下滚动后，正式译文会重新注入
+go_home()
+open_book("149-双语C1-切到滚动", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+if bilingual_open_menu():
+    tap(find(text="在线 AI"), 2)
+bilingual_pick("对照")
+end = time.time() + 90
+while time.time() < end:
+    if blog("双语翻译完成："):
+        break
+    time.sleep(1)
+n0 = len(blog("双语C1：应用="))
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    if tap_text("排版"):
+        p = scroll_find("上下滚动", tries=6)
+        if p is not None:
+            tap(p, 2)
+    back()
+time.sleep(8)
+apps = blog("双语C1：应用=")[n0:]
+check(
+    "149-双语C1-切到滚动仍显示译文",
+    any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in apps),
+    "切到上下滚动后没有重新注入译文：" + "；".join(apps[-3:])[:300],
+)
+shot("149-双语C1-上下滚动")
+if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    if tap_text("排版"):
+        scroll_find("翻页", tries=6)
+        tap(find(text="翻页"), 2)
+    back()
 
 go_home()
 

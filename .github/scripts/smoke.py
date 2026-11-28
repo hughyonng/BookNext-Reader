@@ -496,6 +496,8 @@ if os.path.exists(REL_APK):
     check("00-正式版-启动到书架", wait_any(["书架还是空的", "导入书"], timeout=45) is not None and on_home(), fatal=True)
     if failures:
         finish()
+    # 首次安装正式版后，模拟器还要做 dex 校验和布局预热；过早点击会触发假 ANR。
+    time.sleep(10)
     # 正式版没有 debug_import_name，用「用其他应用打开」（content://）
     remote = "/sdcard/Download/sample.epub"
     adb("push", "samples/sample.epub", remote)
@@ -517,7 +519,7 @@ if os.path.exists(REL_APK):
             o = adb("shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-t", "application/epub+zip", "-d", uri,
                     "--grant-read-uri-permission", "-n", f"{PKG}/.MainActivity")
             print("00b am start：", (o or "").strip()[:400])
-            time.sleep(10)
+            time.sleep(15)
         view_epub()
         ok = show_toolbar()
         if not ok:

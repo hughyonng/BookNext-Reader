@@ -714,21 +714,44 @@ fun EpubReaderScreen(
         if (bilingual == null) return@LaunchedEffect
         delay(350)
         val root = epubContainerRef ?: return@LaunchedEffect
-        val web = currentWebView(root) ?: return@LaunchedEffect
-        runCatching {
-            val raw = evalInWebView(web, BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations))
+        val apply = {
+            BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations)
+        }
+        // 翻页模式下容器里可能同时有前/中/后几个 WebView。显示模式必须全部同步，
+        // 否则用户看到的页面可能没收到「仅译文」而隐藏前一个页面收到了。
+        allWebViews(root).forEach { web ->
+            runCatching { evalInWebView(web, apply()) }
+                .onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
+        }
+        delay(100)
+        repeat(3) { attempt ->
+            val web = currentWebView(root) ?: return@LaunchedEffect
+            val raw = runCatching {
+                evalInWebView(web, apply())
+            }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }.getOrNull()
+            delay(300)
+            val still = runCatching { evalInWebView(web, BilingualReader.countAppliedJs()) }.getOrNull()
+            val count = still?.toIntOrNull() ?: 0
+            val onlyOk = if (
+                bilingualUi.mode == BilingualMode.ONLY_TRANSLATION && count > 0
+            ) {
+                runCatching { evalInWebView(web, BilingualReader.verifyOnlyTranslationJs()) }.getOrNull()
+            } else null
             if (com.booknext.app.BuildConfig.DEBUG) {
                 val j = parseJsJson(raw)
-                delay(300)
-                val still = runCatching { evalInWebView(web, BilingualReader.countAppliedJs()) }.getOrNull()
                 android.util.Log.i(
                     "BookNext",
                     "双语C1：应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} " +
-                        "引擎=${bilingualUi.engineLabel} 同段=${j?.get("same")} 核对=${still ?: "?"} " +
+                        "引擎=${bilingualUi.engineLabel} 同段=${j?.get("same")} 核对=$count 尝试=${attempt + 1} " +
+                        (onlyOk?.let { "仅译文核对=$it " } ?: "") +
                         "前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"}",
                 )
             }
-        }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
+            if (bilingualUi.mode == BilingualMode.ORIGINAL || bilingualTranslations.isEmpty() || count > 0) {
+                return@LaunchedEffect
+            }
+            delay(250)
+        }
     }
     LaunchedEffect(
         bilingualUi.mode,

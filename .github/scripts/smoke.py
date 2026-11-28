@@ -1955,6 +1955,14 @@ time.sleep(4)
 shot("143-双语C1-仅译文")
 check("143-双语C1-仅译文正常", any("应用=only" in l for l in blog("双语C1：应用：") + blog("双语C1：应用=")) and not record_crash("143"),
       "切到仅译文后没有应用日志或闪退")
+end = time.time() + 8
+only_ok = False
+while time.time() < end:
+    if any("仅译文核对={\"on\":true" in l and '"ok":true' in l for l in blog("双语C1：应用=only")):
+        only_ok = True
+        break
+    time.sleep(1)
+check("143b-双语C1-仅译文确实隐藏原文", only_ok, "仅译文模式下原文仍然可见")
 
 check("144-双语C1-切回原文", bilingual_pick("原文"), "双语菜单里没有「原文」")
 time.sleep(3)

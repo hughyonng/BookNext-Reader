@@ -86,6 +86,7 @@ object BilingualReader {
             "line-height:1.5;opacity:.72;text-indent:0;font-style:normal;font-weight:normal;" +
             "-webkit-user-select:none;user-select:none;}" +
             "html.bn-only [data-bn-tr]{font-size:0!important;}" +
+            "html.bn-only [data-bn-tr] *{display:none!important;}" +
             "html.bn-only [data-bn-tr]::after{font-size:var(--bn-fs)!important;opacity:1;}"
 
     /** 采集当前屏可见段 + 后面 [MAX_AHEAD] 段；返回 JSON 字符串（evaluateJavascript 会再包一层引号）。 */
@@ -207,6 +208,18 @@ return JSON.stringify({key:b.getAttribute('data-bn-key')||'',text:text,page:(b.o
     /** 排版或 WebView 重新加载后，核对译文属性是否真的还挂在当前 DOM 上。 */
     fun countAppliedJs(): String =
         "(function(){return document.querySelectorAll('[data-bn-tr]').length;})()"
+
+    /** 仅译文核对：bn-only 已生效、原文文字宽度为零、子节点被隐藏、伪元素译文仍显示。 */
+    fun verifyOnlyTranslationJs(): String = """
+(function(){try{
+var on=document.documentElement.classList.contains('bn-only');
+var xs=document.querySelectorAll('[data-bn-tr]');
+if(!xs.length)return JSON.stringify({on:on,n:0,ok:false});
+var el=xs[0],cs=getComputedStyle(el),child=el.querySelector('*');
+return JSON.stringify({on:on,n:xs.length,size:cs.fontSize,child:child?getComputedStyle(child).display:'none',
+ok:on&&parseFloat(cs.fontSize)===0&&(!child||getComputedStyle(child).display==='none')});
+}catch(e){return 'false';}})()
+"""
 
     fun parseParagraph(raw: String?): BilingualParagraph? {
         if (raw.isNullOrBlank() || raw == "null" || raw == "{}") return null

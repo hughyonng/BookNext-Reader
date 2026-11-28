@@ -418,12 +418,19 @@ if(hit){var b=it.range.getBoundingClientRect();return JSON.stringify({id:it.deco
 return JSON.stringify({dbg:'miss '+Math.round(x)+','+Math.round(y)+' n='+g.items.length+' '+JSON.stringify(dbg.slice(0,3))});}catch(e){return JSON.stringify({dbg:'err '+e});}})($x,$y)
 """
 
-/** 直接在当前页的 WebView 里执行脚本（和轮询选区用的是同一个 WebView） */
+/** 在 Readium 当前可见的 HTML 资源里执行脚本 */
 private var epubContainerRef: android.view.View? = null
 private suspend fun evalInPage(script: String): String? {
-    val root = epubContainerRef ?: return null
-    val wv = currentWebView(root) ?: return null
-    return evalInWebView(wv, script)
+    return evalInCurrentEpubResource(script)
+}
+
+/**
+ * 在 Readium 当前可见的 HTML resource 上执行脚本。
+ * 翻页模式会预加载前后页，不能从 View 树里按面积或子 View 顺序猜“当前页”。
+ */
+private suspend fun evalInCurrentEpubResource(script: String): String? {
+    val navigator = epubNavigatorRef ?: return null
+    return runCatching { navigator.evaluateJavascript(script) }.getOrNull()
 }
 
 private suspend fun evalInWebView(wv: WebView, script: String): String? {
@@ -741,35 +748,29 @@ fun EpubReaderScreen(
     ) {
         if (bilingual == null) return@LaunchedEffect
         delay(350)
-        val root = epubContainerRef ?: return@LaunchedEffect
         val apply = {
             BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations)
         }
-        // 翻页模式下容器里可能同时有前/中/后几个 WebView。显示模式必须全部同步，
-        // 否则用户看到的页面可能没收到「仅译文」而隐藏前一个页面收到了。
-        allWebViews(root).forEach { web ->
-            runCatching { evalInWebView(web, apply()) }
-                .onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
-        }
-        delay(100)
+        // Readium 知道当前可见的 HTML resource；翻页预加载页不要在这里猜。
+        // 新页面加载后会由 onPageLoaded → navReady 再触发一次。
         var onlyVerified = false
         repeat(3) { attempt ->
-            val web = currentWebView(root) ?: return@LaunchedEffect
             val raw = runCatching {
-                evalInWebView(web, apply())
+                evalInCurrentEpubResource(apply())
             }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }.getOrNull()
             delay(300)
-            val still = runCatching { evalInWebView(web, BilingualReader.countAppliedJs()) }.getOrNull()
+            val still = evalInCurrentEpubResource(BilingualReader.countAppliedJs())
             val count = still?.toIntOrNull() ?: 0
-            val onlyOk = if (
+            val onlyRaw = if (
                 bilingualUi.mode == BilingualMode.ONLY_TRANSLATION && count > 0
             ) {
-                runCatching { evalInWebView(web, BilingualReader.verifyOnlyTranslationJs()) }.getOrNull()
+                evalInCurrentEpubResource(BilingualReader.verifyOnlyTranslationJs())
             } else null
+            val onlyOk = parseJsJson(onlyRaw)?.get("ok") == true
             if (
                 bilingualUi.mode == BilingualMode.ONLY_TRANSLATION &&
                 count > 0 &&
-                onlyOk?.contains("\"ok\":true") == true
+                onlyOk
             ) {
                 onlyVerified = true
             }
@@ -778,9 +779,12 @@ fun EpubReaderScreen(
                 android.util.Log.i(
                     "BookNext",
                     "双语C1：应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} " +
-                        "引擎=${bilingualUi.engineLabel} 同段=${j?.get("same")} 核对=$count 尝试=${attempt + 1} " +
-                        (onlyOk?.let { "仅译文核对=$it " } ?: "") +
-                        "前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"}",
+                        "已编号=${j?.get("keyed") ?: 0} 有译文=${j?.get("withTr") ?: 0} " +
+                        "地址=${MiniJson.str(j?.get("href")) ?: "?"} 引擎=${bilingualUi.engineLabel} " +
+                        "同段=${j?.get("same")} 核对=$count 尝试=${attempt + 1} " +
+                        (onlyRaw?.let { "仅译文核对=$it " } ?: "") +
+                        "前段=${MiniJson.str(j?.get("before")) ?: "?"} 后段=${MiniJson.str(j?.get("after")) ?: "?"} " +
+                        "定位=${epubNavigatorRef?.currentLocator?.value?.href}",
                 )
             }
             if (bilingualUi.mode == BilingualMode.ORIGINAL || bilingualTranslations.isEmpty()) {
@@ -809,9 +813,7 @@ fun EpubReaderScreen(
     ) {
         if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
         delay(350)
-        val root = epubContainerRef ?: return@LaunchedEffect
-        val web = currentWebView(root) ?: return@LaunchedEffect
-        val raw = runCatching { evalInWebView(web, BilingualReader.collectJs()) }.getOrNull()
+        val raw = evalInCurrentEpubResource(BilingualReader.collectJs())
         BilingualReader.parseCollected(raw)?.let {
             if (com.booknext.app.BuildConfig.DEBUG) android.util.Log.i("BookNext", "双语C1：采集 网页=${it.page} 段数=${it.paragraphs.size}")
             bilingual.request(it)

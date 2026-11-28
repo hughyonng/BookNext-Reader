@@ -19,6 +19,11 @@ class BilingualReaderTest {
     }
 
     @Test
+    fun aiFirstBatchShowsAfterTwoParagraphs() {
+        assertEquals(2, BilingualReader.AI_BATCH_SIZE)
+    }
+
+    @Test
     fun collectScriptTargetsVisibleAndNextThirtyBlocks() {
         val js = BilingualReader.collectJs()
         assertTrue(js.contains("querySelectorAll(sel)"))
@@ -42,6 +47,7 @@ class BilingualReaderTest {
         assertTrue(js.contains("classList.add('bn-only')"))
         assertTrue(js.contains("html.bn-only"))
         assertTrue(js.contains("html.bn-only [data-bn-tr] *{display:none!important;}"))
+        assertTrue("重复注入前先撤销 bn-only，再测量原文字号", js.contains("d.documentElement.classList.remove('bn-only');"))
     }
 
     @Test
@@ -119,5 +125,8 @@ class BilingualReaderTest {
         assertTrue(js.contains("beforeKey"))
         assertTrue(js.contains("afterKey"))
         assertTrue(js.contains("same:beforeKey===afterKey"))
+        assertTrue(js.contains("href:location.href"))
+        assertTrue(js.contains("keyed:d.querySelectorAll('[data-bn-key]').length"))
+        assertTrue(js.contains("withTr:d.querySelectorAll('[data-bn-tr]').length"))
     }
 }

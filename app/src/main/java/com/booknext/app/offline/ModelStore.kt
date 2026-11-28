@@ -188,7 +188,12 @@ abstract class ModelStore<M : ModelSpec>(
             throw ImportRejected(ModelImport.verify(file.size, "", model) ?: "文件大小不对")
         }
         val free = freeBytes()
-        if (free < model.sizeBytes) Log.w("BookNext", "模型导入：剩余空间 ${ModelSizes.gbText(free)} 可能不够复制 ${model.sizeText}")
+        val need = (model.sizeBytes + model.sizeBytes / 2).coerceAtLeast(model.sizeBytes)
+        if (free < need) {
+            throw ImportRejected(
+                "剩余空间不足：导入 ${model.label} 建议至少留 ${ModelSizes.gbText(need)}，现在只有 ${ModelSizes.gbText(free)}。没有开始复制。",
+            )
+        }
         setState(model, ModelState.Importing(0, model.sizeBytes, file.name))
         tmp.delete()
         val input = ctx.contentResolver.openInputStream(Uri.parse(file.uri)) ?: throw IOException("打不开这个文件")

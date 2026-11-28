@@ -1870,6 +1870,12 @@ def probe_lines_since(n0):
     return blog("双语小样：")[n0:]
 
 
+def probe_best(lines):
+    """一次切换会给当前章和预加载的相邻章都写日志；段数最多的是当前打开的 Chapter One。"""
+    items = [x for x in (parse_probe(l) for l in lines) if x]
+    return max(items, key=lambda x: x["n"]) if items else None
+
+
 def parse_probe(line):
     m = re.search(r"模式=(\w+) 仅译文=(\w+) 段落=(\d+) 清掉=(\d+) 用时=(\d+)ms 网页=(\S*) 恢复位置=(\S*) 同段=(\w+) 前=「(.*?)」 后=「(.*?)」 跨段：(.*)$", line)
     if not m:
@@ -1988,7 +1994,9 @@ def jump_chapter(label):
 
 def probe_open_clean(step, mode):
     """从书架重开双语示例书并固定到 Chapter One，再应用指定候选。避免上一项停在搜索/设置/其它章节。"""
-    go_home()
+    # 长按菜单可能挡住工具栏，单纯返回键有时会被 WebView 吃掉。强制结束进程既不删数据，也能清掉这些浮层。
+    adb("shell", "am", "force-stop", PKG)
+    time.sleep(2)
     if not open_book(step, "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30, shoot=False):
         return False
     if not jump_chapter("Chapter One"):
@@ -2007,7 +2015,7 @@ for mode, label in PROBE_MODES:
         check(f"131-{tag}-切到第一章", False, "目录里找不到 Chapter One")
     # ---- ① 翻页模式下加译文：第 1 章约 228 段（220 段 + 小标题、列表、引用）
     lines = probe_set(mode) or []
-    d = next((parse_probe(l) for l in reversed(lines) if parse_probe(l)), None)
+    d = probe_best(lines)
     err = [l for l in lines if "出错" in l]
     shot(f"131-{tag}-翻页模式")
     check(f"131-{tag}-加上译文", d is not None and d["n"] >= 200 and not err,
@@ -2029,7 +2037,10 @@ for mode, label in PROBE_MODES:
     n0 = len(blog("双语小样："))
     off_lines = probe_set("off") or []
     on_lines = probe_set(mode) or []
-    toggles = [parse_probe(l) for l in off_lines + on_lines if parse_probe(l)]
+    all_toggles = [parse_probe(l) for l in off_lines + on_lines if parse_probe(l)]
+    on_best = probe_best(on_lines)
+    visible_page = on_best["page"] if on_best else None
+    toggles = [x for x in all_toggles if visible_page is None or x["page"] == visible_page]
     same = [x for x in toggles if x["moved"] in ("paged", "scroll")]
     res["位置"] = "；".join(f"{x['mode']}:{x['before'][:12]}→{x['after'][:12]}({x['same']})" for x in toggles)
     check(f"135-{tag}-开关前后同一段", bool(same) and all(x["same"] == "true" for x in same),
@@ -2067,7 +2078,7 @@ for mode, label in PROBE_MODES:
         # 重开这本书：划线还在同一处原文
         go_home()
         m2 = len(blog("划线核对（"))
-        open_book(f"133b-{tag}-重开书", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30, shoot=False)
+        probe_open_clean(f"133b-{tag}-重开书", mode)
         time.sleep(4)
         reopen = [parse_marks(l) for l in blog("划线核对（")[m2:] if parse_marks(l)]
         res["重开"] = reopen
@@ -2078,6 +2089,7 @@ for mode, label in PROBE_MODES:
         check(f"133c-{tag}-关掉双语重开后划线还在原处", bool(ok3),
               f"划线时 {texts_before}，重开后 {last['items'] if last else '（没有划线核对日志：划线可能不在当前页）'}")
         # 原来的划线：再开双语，重画前 / 重画后各差多少
+        probe_set("off", wait=3)
         m3 = len(blog("划线核对（"))
         probe_set(mode, wait=4)
         again = [parse_marks(l) for l in blog("划线核对（")[m3:] if parse_marks(l)]
@@ -2134,12 +2146,13 @@ for mode, label in PROBE_MODES:
     # ---- ⑨ 仅译文模式：长按会选中什么、能不能划线（只记录，不判对错；不闪退为通过）
     reset_only = probe_open_clean(f"139-{tag}-仅译文前重开", mode)
     lines = (probe_set(mode, only=True) or []) if reset_only else []
+    only_best = probe_best(lines)
     shot(f"139-{tag}-仅译文")
     s0 = len(blog("选中文字："))
     long_press((W // 2, int(H * 0.45)))
     time.sleep(2)
     ln = last_sel_line(s0)
-    res["仅译文"] = {"日志": (lines[-1][:120] if lines else "（没有日志）"), "长按": (ln or "没有选中任何文字")[-160:],
+    res["仅译文"] = {"日志": (only_best["page"] + " " + str(only_best["n"]) + " 段" if only_best else "（没有日志）"), "长按": (ln or "没有选中任何文字")[-160:],
                    "出菜单": menu_open(2)}
     check(f"139-{tag}-仅译文不闪退", bool(lines) and not record_crash("139"), "切「仅译文」没有日志或闪退")
     adb("shell", "input", "tap", str(W // 2), str(int(H * 0.08)))
@@ -2148,7 +2161,7 @@ for mode, label in PROBE_MODES:
     probe_report.append(res)
     # 两种候选之间：重开书，让划线、位置从干净状态开始
     go_home()
-    open_book(f"131-{tag}-测完重开", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30, shoot=False)
+    probe_open_clean(f"131-{tag}-测完重开", mode)
 
 # ---- ⑦ 竖排 EPUB、TXT 转成的电子书、繁简转换后的书：加 / 去译文不出错、不闪退、能翻页
 go_home()

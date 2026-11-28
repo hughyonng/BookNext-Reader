@@ -1971,12 +1971,40 @@ def search_count(word):
     return res
 
 
+def jump_chapter(label):
+    """当前阅读页 → 目录 → 指定章节；测试中途重开书后用来固定到双语示例第 1 章。"""
+    if not show_toolbar():
+        return False
+    if not tap(find(desc="目录") or find(text="目录"), 2):
+        return False
+    p = wait_any([label], timeout=8, contains=False)
+    if p is None:
+        back()
+        return False
+    tap(p, 4)
+    time.sleep(2)
+    return in_reader() or wait_any([label], timeout=5, contains=False) is not None
+
+
+def probe_open_clean(step, mode):
+    """从书架重开双语示例书并固定到 Chapter One，再应用指定候选。避免上一项停在搜索/设置/其它章节。"""
+    go_home()
+    if not open_book(step, "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30, shoot=False):
+        return False
+    if not jump_chapter("Chapter One"):
+        return False
+    return mode == "off" or bool(probe_set(mode))
+
+
 go_home()
 open_book("131-打开双语示例书", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+jump_chapter("Chapter One")
 BODY = ("P002", "P003", "lighthouse", "P001")
 for mode, label in PROBE_MODES:
     tag = "候选一" if mode == "attr" else "候选二"
     res = {"候选": label}
+    if not jump_chapter("Chapter One"):
+        check(f"131-{tag}-切到第一章", False, "目录里找不到 Chapter One")
     # ---- ① 翻页模式下加译文：第 1 章约 228 段（220 段 + 小标题、列表、引用）
     lines = probe_set(mode) or []
     d = next((parse_probe(l) for l in reversed(lines) if parse_probe(l)), None)
@@ -2063,6 +2091,7 @@ for mode, label in PROBE_MODES:
     else:
         check(f"132c-{tag}-选中本段不含译文", False, "长按没出现菜单")
     # ---- ④ 听书只读原文，当前句高亮正常
+    probe_open_clean(f"134-{tag}-听书前重开", mode)
     h0 = len(blog("听书高亮："))
     t0 = len(blog("听书开始："))
     toolbar_tool(f"134-{tag}-听书面板", "听书", ["听书"], then_back=False)
@@ -2077,6 +2106,7 @@ for mode, label in PROBE_MODES:
     tap_text("停止", desc_too=True)
     back()
     # ---- ⑥ 搜索只找原文：译文里才有的 BNTR 搜不到，原文里的 lighthouse 搜得到
+    probe_open_clean(f"136-{tag}-搜索前重开", mode)
     r1 = search_count("BNTR")
     r2 = search_count("lighthouse")
     res["搜索"] = f"BNTR→{r1} lighthouse→{r2}"
@@ -2102,7 +2132,8 @@ for mode, label in PROBE_MODES:
             back()
             time.sleep(4)
     # ---- ⑨ 仅译文模式：长按会选中什么、能不能划线（只记录，不判对错；不闪退为通过）
-    lines = probe_set(mode, only=True) or []
+    reset_only = probe_open_clean(f"139-{tag}-仅译文前重开", mode)
+    lines = (probe_set(mode, only=True) or []) if reset_only else []
     shot(f"139-{tag}-仅译文")
     s0 = len(blog("选中文字："))
     long_press((W // 2, int(H * 0.45)))

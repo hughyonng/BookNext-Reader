@@ -41,6 +41,7 @@ class BilingualReaderTest {
         val js = BilingualReader.applyJs(BilingualMode.ONLY_TRANSLATION, emptyMap())
         assertTrue(js.contains("classList.add('bn-only')"))
         assertTrue(js.contains("html.bn-only"))
+        assertTrue(js.contains("html.bn-only [data-bn-tr] *{display:none!important;}"))
     }
 
     @Test

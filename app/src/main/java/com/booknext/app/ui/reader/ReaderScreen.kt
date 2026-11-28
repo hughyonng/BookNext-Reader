@@ -18,6 +18,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.booknext.app.pdf.reflow.ReflowLayout
 import com.booknext.app.ui.common.BookAccent
 import com.booknext.app.ui.reader.epub.EpubReaderScreen
+import com.booknext.app.ui.reader.epub.BilingualViewModel
 import com.booknext.app.ui.reader.html.HtmlReaderScreen
 import com.booknext.app.ui.reader.look.Fonts
 import com.booknext.app.ui.reader.look.ReadThemes
@@ -35,6 +36,7 @@ fun ReaderScreen(
     viewModel: ReaderViewModel = hiltViewModel(),
     assistant: AssistantViewModel = hiltViewModel(),
     aiBook: AiBookViewModel = hiltViewModel(),
+    bilingual: BilingualViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
     val book by viewModel.book.collectAsState()
@@ -106,6 +108,7 @@ fun ReaderScreen(
         viewModel.loadBook(bookId)
         viewModel.loadAnnotations(bookId)
         viewModel.loadSessions(bookId)
+        bilingual.open(bookId)
         activity?.let { viewModel.setActivity(it) }
     }
     LaunchedEffect(message) {
@@ -328,6 +331,7 @@ fun ReaderScreen(
                                     onNoteClick = { showNoteDialog = true },
                                     onTextLongPress = { text -> selectedText = text; selectedLocator = "epub_sel" },
                                     readerBgColor = bgHex,
+                                    bilingual = bilingual,
                                 )
                             }
                         }

@@ -55,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.epub.EpubPreferences
@@ -396,6 +397,10 @@ private var epubContainerRef: android.view.View? = null
 private suspend fun evalInPage(script: String): String? {
     val root = epubContainerRef ?: return null
     val wv = currentWebView(root) ?: return null
+    return evalInWebView(wv, script)
+}
+
+private suspend fun evalInWebView(wv: WebView, script: String): String? {
     return kotlinx.coroutines.suspendCancellableCoroutine { c ->
         wv.evaluateJavascript(script) { r -> if (c.isActive) c.resumeWith(Result.success(r)) }
     }
@@ -558,6 +563,7 @@ fun EpubReaderScreen(
     showProgressBar: Boolean = false,
     /** 记住章内位置用的键（同一本书的原文和繁简转换后共用；PDF 电子书形态单独一个） */
     positionKey: String = "",
+    bilingual: BilingualViewModel? = null,
 ) {
     val bridge = LocalReaderBridge.current
     epubCorpusKey = bridge?.bookId?.takeIf { it.isNotBlank() } ?: file.absolutePath
@@ -585,6 +591,10 @@ fun EpubReaderScreen(
     var showEpubSearchResults by remember { mutableStateOf(false) }
     var showEpubBackToResults by remember { mutableStateOf(false) }
     var curChapter by remember { mutableIntStateOf(initialPage) }
+    val noBilingualUi = remember { MutableStateFlow(BilingualUi()) }
+    val noBilingualMap = remember { MutableStateFlow<Map<String, String>>(emptyMap()) }
+    val bilingualUi by (bilingual?.ui ?: noBilingualUi).collectAsState()
+    val bilingualTranslations by (bilingual?.translations ?: noBilingualMap).collectAsState()
     // 上次读到这一章的哪里（0～1）；只在章节对得上时用
     val initialProgression = remember(positionKey, initialPage) {
         if (positionKey.isEmpty()) null
@@ -663,11 +673,34 @@ fun EpubReaderScreen(
         val root = epubContainerRef ?: return@LaunchedEffect
         applyBilingualProbe(allWebViews(root), probe)
     }
-    LaunchedEffect(anns, navReady, origSections, probeTick) {
+    // C1 正式实现：候选一属性 + CSS。先应用已有译文，再把当前可见和后续约 30 段交给翻译队列。
+    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, bilingualUi.revision, navReady) {
+        if (bilingual == null) return@LaunchedEffect
+        val root = epubContainerRef ?: return@LaunchedEffect
+        val web = currentWebView(root) ?: return@LaunchedEffect
+        runCatching {
+            val raw = evalInWebView(web, BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations))
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                val j = parseJsJson(raw)
+                android.util.Log.i("BookNext", "双语C1：应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} 引擎=${bilingualUi.engineLabel}")
+            }
+        }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }
+    }
+    LaunchedEffect(bilingualUi.mode, bilingualUi.engine, navReady) {
+        if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
+        val root = epubContainerRef ?: return@LaunchedEffect
+        val web = currentWebView(root) ?: return@LaunchedEffect
+        val raw = runCatching { evalInWebView(web, BilingualReader.collectJs()) }.getOrNull()
+        BilingualReader.parseCollected(raw)?.let {
+            if (com.booknext.app.BuildConfig.DEBUG) android.util.Log.i("BookNext", "双语C1：采集 网页=${it.page} 段数=${it.paragraphs.size}")
+            bilingual.request(it)
+        }
+    }
+    LaunchedEffect(anns, navReady, origSections, probeTick, bilingualUi.revision) {
         val nav = epubNavigatorRef ?: return@LaunchedEffect
         val convert: ((com.booknext.app.data.local.db.AnnotationEntity) -> Locator?)? =
             if (reflowForm) { a -> origSections[a.id]?.let { sec -> originalToLocator(a, pdfStarts, sec) } } else null
-        if (probeTick > 0) {
+        if (probeTick > 0 || bilingualUi.revision > 0) {
             // 先记下 Readium 原来画的框和文字差多少，再清掉重画（看重画能不能把位置纠正过来）
             delay(300)
             logMarks("加或去译文后、重画前")
@@ -675,7 +708,10 @@ fun EpubReaderScreen(
         }
         runCatching { nav.applyDecorations(annotationDecorations(anns, convert), "highlights") }
         // 测试版：划线画好后把每条的位置记进日志（划线、删划线、加 / 去译文后都会走到这里）
-        if (com.booknext.app.BuildConfig.DEBUG) { delay(800); logMarks(if (probeTick > 0) "重画后" else "划线更新后") }
+        if (com.booknext.app.BuildConfig.DEBUG) {
+            delay(800)
+            logMarks(if (probeTick > 0 || bilingualUi.revision > 0) "重画后" else "划线更新后")
+        }
     }
     touch.onImage = { url ->
         scope.launch(Dispatchers.IO) {
@@ -999,6 +1035,10 @@ fun EpubReaderScreen(
                 chapterTitle = chapterTitle,
                 progressLine = progressLine,
                 pageLabel = "节",
+                bilingualMode = if (bilingual != null) bilingualUi.mode else null,
+                bilingualEngine = bilingualUi.engine,
+                bilingualEngineLabel = bilingualUi.engineLabel,
+                bilingualStatus = bilingualUi.status,
             ),
             visible = uiVisible,
             onVisibleChange = { uiVisible = it },
@@ -1054,6 +1094,8 @@ fun EpubReaderScreen(
             onDictionaryLookup = onDictionaryLookup,
             onSetReaderBgColor = onSetReaderBgColor,
             readerBgColor = readerBgColor,
+            onBilingualModeChange = { bilingual?.setMode(it) },
+            onBilingualEngineChange = { bilingual?.setEngine(it) },
         )
         // 搜索结果
         if (showEpubSearchResults) {

@@ -2216,5 +2216,78 @@ with open(f"{OUT}/131-双语小样结论.txt", "w") as f:
         f.write(json.dumps(r, ensure_ascii=False, indent=1) + "\n\n")
 print("双语小样两种候选的记录：", json.dumps(probe_report, ensure_ascii=False)[:3000], flush=True)
 
+# ================================================================ 10. C1 双语正式功能（候选一）
+def bilingual_open_menu():
+    """打开顶栏双语菜单。"""
+    if not show_toolbar():
+        return False
+    p = find(desc="双语显示方式和引擎") or find(text="双语显示方式和引擎")
+    if p is None:
+        return False
+    tap(p, 1)
+    return True
+
+
+def bilingual_pick(label):
+    """打开顶栏双语菜单并选一项（显示方式或 AI 引擎）。"""
+    if not bilingual_open_menu():
+        return False
+    target = wait_any([label], timeout=6, contains=False)
+    if target is None:
+        back()
+        return False
+    tap(target, 2)
+    return True
+
+
+go_home()
+open_book("140-双语C1-打开", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+check("140-双语C1-顶栏有双语入口", show_toolbar() and (find(desc="双语显示方式和引擎") is not None),
+      "阅读页顶栏没有「双语显示方式和引擎」入口")
+
+# 在线 AI 已在 92 连到假服务；这里验证四个引擎菜单，并选在线 AI 以便稳定快速生成。
+opened = bilingual_open_menu()
+shot("141-双语C1-引擎菜单")
+engines = {x: find(text=x) is not None for x in ("在线 AI", "混元翻译", "离线 AI", "通用翻译（微软/谷歌）")}
+check("141-双语C1-四个AI引擎", opened and all(engines.values()), f"双语菜单引擎不全：{engines}")
+tap(find(text="在线 AI"), 2)
+translated0 = len(blog("双语翻译队列："))
+applied0 = len(blog("双语C1：应用="))
+check("141-双语C1-切到对照", bilingual_pick("对照"), "双语菜单里没有「对照」")
+time.sleep(8)
+shot("141-双语C1-对照")
+apps = blog("双语C1：应用=")[applied0:]
+queued = blog("双语翻译队列：")[translated0:]
+shown = any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in apps)
+check("141-双语C1-译文显示", shown and bool(queued), "没有生成或显示对照译文：" + "；".join((queued + apps)[-3:])[:300])
+check("141b-双语C1-预翻当前和后续段落", any(re.search(r"请求=[1-9]\d*", l) for l in queued),
+      "翻译队列没有收到当前可见/后续段落")
+
+# 等本轮页面预翻结束（假 AI 每段流式约 1.4 秒；24 段最多约 45 秒）。
+end = time.time() + 60
+done = None
+while time.time() < end:
+    xs = blog("双语翻译完成：")
+    if xs:
+        done = xs[-1]
+        break
+    time.sleep(2)
+check("142-双语C1-预翻完成", done is not None and not record_crash("142"), "60 秒内没有完成本页预翻：" + (done or "无完成日志"))
+shot("142-双语C1-预翻完成")
+
+check("143-双语C1-切到仅译文", bilingual_pick("仅译文"), "双语菜单里没有「仅译文」")
+time.sleep(4)
+shot("143-双语C1-仅译文")
+check("143-双语C1-仅译文正常", any("应用=only" in l for l in blog("双语C1：应用：") + blog("双语C1：应用=")) and not record_crash("143"),
+      "切到仅译文后没有应用日志或闪退")
+
+check("144-双语C1-切回原文", bilingual_pick("原文"), "双语菜单里没有「原文」")
+time.sleep(3)
+shot("144-双语C1-原文")
+check("144-双语C1-原文清除译文", any("应用=original 显示=0" in l for l in blog("双语C1：应用=")) and not record_crash("144"),
+      "切回原文后没有清除译文的日志")
+
+go_home()
+
 
 finish()

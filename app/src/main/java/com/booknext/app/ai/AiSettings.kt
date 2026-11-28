@@ -154,6 +154,16 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("engine", "general") ?: "general"
         set(v) { prefs.edit().putString("engine", v).apply() }
 
+    /** 双语对照自己的 AI 引擎，和翻译页分开记（C2）。 */
+    var bilingualEngine: String
+        get() = prefs.getString("bilingual.engine", "general") ?: "general"
+        set(v) { prefs.edit().putString("bilingual.engine", v).apply() }
+
+    /** 双语对照自己的目标语言；auto 时按段落自动判断（外文译中文、中文译英文）。 */
+    var bilingualTargetLang: String
+        get() = prefs.getString("bilingual.target", "auto") ?: "auto"
+        set(v) { prefs.edit().putString("bilingual.target", v).apply() }
+
     /** 解读页的 AI 引擎：cloud（在线 AI）/ local（离线 AI），和 AI 读书各记各的 */
     var explainSource: String
         get() = prefs.getString("src.explain", "cloud") ?: "cloud"

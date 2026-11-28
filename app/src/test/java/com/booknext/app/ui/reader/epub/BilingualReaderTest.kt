@@ -1,0 +1,62 @@
+package com.booknext.app.ui.reader.epub
+
+import com.booknext.app.ai.MiniJson
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BilingualReaderTest {
+    @Test
+    fun modeKeysAndLabels() {
+        assertEquals(BilingualMode.ORIGINAL, BilingualMode.of("original"))
+        assertEquals(BilingualMode.DUAL, BilingualMode.of("dual"))
+        assertEquals(BilingualMode.ONLY_TRANSLATION, BilingualMode.of("only"))
+        assertEquals(BilingualMode.ORIGINAL, BilingualMode.of(null))
+        assertEquals(listOf("原文", "对照", "仅译文"), BilingualMode.entries.map { it.label })
+    }
+
+    @Test
+    fun collectScriptTargetsVisibleAndNextThirtyBlocks() {
+        val js = BilingualReader.collectJs()
+        assertTrue(js.contains("querySelectorAll(sel)"))
+        assertTrue(js.contains("data-bn-key"))
+        assertTrue(js.contains("slice(first,first+24)"))
+    }
+
+    @Test
+    fun applyScriptUsesAttributeAndNeverChangesOriginalText() {
+        val js = BilingualReader.applyJs(BilingualMode.DUAL, mapOf("c1|2|abc" to "译文"))
+        assertTrue(js.contains("data-bn-tr"))
+        assertTrue(js.contains("content:attr(data-bn-tr)"))
+        assertTrue(js.contains("user-select:none"))
+        assertFalse(js.contains("el.textContent="))
+        assertFalse(js.contains("el.innerText="))
+    }
+
+    @Test
+    fun onlyTranslationModeAddsCssClass() {
+        val js = BilingualReader.applyJs(BilingualMode.ONLY_TRANSLATION, emptyMap())
+        assertTrue(js.contains("classList.add('bn-only')"))
+        assertTrue(js.contains("html.bn-only"))
+    }
+
+    @Test
+    fun parsesEvaluateJavascriptDoubleEncodedJson() {
+        val inner = """{"page":"c1.xhtml","paragraphs":[{"key":"c1|0|a","text":"Hello"},{"key":"","text":"bad"}]}"""
+        val page = BilingualReader.parseCollected(MiniJson.quote(inner))
+        assertNotNull(page)
+        assertEquals("c1.xhtml", page!!.page)
+        assertEquals(1, page.paragraphs.size)
+        assertEquals("c1|0|a", page.paragraphs[0].key)
+        assertEquals("Hello", page.paragraphs[0].text)
+    }
+
+    @Test
+    fun invalidCollectResultIsIgnored() {
+        assertEquals(null, BilingualReader.parseCollected(null))
+        assertEquals(null, BilingualReader.parseCollected("null"))
+        assertEquals(null, BilingualReader.parseCollected("\"not-json\""))
+    }
+}

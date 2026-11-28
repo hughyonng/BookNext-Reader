@@ -44,6 +44,8 @@ import com.booknext.app.data.local.db.ReadingSessionEntity
 import com.booknext.app.ui.common.InkDark
 import com.booknext.app.ui.common.InkLight
 import com.booknext.app.ui.common.tnum
+import com.booknext.app.offline.TrEngine
+import com.booknext.app.ui.reader.epub.BilingualMode
 import com.booknext.app.ui.reader.options.VisualOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -74,6 +76,11 @@ data class ReaderToolbarState(
     val progressLine: String? = null,
     /** 进度条单位：页 / 章 / 节 */
     val pageLabel: String = "页",
+    /** 非空时顶栏显示双语显示方式和引擎（目前 EPUB / TXT 支持） */
+    val bilingualMode: BilingualMode? = null,
+    val bilingualEngine: TrEngine? = null,
+    val bilingualEngineLabel: String = "",
+    val bilingualStatus: String? = null,
 )
 
 /**
@@ -128,6 +135,8 @@ fun ReaderToolbarOverlay(
     onTtsStateChange: (TtsState) -> Unit = {},
     onOpenTtsSettings: () -> Unit = {},
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
+    onBilingualModeChange: (BilingualMode) -> Unit = {},
+    onBilingualEngineChange: (TrEngine) -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -201,6 +210,17 @@ fun ReaderToolbarOverlay(
                             style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                         )
+                        state.bilingualMode?.let { mode ->
+                            BilingualControl(
+                                mode = mode,
+                                engine = state.bilingualEngine ?: TrEngine.GENERAL,
+                                engineLabel = state.bilingualEngineLabel,
+                                status = state.bilingualStatus,
+                                accent = accent,
+                                onMode = onBilingualModeChange,
+                                onEngine = onBilingualEngineChange,
+                            )
+                        }
                         bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
                         val marked = state.currentPage in state.bookmarks
                         IconButton(onClick = onAddBookmark) {
@@ -286,6 +306,56 @@ fun ReaderToolbarOverlay(
                     onReplaceAll = { from, to -> onReplaceAll(from, to) },
                     onDismiss = { showSearch = false },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BilingualControl(
+    mode: BilingualMode,
+    engine: TrEngine,
+    engineLabel: String,
+    status: String?,
+    accent: Color,
+    onMode: (BilingualMode) -> Unit,
+    onEngine: (TrEngine) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            modifier = Modifier.height(40.dp),
+        ) {
+            Icon(Icons.Default.Translate, "双语显示方式和引擎", Modifier.size(17.dp), tint = if (mode == BilingualMode.ORIGINAL) LocalContentColor.current else accent)
+            Spacer(Modifier.width(3.dp))
+            Text(mode.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text("显示方式", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            BilingualMode.entries.forEach { m ->
+                DropdownMenuItem(
+                    text = { Text(m.label) },
+                    leadingIcon = { if (m == mode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onMode(m) },
+                )
+            }
+            HorizontalDivider()
+            Text("AI 引擎 · $engineLabel", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            TrEngine.entries.forEach { e ->
+                DropdownMenuItem(
+                    text = { Text(e.chipLabel) },
+                    leadingIcon = { if (e == engine) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onEngine(e) },
+                )
+            }
+            status?.takeIf { it.isNotBlank() }?.let {
+                HorizontalDivider()
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp).widthIn(max = 280.dp))
             }
         }
     }

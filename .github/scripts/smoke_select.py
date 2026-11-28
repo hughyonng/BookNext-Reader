@@ -14,6 +14,7 @@
       11～25（阅读页工具栏、Aa、书签、翻页、搜索……）要先打开 EPUB → 自动加上 10「导入 EPUB」
       85～99（深色菜单、查词、整段翻译、朗读、AI 解读）要 EPUB 已打开 → 没选 80 时自动先打开 EPUB
       108～111、127（AI 读书、AI 高级选项）要 AI 已连上假服务 → 自动加上 92「AI 解读三步配置」
+      140～149（双语正式功能）要在线 AI 已连上假服务 → 自动加上 92
   - 最后照常 finish()：写 summary.txt / summary.json / logcat.txt
 """
 import ast
@@ -74,6 +75,8 @@ def plan(secs, want):
         if its & set(range(11, 26)) and sec10 is not None:
             chosen.add(sec10)
         if its & ({108, 109, 110, 111, 127}) and sec92 is not None:
+            chosen.add(sec92)
+        if its & set(range(140, 150)) and sec92 is not None:
             chosen.add(sec92)
     prep_epub_before = None
     if sec80 not in chosen:

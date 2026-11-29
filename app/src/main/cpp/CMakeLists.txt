@@ -1,11 +1,4 @@
-if(ANDROID_ABI STREQUAL "arm64-v8a")
-    # 打开点积（dotprod）、8 位整数矩阵乘（i8mm）和半精度（fp16）指令：Q4_K / Q8_0 的矩阵运算快很多，
-    # 用户的骁龙 8 Gen 1 / 8 Gen 2 都有。没有这些指令的老手机，App 在加载本库前先查 /proc/cpuinfo
-    # （见 LlamaNative.kt 的 REQUIRED_ARM），只提示不支持，不会闪退。
-    # 没用 llama.cpp 的「运行时按 CPU 选内核」（GGML_CPU_ALL_VARIANTS）：它要配合 GGML_BACKEND_DL 动态加载多个 .so，
-    # 在安卓上打包和加载更复杂，安装包也更大；这里一个固定的 .so 更稳。
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+i8mm+fp16" CACHE STRING "" FORCE)
-endif()# 离线翻译的原生库 libbnmt.so：把 llama.cpp（主线正式版，版本见 .github/llama-cpp.ref）静态编进来，外面包一层很薄的 JNI。
+# 离线翻译的原生库 libbnmt.so：把 llama.cpp（主线正式版，版本见 .github/llama-cpp.ref）静态编进来，外面包一层很薄的 JNI。
 # llama.cpp 源码不进仓库：GitHub Actions 按固定提交拉取，路径通过 -DLLAMA_DIR=... 传进来（见 app/build.gradle.kts）。
 cmake_minimum_required(VERSION 3.22.1)
 project(bnmt C CXX)
@@ -41,9 +34,9 @@ set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
 set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
 
 if(ANDROID_ABI STREQUAL "arm64-v8a")
-    # 打开点积和半精度指令：Q4_K / Q8_0 的矩阵运算快很多（骁龙 8 Gen 2 等近几年的芯片都有）；
+    # 打开点积、8 位整数矩阵乘（i8mm）和半精度指令：Q4_K / Q8_0 的矩阵运算快很多（骁龙 8 Gen 2 等近几年的芯片都有）；
     # 没有这些指令的老手机，App 在加载本库前先查 /proc/cpuinfo（见 LlamaNative.kt），只提示不支持，不会闪退。
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16" CACHE STRING "" FORCE)
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+i8mm+fp16" CACHE STRING "" FORCE)
 endif()
 
 add_subdirectory("${LLAMA_DIR}" llama-build EXCLUDE_FROM_ALL)

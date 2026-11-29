@@ -43,18 +43,22 @@ class LocalModelViewModel @Inject constructor(
         ctx, manager, ModelFormat.LITERTLM, viewModelScope,
         extraFormats = setOf(ModelFormat.GGUF),
     )
+    private val _chosenId = MutableStateFlow(LocalModels.chosen(settings.localModelId).id)
+    val chosenId: StateFlow<String> = _chosenId
 
     fun state(m: LocalModel): StateFlow<ModelState> = manager.state(m)
-    fun start(m: LocalModel) { settings.localModelId = m.id; manager.start(m) }
+    fun start(m: LocalModel) = manager.start(m)
     fun pause(m: LocalModel) = manager.pause(m)
     fun cancel(m: LocalModel) = manager.cancel(m)
     fun delete(m: LocalModel) = manager.delete(m)
 
     /** 改用这个模型（已下载好的）；换模型时先释放之前加载的 */
-    fun choose(m: LocalModel) { settings.localModelId = m.id; llm.release() }
-
-    val chosenId: String get() = LocalModels.chosen(settings.localModelId).id
-    val chosenModel: LocalModel get() = LocalModels.chosen(settings.localModelId)
+    fun choose(m: LocalModel) {
+        if (m.id == _chosenId.value || !manager.isReady(m)) return
+        _chosenId.value = m.id
+        settings.localModelId = m.id
+        llm.release()
+    }
 
     val totalMemory: Long by lazy {
         runCatching {
@@ -81,6 +85,8 @@ class LocalModelViewModel @Inject constructor(
 fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     val status by vm.status.collectAsState()
     val metered by vm.metered.collectAsState()
+    val chosenId by vm.chosenId.collectAsState()
+    val chosenModel = LocalModels.chosen(chosenId)
     var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
     var gpuTick by remember { mutableIntStateOf(0) }
 
@@ -96,7 +102,7 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
         ModelCardView(
             m = shown, st = st, descPrefix = "本机模型", usableHere = LocalModels.usable(shown),
             onStart = { vm.start(m) }, onPause = { vm.pause(m) }, onCancel = { vm.cancel(m) }, onDelete = { confirmDelete = m },
-            chosen = vm.chosenId == m.id, onChoose = { vm.choose(m) },
+            chosen = chosenId == m.id, onChoose = { vm.choose(m) },
         )
         LocalModels.deviceWarning(m, vm.totalMemory)?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
@@ -106,8 +112,9 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     // 显卡 / 处理器
     key(gpuTick) {
         val line = when {
+            status.releasing -> "正在切换模型…"
             status.loading -> "正在加载本机模型…"
-            vm.chosenModel.backend == LocalBackend.LLAMA_CPP && status.loadedId == vm.chosenId ->
+            chosenModel.backend == LocalBackend.LLAMA_CPP && status.loadedId == chosenId ->
                 "已加载，使用 llama.cpp · 处理器"
             status.onGpu == true -> "已加载，正在用显卡算（快）"
             status.onGpu == false -> "已加载，正在用处理器算" + if (vm.gpuBroken) "（这台手机的显卡跑不了）" else ""
@@ -117,7 +124,7 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.semantics { contentDescription = "本机模型运行状态" })
         status.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
-        if (vm.gpuBroken && vm.chosenModel.backend == LocalBackend.LITERT_LM) {
+        if (vm.gpuBroken && chosenModel.backend == LocalBackend.LITERT_LM) {
             TextButton(onClick = { vm.retryGpu(); gpuTick++ }) { Text("再试显卡") }
         }
     }

@@ -4,6 +4,7 @@ import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.EngineMigration
 import com.booknext.app.ai.ChatMessage
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,6 +65,22 @@ class LocalAiTest {
         assertNull(LocalModels.deviceBlockReason(LocalModels.QWEN9, 11L shl 30))
         assertTrue(LocalModels.deviceWarning(LocalModels.QWEN9, 11L shl 30)!!.contains("12 GB"))
         assertNull(LocalModels.deviceWarning(LocalModels.QWEN9, 15L shl 30))
+    }
+
+    @Test fun localRuntimeCoordinatorReleasesTheOtherOwner() = runBlocking {
+        val coordinator = LocalRuntimeCoordinator()
+        var localReleased = 0
+        var offlineReleased = 0
+        coordinator.register(LocalRuntimeOwner.LOCAL_AI) { localReleased++ }
+        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION) { offlineReleased++ }
+
+        coordinator.acquire(LocalRuntimeOwner.LOCAL_AI)
+        assertEquals(0, localReleased)
+        assertEquals(1, offlineReleased)
+
+        coordinator.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
+        assertEquals(1, localReleased)
+        assertEquals(1, offlineReleased)
     }
 
     @Test fun qwenPromptUsesChatMlAndClosesThinking() {

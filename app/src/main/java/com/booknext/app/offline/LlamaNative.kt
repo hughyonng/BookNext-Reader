@@ -62,6 +62,13 @@ object LlamaNative {
     /** 按完整提示词生成，返回 UTF-8 字节；失败抛 RuntimeException（too_long / decode_failed / cancelled） */
     external fun nativeGenerate(handle: Long, prompt: String, maxTokens: Int): ByteArray?
 
+    fun interface TokenSink {
+        fun onText(bytes: ByteArray)
+    }
+
+    /** 流式生成：每累计少量词元，通过 [sink] 返回新增的完整 UTF-8 文本 */
+    external fun nativeGenerateStream(handle: Long, prompt: String, maxTokens: Int, sink: TokenSink)
+
     /** 让正在进行的生成尽快停下 */
     external fun nativeCancel(handle: Long)
 

@@ -67,6 +67,10 @@
 
 # 离线翻译 JNI：原生代码按类名和方法名找 Java_com_booknext_app_offline_LlamaNative_*，不能混淆
 -keep class com.booknext.app.offline.LlamaNative { native <methods>; *; }
+-keep interface com.booknext.app.offline.LlamaNative$TokenSink { *; }
+-keepclasseswithmembers class * implements com.booknext.app.offline.LlamaNative$TokenSink {
+    public void onText(byte[]);
+}
 
 # 本机 AI（LiteRT-LM，第 3 轮第 8 项）：原生代码（liblitertlm_jni.so）按类名、方法名、字段名回调 Kotlin 这边的类
 # （回调接口、Message / Contents 的 JSON 转换、配置类的 getter），库本身没有自带混淆规则，整个包保留，不然正式版一用就闪退

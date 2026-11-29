@@ -17,6 +17,7 @@ import com.booknext.app.data.remote.OnlineTranslator
 import com.booknext.app.offline.OfflineTranslator
 import com.booknext.app.offline.TrEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 import javax.inject.Inject
+
+internal suspend fun <T> runCancellable(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
 
 /** 阅读正文的显示方式。翻译只写入 data-bn-tr 属性，不改变原文文字。 */
 enum class BilingualMode(val key: String, val label: String) {
@@ -338,6 +348,8 @@ class BilingualViewModel @Inject constructor(
     private var bookId = ""
     private var activePage = ""
     private var worker: Job? = null
+    private var workerGeneration = 0L
+    private var retranslateJob: Job? = null
     private val queue = LinkedHashMap<String, BilingualParagraph>()
     private val queued = HashSet<String>()
     private val prefetchKeys = HashSet<String>()
@@ -357,7 +369,7 @@ class BilingualViewModel @Inject constructor(
         if (id == bookId) return
         bookId = id
         activePage = ""
-        worker?.cancel()
+        cancelWorker("打开新书")
         queue.clear()
         queued.clear()
         prefetchKeys.clear()
@@ -370,7 +382,7 @@ class BilingualViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            runCatching {
+            runCancellable {
                 store.expireOldVersions(id, BILINGUAL_PROMPT_VERSION, BILINGUAL_GLOSSARY_VERSION, System.currentTimeMillis())
             }
             refreshCounts()
@@ -380,7 +392,7 @@ class BilingualViewModel @Inject constructor(
     fun setMode(mode: BilingualMode) {
         if (mode == _ui.value.mode) return
         if (mode == BilingualMode.ORIGINAL) {
-            worker?.cancel()
+            cancelWorker("切回原文")
             queue.clear()
             queued.clear()
             prefetchKeys.clear()
@@ -399,7 +411,7 @@ class BilingualViewModel @Inject constructor(
     fun setEngine(engine: TrEngine) {
         if (engine == _ui.value.engine) return
         settings.bilingualEngine = engine.key
-        worker?.cancel()
+        cancelWorker("切换引擎→${engine.label}")
         queue.clear()
         queued.clear()
         prefetchKeys.clear()
@@ -422,7 +434,7 @@ class BilingualViewModel @Inject constructor(
     fun request(page: BilingualPage) {
         if (activePage.isNotBlank() && activePage != page.page) {
             // 切到新章节：旧章尚未开始的自动任务全部丢弃，已完成的译文仍在持久缓存里。
-            worker?.cancel()
+            cancelWorker("换章 ${activePage}→${page.page}")
             queue.clear()
             queued.clear()
             prefetchKeys.clear()
@@ -470,7 +482,11 @@ class BilingualViewModel @Inject constructor(
             if (prefetch) "双语预翻：下一章=${page.page} 段落=${page.paragraphs.size} 引擎=${engineLabel(_ui.value.engine)}"
             else "双语翻译队列：网页=${page.page} 请求=${queue.size} 引擎=${engineLabel(_ui.value.engine)}",
         )
-        if (worker?.isActive != true) worker = viewModelScope.launch { runQueue() }
+        if (worker?.isActive != true) {
+            val generation = workerGeneration
+            val runEngine = _ui.value.engine
+            worker = viewModelScope.launch { runQueue(generation, runEngine) }
+        }
     }
 
     fun cancelPrefetch() {
@@ -500,13 +516,28 @@ class BilingualViewModel @Inject constructor(
         _ui.update { it.copy(prefetch = policy) }
     }
 
-    private suspend fun runQueue() {
-        val engine = _ui.value.engine
+    private fun cancelWorker(reason: String) {
+        val active = worker?.isActive == true
+        workerGeneration++
+        worker?.cancel()
+        worker = null
+        Log.i("BookNext", "双语：取消翻译任务，原因=$reason，任务进行中=$active")
+    }
+
+    private fun ensureCurrent(generation: Long) {
+        if (generation != workerGeneration) throw CancellationException("翻译任务已切换")
+    }
+
+    private suspend fun runQueue(generation: Long, engine: TrEngine) {
         while (queue.isNotEmpty()) {
+            ensureCurrent(generation)
             if ((engine == TrEngine.CLOUD || engine == TrEngine.LOCAL) && queue.size >= 2) {
-                val r = runCatching { translateAiBatch(engine) }
+                val r = runCancellable { translateAiBatch(engine, generation) }
+                val failure = r.exceptionOrNull()
+                if (failure is CancellationException) throw failure
+                ensureCurrent(generation)
                 if (r.isFailure) {
-                    val e = r.exceptionOrNull()!!
+                    val e = failure!!
                     val p = (e as? BatchFailure)?.paragraph ?: queue.values.firstOrNull()
                         ?: BilingualParagraph("", "")
                     val msg = e.message ?: "批量翻译失败"
@@ -524,16 +555,19 @@ class BilingualViewModel @Inject constructor(
             val entry = queue.entries.first()
             queue.remove(entry.key)
             val p = entry.value
-            val r = runCatching { translateOne(p, engine) }
+            val r = runCancellable { translateOne(p, engine) }
+            val failure = r.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            ensureCurrent(generation)
             queued.remove(p.key)
             val wasPrefetch = prefetchKeys.remove(p.key)
             if (r.isSuccess) {
                 val text = r.getOrNull().orEmpty().trim()
                 if (text.isNotBlank()) {
-                    accept(p, text, wasPrefetch)
+                    accept(p, text, wasPrefetch, generation)
                 }
             } else {
-                val msg = r.exceptionOrNull()?.message ?: "翻译失败"
+                val msg = failure?.message ?: "翻译失败"
                 if (!wasPrefetch) markFailed(p, engine, msg)
                 Log.w("BookNext", if (wasPrefetch) "双语预翻失败：$msg" else "双语翻译失败：$msg")
                 _ui.update { it.copy(status = msg) }
@@ -546,13 +580,15 @@ class BilingualViewModel @Inject constructor(
             }
             if (engine == TrEngine.GENERAL && queue.isNotEmpty()) delay(900)
         }
+        ensureCurrent(generation)
         _ui.update { it.copy(status = null) }
         refreshCounts()
         Log.i("BookNext", "双语翻译完成：${_ui.value.done}/${_ui.value.total} 段，引擎=${_ui.value.engineLabel}")
     }
 
     /** 在线 AI / 离线 AI 每批最多 2 段；首批完成就立刻刷新页面，解析失败自动退回逐段。 */
-    private suspend fun translateAiBatch(engine: TrEngine) {
+    private suspend fun translateAiBatch(engine: TrEngine, generation: Long) {
+        ensureCurrent(generation)
         val entries = queue.entries.take(BilingualReader.AI_BATCH_SIZE).toList()
         val missing = mutableListOf<Prepared>()
         for ((key, paragraph) in entries) {
@@ -561,41 +597,51 @@ class BilingualViewModel @Inject constructor(
             val wasPrefetch = prefetchKeys.remove(key)
             val prepared = prepared(paragraph, engine, wasPrefetch)
             val cached = lookupCached(prepared, engine)
-            if (cached != null) accept(paragraph, cached, wasPrefetch) else missing += prepared
+            if (cached != null) accept(paragraph, cached, wasPrefetch, generation) else missing += prepared
         }
         for ((target, group) in missing.groupBy { it.target }) {
+            ensureCurrent(generation)
             if (group.size >= 2) {
                 val raw = try {
                     generateAiText(
                         Prompts.translateBatchMessages(group.map { it.paragraph.text }, target),
                         engine,
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     throw BatchFailure(group.first().paragraph, e.message ?: "批量翻译失败")
                 }
                 val parsed = Prompts.parseBatchTranslations(raw, group.size)
                 if (parsed != null) {
                     group.forEachIndexed { i, p ->
-                        save(p, engine, parsed[i])
-                        accept(p.paragraph, parsed[i], p.prefetch)
+                        ensureCurrent(generation)
+                        save(p, engine, parsed[i], generation)
+                        accept(p.paragraph, parsed[i], p.prefetch, generation)
                     }
                 } else {
-                    for (p in group) translatePreparedOne(p, engine)
+                    Log.w(
+                        "BookNext",
+                        "双语批量翻译解析失败，退回逐段：期望=${group.size} " +
+                            "标记=${Regex("<<<\\d+>>>").findAll(raw).count()} 长度=${raw.length} 引擎=${engine.label}",
+                    )
+                    for (p in group) translatePreparedOne(p, engine, generation)
                 }
             } else {
-                group.singleOrNull()?.let { translatePreparedOne(it, engine) }
+                group.singleOrNull()?.let { translatePreparedOne(it, engine, generation) }
             }
         }
     }
 
-    private suspend fun translatePreparedOne(prepared: Prepared, engine: TrEngine) {
+    private suspend fun translatePreparedOne(prepared: Prepared, engine: TrEngine, generation: Long) {
         val out = generateAiText(
             Prompts.translateMessages(prepared.paragraph.text, prepared.target),
             engine,
         )
         if (out.isBlank()) throw BatchFailure(prepared.paragraph, "${engine.label}没有返回译文")
-        save(prepared, engine, out)
-        accept(prepared.paragraph, out, prepared.prefetch)
+        ensureCurrent(generation)
+        save(prepared, engine, out, generation)
+        accept(prepared.paragraph, out, prepared.prefetch, generation)
     }
 
     private suspend fun generateAiText(
@@ -632,7 +678,7 @@ class BilingualViewModel @Inject constructor(
 
     private suspend fun lookupCached(prepared: Prepared, engine: TrEngine): String? {
         if (bookId.isNotBlank()) {
-            runCatching {
+            runCancellable {
                 store.get(
                     bookId,
                     prepared.chapter,
@@ -654,7 +700,8 @@ class BilingualViewModel @Inject constructor(
         return cache.get(key)
     }
 
-    private suspend fun save(prepared: Prepared, engine: TrEngine, out: String) {
+    private suspend fun save(prepared: Prepared, engine: TrEngine, out: String, generation: Long) {
+        ensureCurrent(generation)
         val key = AiCacheKeys.of(
             "bilingual",
             prepared.paragraph.text,
@@ -663,7 +710,7 @@ class BilingualViewModel @Inject constructor(
         )
         cache.put(key, "bilingual", out)
         if (bookId.isBlank()) return
-        runCatching {
+        runCancellable {
             store.put(
                 BilingualTranslationEntity(
                     bookId = bookId,
@@ -679,9 +726,11 @@ class BilingualViewModel @Inject constructor(
                 ),
             )
         }.onFailure { Log.w("BookNext", "双语译文写缓存失败", it) }
+        ensureCurrent(generation)
     }
 
-    private fun accept(paragraph: BilingualParagraph, text: String, prefetch: Boolean) {
+    private fun accept(paragraph: BilingualParagraph, text: String, prefetch: Boolean, generation: Long) {
+        ensureCurrent(generation)
         val out = text.trim()
         if (out.isBlank()) return
         _translations.update { it + (paragraph.key to out) }
@@ -707,7 +756,7 @@ class BilingualViewModel @Inject constructor(
         val chapter = paragraph.key.substringBefore('|')
         val sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty()
         if (bookId.isNotBlank() && !force) {
-            runCatching {
+            runCancellable {
                 store.get(
                     bookId, chapter, paragraph.key, target, engine.key, tag,
                     BILINGUAL_PROMPT_VERSION, BILINGUAL_GLOSSARY_VERSION,
@@ -742,7 +791,7 @@ class BilingualViewModel @Inject constructor(
         if (out.isBlank()) throw IllegalStateException("${engine.label}没有返回译文")
         cache.put(key, "bilingual", out)
         if (bookId.isNotBlank()) {
-            runCatching {
+            runCancellable {
                 store.put(
                     BilingualTranslationEntity(
                         bookId = bookId,
@@ -763,29 +812,31 @@ class BilingualViewModel @Inject constructor(
     }
 
     fun retranslate(paragraph: BilingualParagraph, engine: TrEngine) {
-        viewModelScope.launch {
+        retranslateJob?.cancel()
+        retranslateJob = viewModelScope.launch {
             _ui.update { it.copy(status = "正在用 ${engineLabel(engine)} 重翻这一段") }
-            runCatching { translateOne(paragraph, engine, force = true) }
-                .onSuccess { out ->
-                    if (out.isNotBlank()) {
-                        _translations.update { it + (paragraph.key to out) }
-                        _ui.update { it.copy(status = null, revision = it.revision + 1) }
-                        refreshCounts()
-                        Log.i("BookNext", "双语重翻完成：引擎=${engineLabel(engine)}，段落=${paragraph.key}")
-                    }
+            try {
+                val out = translateOne(paragraph, engine, force = true)
+                if (out.isNotBlank()) {
+                    _translations.update { it + (paragraph.key to out) }
+                    _ui.update { it.copy(status = null, revision = it.revision + 1) }
+                    refreshCounts()
+                    Log.i("BookNext", "双语重翻完成：引擎=${engineLabel(engine)}，段落=${paragraph.key}")
                 }
-                .onFailure {
-                    val msg = it.message ?: "重翻失败"
-                    _ui.update { it.copy(status = msg) }
-                    markFailed(paragraph, engine, msg)
-                    Log.w("BookNext", "双语重翻失败：$msg")
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val msg = e.message ?: "重翻失败"
+                _ui.update { it.copy(status = msg) }
+                markFailed(paragraph, engine, msg)
+                Log.w("BookNext", "双语重翻失败：$msg")
+            }
         }
     }
 
     fun clearUnusable() {
         viewModelScope.launch {
-            runCatching { store.clearUnusable(bookId) }
+            runCancellable { store.clearUnusable(bookId) }
             cache.clearKind("bilingual")
             refreshCounts()
         }
@@ -798,7 +849,7 @@ class BilingualViewModel @Inject constructor(
         val tag = modelTag(engine)
         val chapter = paragraph.key.substringBefore('|')
         val sourceHash = paragraph.key.split('|').getOrNull(2).orEmpty()
-        runCatching {
+        runCancellable {
             if (store.get(bookId, chapter, paragraph.key, target, engine.key, tag, BILINGUAL_PROMPT_VERSION, BILINGUAL_GLOSSARY_VERSION) == null) {
                 store.put(
                     BilingualTranslationEntity(
@@ -822,8 +873,8 @@ class BilingualViewModel @Inject constructor(
 
     private suspend fun refreshCounts() {
         if (bookId.isBlank()) return
-        val done = runCatching { store.countForBook(bookId) }.getOrDefault(0)
-        val bad = runCatching { store.countUnusable(bookId) }.getOrDefault(0)
+        val done = runCancellable { store.countForBook(bookId) }.getOrDefault(0)
+        val bad = runCancellable { store.countUnusable(bookId) }.getOrDefault(0)
         _ui.update { it.copy(cacheCount = done, unusableCount = bad) }
     }
 

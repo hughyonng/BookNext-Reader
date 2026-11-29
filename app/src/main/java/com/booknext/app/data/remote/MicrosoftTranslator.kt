@@ -1,6 +1,7 @@
 package com.booknext.app.data.remote
 
 import com.booknext.app.ai.MiniJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -168,10 +169,12 @@ class MicrosoftTranslator @Inject constructor() {
         for (host in hosts) {
             for (attempt in 0..1) {
                 val p: BingWeb.Params? = try { params(host, force = attempt == 1) } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     lastErr = netError(e); null
                 }
                 if (p == null) break
                 val body: String? = try { post(p, text, to) } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     lastErr = netError(e); null
                 }
                 if (body == null) break
@@ -191,27 +194,37 @@ class MicrosoftTranslator @Inject constructor() {
     }
 
     /** 取翻译页参数（缓存没过期就直接用） */
-    private suspend fun params(host: String, force: Boolean): BingWeb.Params? = lock.withLock {
+    private suspend fun params(host: String, force: Boolean): BingWeb.Params? {
         val now = System.currentTimeMillis()
-        val c = cached
-        if (!force && c != null && c.host == host && BingWeb.isFresh(c, now)) return@withLock c
+        if (!force) {
+            val current = cached
+            if (current != null && current.host == host && BingWeb.isFresh(current, now)) return current
+        }
         val req = Request.Builder().url("https://$host/translator")
             .header("User-Agent", BingWeb.USER_AGENT)
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             .build()
-        client.newCall(req).execute().use { resp ->
+        val fetched = client.newCall(req).awaitResponse().use { resp ->
             if (!resp.isSuccessful) throw java.io.IOException("打开翻译页失败（HTTP ${resp.code}）")
             // 国内访问 www 会被跳到 cn：参数要和真正打开的那个主机配套
             val finalHost = resp.request.url.host
             val html = resp.body?.string().orEmpty()
             val p = BingWeb.parseParams(finalHost, html, now)
                 ?: throw java.io.IOException("微软翻译的页面格式变了，取不到参数")
-            cached = p
             p
+        }
+        return lock.withLock {
+            val newest = cached
+            if (newest != null && newest.fetchedAt >= fetched.fetchedAt && BingWeb.isFresh(newest, System.currentTimeMillis())) {
+                newest
+            } else {
+                cached = fetched
+                fetched
+            }
         }
     }
 
-    private fun post(p: BingWeb.Params, text: String, to: String): String {
+    private suspend fun post(p: BingWeb.Params, text: String, to: String): String {
         val form = FormBody.Builder()
             .add("fromLang", "auto-detect")
             .add("to", to)
@@ -226,7 +239,7 @@ class MicrosoftTranslator @Inject constructor() {
             .header("Origin", "https://${p.host}")
             .post(form)
             .build()
-        client.newCall(req).execute().use { resp ->
+        client.newCall(req).awaitResponse().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (resp.code == 429) return """{"statusCode":429}"""
             if (!resp.isSuccessful && body.isBlank()) return """{"statusCode":${resp.code}}"""

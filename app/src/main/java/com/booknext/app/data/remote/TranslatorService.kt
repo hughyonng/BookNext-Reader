@@ -1,5 +1,6 @@
 package com.booknext.app.data.remote
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -31,7 +32,7 @@ class TranslatorService @Inject constructor() {
                 val encoded = URLEncoder.encode(text, "UTF-8")
                 val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
                 val request = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
-                val response = client.newCall(request).execute()
+                val response = client.newCall(request).awaitResponse()
                 val body = response.use { r ->
                     if (!r.isSuccessful) return@withContext TranslationResult(false, error = "Google 返回 HTTP ${r.code}")
                     r.body?.string()
@@ -54,6 +55,8 @@ class TranslatorService @Inject constructor() {
                 TranslationResult(false, error = "连不上 Google（国内要开代理）")
             } catch (e: java.net.SocketTimeoutException) {
                 TranslationResult(false, error = "连接 Google 超时（国内要开代理）")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 TranslationResult(false, error = e.message ?: "翻译失败")
             }

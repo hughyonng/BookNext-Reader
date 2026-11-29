@@ -1,6 +1,8 @@
 package com.booknext.app.ui.reader.epub
 
 import com.booknext.app.ai.MiniJson
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,6 +23,18 @@ class BilingualReaderTest {
     @Test
     fun aiFirstBatchShowsAfterTwoParagraphs() {
         assertEquals(2, BilingualReader.AI_BATCH_SIZE)
+    }
+
+    @Test
+    fun cancellationIsNotConvertedToTranslationFailure() = runBlocking {
+        try {
+            runCancellable<String> { throw CancellationException("cancelled") }
+            throw AssertionError("CancellationException 应继续向外抛出")
+        } catch (_: CancellationException) {
+            // 期望：取消不是业务失败
+        }
+        val failure = runCancellable<String> { throw IllegalStateException("网络失败") }
+        assertEquals("网络失败", failure.exceptionOrNull()?.message)
     }
 
     @Test

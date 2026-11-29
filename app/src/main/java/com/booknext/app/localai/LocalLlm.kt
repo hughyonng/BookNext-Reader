@@ -10,6 +10,7 @@ import com.booknext.app.ai.TextGenerator
 import com.booknext.app.offline.LlamaNative
 import com.booknext.app.offline.ModelSizes
 import com.booknext.app.offline.NativeStatus
+import com.booknext.app.offline.runNativeCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,11 +20,14 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import kotlin.coroutines.coroutineContext
 import javax.inject.Inject
@@ -36,6 +40,7 @@ data class LocalAvailability(val ready: Boolean, val reason: String? = null)
 data class LocalStatus(
     val loadedId: String? = null,
     val loading: Boolean = false,
+    val releasing: Boolean = false,
     /** true = 显卡，false = 处理器，null = 还没加载 */
     val onGpu: Boolean? = null,
     val note: String? = null,
@@ -53,6 +58,7 @@ class LocalLlm @Inject constructor(
     @ApplicationContext private val ctx: Context,
     private val models: LocalModelManager,
     private val settings: AiSettings,
+    private val runtimes: LocalRuntimeCoordinator,
 ) {
     private val thread = Executors.newSingleThreadExecutor { r -> Thread(r, "BookNext-LiteRT").apply { isDaemon = true } }
     private val dispatcher = thread.asCoroutineDispatcher()
@@ -61,12 +67,14 @@ class LocalLlm @Inject constructor(
     private var runtime: LiteRtRuntime? = null
     private var llamaHandle: Long = 0L
     private var llamaPath: String? = null
+    @Volatile private var activeGenerationJob: Job? = null
     @Volatile private var lastAvail = Long.MAX_VALUE
 
     private val _status = MutableStateFlow(LocalStatus())
     val status: StateFlow<LocalStatus> = _status
 
     init {
+        runtimes.register(LocalRuntimeOwner.LOCAL_AI) { releaseAndWait() }
         models.onModelRemoved = { m ->
             val path = models.modelFile(m).absolutePath
             if (runtime?.modelPath == path || llamaPath == path) release()
@@ -87,7 +95,14 @@ class LocalLlm @Inject constructor(
         }
         if (m.backend == LocalBackend.LLAMA_CPP) {
             val free = availableMemory()
-            if (!LocalModels.memoryEnough(free, m)) {
+            if (m.id == LocalModels.QWEN4.id && !LocalModels.memoryEnough(free, m)) {
+                Log.w(
+                    "BookNext",
+                    "Qwen3.5-4B：可用内存 ${ModelSizes.gbText(free)} 低于建议值 " +
+                        "${ModelSizes.gbText(m.minRamBytes)}，仍会尝试加载",
+                )
+            }
+            if (m.id != LocalModels.QWEN4.id && !LocalModels.memoryEnough(free, m)) {
                 return LocalAvailability(
                     false,
                     "${m.label}需要约 ${ModelSizes.gbText(m.minRamBytes)} 可用内存，现在只有 ${ModelSizes.gbText(free)}。请关闭其他应用后再试",
@@ -110,7 +125,24 @@ class LocalLlm @Inject constructor(
 
     /** 释放模型（删除、换模型、用户关掉本机模型时）；正在生成的回答会先停下 */
     fun release() {
-        scope.launch {
+        cancelActiveImmediately()
+        scope.launch { closeNow() }
+    }
+
+    private suspend fun releaseAndWait() {
+        cancelActiveImmediately()
+        closeNow()
+    }
+
+    private fun cancelActiveImmediately() {
+        activeGenerationJob?.cancel()
+        val cancelling = llamaHandle
+        if (cancelling != 0L) runCatching { LlamaNative.nativeCancel(cancelling) }
+        _status.value = LocalStatus(releasing = true, note = _status.value.note)
+    }
+
+    private suspend fun closeNow() {
+        withContext(dispatcher) {
             lock.withLock {
                 runtime?.close()
                 runtime = null
@@ -130,6 +162,12 @@ class LocalLlm @Inject constructor(
     }
 
     internal fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flow {
+        val generationJob = coroutineContext[Job]
+        activeGenerationJob = generationJob
+        generationJob?.invokeOnCompletion {
+            if (activeGenerationJob === generationJob) activeGenerationJob = null
+        }
+        runtimes.acquire(LocalRuntimeOwner.LOCAL_AI)
         val av = availability()
         if (!av.ready) { emit(AiChunk.Failed(av.reason ?: "本机模型还不能用", false)); return@flow }
         val m = model
@@ -137,35 +175,7 @@ class LocalLlm @Inject constructor(
         val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
         if (m.backend == LocalBackend.LLAMA_CPP) {
-            lock.withLock {
-                val h = try {
-                    ensureLlamaLoaded(m)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    emit(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
-                    return@withLock
-                }
-                val job = coroutineContext[Job]
-                val reg = job?.invokeOnCompletion { cause ->
-                    if (cause is CancellationException) LlamaNative.nativeCancel(h)
-                }
-                try {
-                    val bytes = LlamaNative.nativeGenerate(h, QwenChatPrompt.fullPrompt(parts), maxOut)
-                    val out = QwenChatPrompt.clean(String(bytes ?: ByteArray(0), Charsets.UTF_8))
-                    if (out.isBlank()) emit(AiChunk.Failed("${m.label}没有返回内容", false))
-                    else {
-                        emit(AiChunk.Text(out))
-                        emit(AiChunk.Done)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    emit(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
-                } finally {
-                    reg?.dispose()
-                }
-            }
+            emitAll(llamaStream(m, parts, maxOut))
             return@flow
         }
         lock.withLock {
@@ -219,6 +229,46 @@ class LocalLlm @Inject constructor(
         }
     }.flowOn(dispatcher)
 
+    private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int): Flow<AiChunk> = channelFlow {
+        val raw = StringBuilder()
+        var emitted = 0
+        fun emitStable(force: Boolean = false) {
+            // 尾部保留 32 个字符，避免把尚未收完的 <|im_end|> 等控制标记推到界面。
+            val end = if (force) raw.length else (raw.length - 32).coerceAtLeast(0)
+            if (end <= 0) return
+            val clean = QwenChatPrompt.clean(raw.substring(0, end))
+            if (clean.length > emitted) {
+                if (trySend(AiChunk.Text(clean.substring(emitted))).isSuccess) emitted = clean.length
+            }
+        }
+        try {
+            lock.withLock {
+                val h = ensureLlamaLoaded(m)
+                runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
+                    LlamaNative.nativeGenerateStream(
+                        h,
+                        QwenChatPrompt.fullPrompt(parts),
+                        maxOut,
+                        LlamaNative.TokenSink { bytes ->
+                            raw.append(String(bytes, Charsets.UTF_8))
+                            emitStable()
+                        },
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            send(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
+            return@channelFlow
+        }
+        emitStable(force = true)
+        val out = QwenChatPrompt.clean(raw.toString())
+        if (out.length > emitted) send(AiChunk.Text(out.substring(emitted)))
+        if (out.isBlank()) send(AiChunk.Failed("${m.label}没有返回内容", false))
+        else send(AiChunk.Done)
+    }
+
     /** 在专用线程上调用：模型没加载、或加载的不是这个模型 / 这种算法时重新加载 */
     private fun ensureLoaded(m: LocalModel, preferGpu: Boolean): LiteRtRuntime {
         val path = models.modelFile(m).absolutePath
@@ -251,7 +301,10 @@ class LocalLlm @Inject constructor(
         if (llamaHandle != 0L && llamaPath == path) return llamaHandle
         runtime?.close()
         runtime = null
-        if (llamaHandle != 0L) LlamaNative.nativeFree(llamaHandle)
+        if (llamaHandle != 0L) {
+            runCatching { LlamaNative.nativeCancel(llamaHandle) }
+            LlamaNative.nativeFree(llamaHandle)
+        }
         llamaHandle = 0L
         llamaPath = null
         lastAvail = availableMemory()

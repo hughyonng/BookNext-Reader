@@ -6,6 +6,8 @@ import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.Prompts
+import com.booknext.app.localai.LocalRuntimeCoordinator
+import com.booknext.app.localai.LocalRuntimeOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,12 +31,15 @@ class OfflineTranslator @Inject constructor(
     @ApplicationContext private val ctx: Context,
     private val models: OfflineModelManager,
     private val settings: AiSettings,
+    private val runtimes: LocalRuntimeCoordinator,
 ) {
     private val lock = Mutex()
     @Volatile private var handle = 0L
     @Volatile private var loadedId: String? = null
+    @Volatile private var activeJob: Job? = null
 
     init {
+        runtimes.register(LocalRuntimeOwner.OFFLINE_TRANSLATION) { releaseAndWait() }
         models.onModelRemoved = { m -> if (m.id == loadedId) release() }
     }
 
@@ -50,11 +55,17 @@ class OfflineTranslator @Inject constructor(
 
     /** 翻译；失败返回带中文原因的 Result.failure（取消照常抛 CancellationException） */
     suspend fun translate(text: String, target: String): Result<String> = withContext(Dispatchers.Default) {
+        val generationJob = coroutineContext[Job]
+        activeJob = generationJob
+        generationJob?.invokeOnCompletion {
+            if (activeJob === generationJob) activeJob = null
+        }
         val av = availability()
         if (!av.ready) return@withContext Result.failure(IllegalStateException(av.reason))
         if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("混元翻译不支持译成「${Prompts.langName(target)}」"))
         val chunks = HyMtPrompt.split(text)
         if (chunks.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有文字可翻译"))
+        runtimes.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
         lock.withLock {
             try {
                 val h = ensureLoaded()
@@ -77,17 +88,10 @@ class OfflineTranslator @Inject constructor(
 
     /** 一段：协程被取消时通知原生代码停下 */
     private suspend fun generate(h: Long, prompt: String, maxTokens: Int): String {
-        val job = coroutineContext[Job]
-        val reg = job?.invokeOnCompletion { cause -> if (cause is CancellationException) LlamaNative.nativeCancel(h) }
-        try {
-            val bytes = LlamaNative.nativeGenerate(h, prompt, maxTokens) ?: ByteArray(0)
-            return HyMtPrompt.clean(String(bytes, Charsets.UTF_8))
-        } catch (e: RuntimeException) {
-            if (e.message == "cancelled") throw CancellationException("已取消")
-            throw e
-        } finally {
-            reg?.dispose()
+        val bytes = runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
+            LlamaNative.nativeGenerate(h, prompt, maxTokens) ?: ByteArray(0)
         }
+        return HyMtPrompt.clean(String(bytes, Charsets.UTF_8))
     }
 
     private fun ensureLoaded(): Long {
@@ -115,10 +119,16 @@ class OfflineTranslator @Inject constructor(
 
     /** 释放模型（删除模型、加载失败、内存不够时） */
     fun release() {
+        activeJob?.cancel()
         val h = handle
         handle = 0L; loadedId = null
-        if (h != 0L) runCatching { LlamaNative.nativeFree(h) }
+        if (h != 0L) {
+            runCatching { LlamaNative.nativeCancel(h) }
+            runCatching { LlamaNative.nativeFree(h) }
+        }
     }
+
+    private suspend fun releaseAndWait() = withContext(Dispatchers.Default) { release() }
 
     private fun kotlin.coroutines.CoroutineContext.ensureActiveOrCancel(h: Long) {
         val job = this[Job]

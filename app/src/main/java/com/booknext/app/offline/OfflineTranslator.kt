@@ -9,8 +9,11 @@ import com.booknext.app.ai.Prompts
 import com.booknext.app.localai.LocalRuntimeCoordinator
 import com.booknext.app.localai.LocalRuntimeOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,13 +36,18 @@ class OfflineTranslator @Inject constructor(
     private val settings: AiSettings,
     private val runtimes: LocalRuntimeCoordinator,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     @Volatile private var handle = 0L
     @Volatile private var loadedId: String? = null
     @Volatile private var activeJob: Job? = null
 
     init {
-        runtimes.register(LocalRuntimeOwner.OFFLINE_TRANSLATION) { releaseAndWait() }
+        runtimes.register(
+            LocalRuntimeOwner.OFFLINE_TRANSLATION,
+            isLoaded = { handle != 0L },
+            release = { releaseAndWait() },
+        )
         models.onModelRemoved = { m -> if (m.id == loadedId) release() }
     }
 
@@ -80,7 +88,7 @@ class OfflineTranslator @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 Log.w("BookNext", "离线翻译失败", e)
-                if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") release()
+                if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") releaseNow()
                 Result.failure(IllegalStateException(friendly(e)))
             }
         }
@@ -97,7 +105,7 @@ class OfflineTranslator @Inject constructor(
     private fun ensureLoaded(): Long {
         val m = model
         if (handle != 0L && loadedId == m.id) return handle
-        release()
+        releaseNow()
         // 内存只做友好提示、不拦截：低于建议值也照样加载，失败时 friendly() 再说明是内存的原因
         lastAvail = availableMemory()
         if (!OfflineModels.memoryEnough(lastAvail, m)) Log.w("BookNext", "离线翻译：可用内存 ${OfflineModel.gbText(lastAvail)} 低于建议值，照样尝试加载")
@@ -120,6 +128,11 @@ class OfflineTranslator @Inject constructor(
     /** 释放模型（删除模型、加载失败、内存不够时） */
     fun release() {
         activeJob?.cancel()
+        scope.launch { releaseAndWait() }
+    }
+
+    /** 调用方已经持有 [lock] 或正在结束当前请求时使用，不能反过来取消当前协程。 */
+    private fun releaseNow() {
         val h = handle
         handle = 0L; loadedId = null
         if (h != 0L) {
@@ -128,7 +141,12 @@ class OfflineTranslator @Inject constructor(
         }
     }
 
-    private suspend fun releaseAndWait() = withContext(Dispatchers.Default) { release() }
+    private suspend fun releaseAndWait() {
+        val job = activeJob
+        job?.cancel()
+        if (job != null && job !== coroutineContext[Job]) job.join()
+        lock.withLock { releaseNow() }
+    }
 
     private fun kotlin.coroutines.CoroutineContext.ensureActiveOrCancel(h: Long) {
         val job = this[Job]

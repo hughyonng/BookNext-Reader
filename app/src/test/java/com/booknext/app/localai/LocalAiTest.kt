@@ -71,16 +71,28 @@ class LocalAiTest {
         val coordinator = LocalRuntimeCoordinator()
         var localReleased = 0
         var offlineReleased = 0
-        coordinator.register(LocalRuntimeOwner.LOCAL_AI) { localReleased++ }
-        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION) { offlineReleased++ }
+        var localLoaded = false
+        var offlineLoaded = true
+        coordinator.register(LocalRuntimeOwner.LOCAL_AI, { localLoaded }) { localReleased++ }
+        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION, { offlineLoaded }) { offlineReleased++ }
 
         coordinator.acquire(LocalRuntimeOwner.LOCAL_AI)
         assertEquals(0, localReleased)
         assertEquals(1, offlineReleased)
 
+        localLoaded = true
+        offlineLoaded = false
         coordinator.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
         assertEquals(1, localReleased)
         assertEquals(1, offlineReleased)
+    }
+
+    @Test fun localRuntimeCoordinatorSkipsUnloadedOwner() = runBlocking {
+        val coordinator = LocalRuntimeCoordinator()
+        var released = 0
+        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION, { false }) { released++ }
+        coordinator.acquire(LocalRuntimeOwner.LOCAL_AI)
+        assertEquals(0, released)
     }
 
     @Test fun qwenPromptUsesChatMlAndClosesThinking() {
@@ -91,6 +103,14 @@ class LocalAiTest {
         assertTrue(prompt.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
         assertEquals("你好", QwenChatPrompt.clean("<think>\n思考\n</think>\n\n你好<|im_end|>"))
         assertEquals("上半", QwenChatPrompt.clean("上半<think>未结束"))
+    }
+
+    @Test fun qwenVisiblePrefixShowsFirstCharactersWithoutWaitingFor32() {
+        assertEquals("你", QwenChatPrompt.visiblePrefix("你", force = false))
+        assertEquals("你好", QwenChatPrompt.visiblePrefix("你好<|im_", force = false))
+        assertEquals("你好", QwenChatPrompt.visiblePrefix("你好<|im_end|>", force = false))
+        assertEquals("小于号", QwenChatPrompt.visiblePrefix("小于号<", force = false))
+        assertEquals("", QwenChatPrompt.visiblePrefix("<think>", force = false))
     }
 
     @Test fun memoryHintOnly() {

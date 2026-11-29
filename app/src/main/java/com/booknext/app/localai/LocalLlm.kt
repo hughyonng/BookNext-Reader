@@ -164,6 +164,7 @@ class LocalLlm @Inject constructor(
 
     /** 设置页「再试显卡」：清掉「显卡不可用」的记录，下次加载先试显卡 */
     fun retryGpu() {
+        settings.localComputeMode = LocalComputeMode.FAST
         settings.localGpuBroken = false
         _status.value = _status.value.copy(note = null)
         release()
@@ -191,17 +192,19 @@ class LocalLlm @Inject constructor(
         lock.withLock {
             var retried = false
             var fellBack = false
+            var preferGpu = settings.localComputeMode.useGpu(m) && !settings.localGpuBroken
             while (true) {
                 val loadStart = SystemClock.elapsedRealtime()
                 val rt = try {
-                    ensureLoaded(m, preferGpu = !settings.localGpuBroken)
+                    ensureLoaded(m, preferGpu = preferGpu)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    Log.w("BookNext", "本机模型加载失败（${if (settings.localGpuBroken) "处理器" else "显卡"}）", e)
-                    if (!settings.localGpuBroken && !retried) {
+                    Log.w("BookNext", "本机模型加载失败（${if (preferGpu) "显卡" else "处理器"}）", e)
+                    if (preferGpu && !retried) {
                         // 显卡加载不了：记住，改用处理器再加载一次
                         settings.localGpuBroken = true; retried = true; fellBack = true
+                        preferGpu = false
                         continue
                     }
                     emit(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
@@ -250,6 +253,7 @@ class LocalLlm @Inject constructor(
                     // 显卡能加载但算不了（常见是缺 OpenCL）：释放，记住，改用处理器重来一次
                     runtime?.close(); runtime = null
                     settings.localGpuBroken = true; retried = true; fellBack = true
+                    preferGpu = false
                     continue
                 }
                 emit(AiChunk.Failed(LocalPrompt.friendly(err, m, lastAvail), gotText))
@@ -340,7 +344,12 @@ class LocalLlm @Inject constructor(
             runtime = rt
             Log.i("BookNext", "本机模型已加载：${m.fileName}，${if (preferGpu) "显卡" else "处理器"}，用时 ${System.currentTimeMillis() - t0} ms")
             _status.value = LocalStatus(loadedId = m.id, onGpu = preferGpu,
-                note = if (!preferGpu && settings.localGpuBroken) "这台手机的显卡跑不了，正在用处理器（会慢一些）" else null)
+                note = when {
+                    preferGpu -> null
+                    settings.localComputeMode == LocalComputeMode.STABLE -> "稳定模式：使用处理器，界面更流畅"
+                    settings.localGpuBroken -> "高速模式显卡失败，已自动改用处理器"
+                    else -> null
+                })
             return rt
         } catch (e: Throwable) {
             _status.value = LocalStatus(note = LocalPrompt.friendly(e, m, lastAvail))

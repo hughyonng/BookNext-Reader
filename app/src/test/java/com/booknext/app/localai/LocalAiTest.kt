@@ -118,6 +118,15 @@ class LocalAiTest {
         assertFalse(LocalModels.memoryEnough(1L shl 30, LocalModels.E4B))
     }
 
+    @Test fun localComputeModeDefaultsToStableAndGpuIsOptInForGemmaOnly() {
+        assertEquals(LocalComputeMode.STABLE, LocalComputeMode.of(null))
+        assertEquals(LocalComputeMode.STABLE, LocalComputeMode.of("unknown"))
+        assertEquals(LocalComputeMode.FAST, LocalComputeMode.of("fast"))
+        assertFalse(LocalComputeMode.STABLE.useGpu(LocalModels.E4B))
+        assertTrue(LocalComputeMode.FAST.useGpu(LocalModels.E4B))
+        assertFalse(LocalComputeMode.FAST.useGpu(LocalModels.QWEN4))
+    }
+
     // ── 消息拆分 ──
     @Test fun splitSystemHistoryLast() {
         val p = LocalPrompt.split(listOf(

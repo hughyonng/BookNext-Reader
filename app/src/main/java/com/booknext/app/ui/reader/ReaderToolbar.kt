@@ -143,8 +143,8 @@ fun ReaderToolbarOverlay(
     onBilingualEngineChange: (TrEngine) -> Unit = {},
     onBilingualPrefetchChange: (BilingualPrefetch) -> Unit = {},
     onBilingualClearUnusable: () -> Unit = {},
-    onBilingualTranslateChapter: () -> Unit = {},
-    onBilingualTranslateNextChapter: () -> Unit = {},
+    onBilingualTranslateCurrentPage: () -> Unit = {},
+    onBilingualTranslateNextPage: () -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -233,8 +233,8 @@ fun ReaderToolbarOverlay(
                                     onEngine = onBilingualEngineChange,
                                     onPrefetch = onBilingualPrefetchChange,
                                     onClearUnusable = onBilingualClearUnusable,
-                                    onTranslateChapter = onBilingualTranslateChapter,
-                                    onTranslateNextChapter = onBilingualTranslateNextChapter,
+                                    onTranslateCurrentPage = onBilingualTranslateCurrentPage,
+                                    onTranslateNextPage = onBilingualTranslateNextPage,
                                 )
                             }
                             bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
@@ -352,8 +352,8 @@ private fun BilingualControl(
     onEngine: (TrEngine) -> Unit,
     onPrefetch: (BilingualPrefetch) -> Unit,
     onClearUnusable: () -> Unit,
-    onTranslateChapter: () -> Unit,
-    onTranslateNextChapter: () -> Unit,
+    onTranslateCurrentPage: () -> Unit,
+    onTranslateNextPage: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -389,7 +389,7 @@ private fun BilingualControl(
             }
             HorizontalDivider()
             Text(
-                "下一章预翻",
+                "自动翻译下一页",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -409,14 +409,23 @@ private fun BilingualControl(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             )
             DropdownMenuItem(
-                text = { Text("翻译本章") },
+                text = {
+                    Column {
+                        Text("翻译本页")
+                        Text(
+                            "当前页优先，自动接着翻译下一页",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
                 leadingIcon = { Icon(Icons.Default.Book, null) },
-                onClick = { open = false; onTranslateChapter() },
+                onClick = { open = false; onTranslateCurrentPage() },
             )
             DropdownMenuItem(
-                text = { Text("翻译下一章") },
+                text = { Text("翻译下一页") },
                 leadingIcon = { Icon(Icons.Default.SkipNext, null) },
-                onClick = { open = false; onTranslateNextChapter() },
+                onClick = { open = false; onTranslateNextPage() },
             )
             if (unusableCount > 0) {
                 HorizontalDivider()

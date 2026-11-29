@@ -392,6 +392,8 @@ private fun epubPositions(ctx: android.content.Context) =
 
 private class EpubTouch {
     var paged = true
+    /** 上下滚动模式：不启用左右翻页、单手翻页和上下拉书签。 */
+    var scroll = false
     var tb = false
     var rtl = false
     var oneHand = false
@@ -531,10 +533,12 @@ private fun currentWebView(root: android.view.View): WebView? {
 }
 
 /** 避头尾、标点挤压；竖排时引号换成「」『』、两位以内数字横排合并 */
-private fun typographyJs(vertical: Boolean): String = """
+private fun typographyJs(vertical: Boolean, scroll: Boolean): String = """
 (function(){
  if(!document.getElementById('bn-typo')){var s=document.createElement('style');s.id='bn-typo';
-  s.textContent='html,body{line-break:strict;text-spacing-trim:trim-start;}.bn-tcy{text-combine-upright:all;-webkit-text-combine:horizontal;}';
+  var css='html,body{line-break:strict;text-spacing-trim:trim-start;}.bn-tcy{text-combine-upright:all;-webkit-text-combine:horizontal;}';
+  if($scroll)css+='html,body{overflow-x:hidden!important;overscroll-behavior-x:none!important;}';
+  s.textContent=css;
   (document.head||document.documentElement).appendChild(s);}
  document.querySelectorAll('aside').forEach(function(a){var t=(a.getAttributeNS('http://www.idpf.org/2007/ops','type')||a.getAttribute('epub:type')||'');if(/footnote|endnote|rearnote/.test(t))a.style.display='none';});
  if(!$vertical||window.__bnVert)return; window.__bnVert=1;
@@ -619,6 +623,7 @@ fun EpubReaderScreen(
     val menuPrefs = remember { SelectionMenuPrefs(ctx) }
     var menuKind by remember { mutableStateOf(menuPrefs.lastKind) }
     var navReady by remember { mutableIntStateOf(0) }
+    var pageTick by remember { mutableIntStateOf(0) }
     var areaSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     var epubSearchQuery by remember { mutableStateOf("") }
     var epubSearchMatches by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
@@ -654,30 +659,38 @@ fun EpubReaderScreen(
         }
     }
 
-    fun translateChapterByIndex(idx: Int, nextChapter: Boolean) {
+    fun translateCurrentPage() {
         scope.launch {
             val vm = bilingual ?: return@launch
-            val pub = epubPublicationRef ?: return@launch
-            val link = pub.readingOrder.getOrNull(idx) ?: run {
-                Toast.makeText(ctx, "没有下一章了", Toast.LENGTH_SHORT).show()
+            val pages = BilingualReader.parseCollectedPages(
+                evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
+            )
+            if (pages == null || (pages.current.isEmpty() && pages.next.isEmpty())) {
+                Toast.makeText(ctx, "当前页没有可翻译的段落", Toast.LENGTH_SHORT).show()
                 return@launch
             }
-            val page = link.href.toString().substringAfterLast('/')
-            val html = withContext(Dispatchers.IO) {
-                runCatching { pub.get(link)?.read()?.getOrNull()?.toString(Charsets.UTF_8) }.getOrNull()
-            } ?: return@launch
-            val parsed = BilingualReader.parseChapterParagraphs(page, html)
-            if (parsed.paragraphs.isEmpty()) {
-                Toast.makeText(ctx, "这一章没有可翻译的段落", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            if (nextChapter) {
-                vm.prefetch(parsed)
-                Toast.makeText(ctx, "开始预翻下一章：${parsed.paragraphs.size} 段", Toast.LENGTH_SHORT).show()
-            } else {
+            if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+            vm.requestPages(pages, includeNext = true)
+            Toast.makeText(ctx, "开始翻译本页和下一页", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun translateNextPage() {
+        scope.launch {
+            val vm = bilingual ?: return@launch
+            val pages = BilingualReader.parseCollectedPages(
+                evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
+            )
+            if (pages != null && pages.next.isNotEmpty()) {
                 if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
-                vm.request(parsed)
-                Toast.makeText(ctx, "开始翻译本章：${parsed.paragraphs.size} 段", Toast.LENGTH_SHORT).show()
+                vm.prefetch(BilingualPage(pages.page, pages.next))
+                Toast.makeText(ctx, "开始翻译下一页", Toast.LENGTH_SHORT).show()
+            } else if (epubPublicationRef?.readingOrder?.getOrNull(curChapter + 1) != null) {
+                if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+                goChapter(curChapter + 1)
+                Toast.makeText(ctx, "本章已到最后一页，翻到下一章", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(ctx, "已经是最后一页", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -698,6 +711,7 @@ fun EpubReaderScreen(
 
     val touch = remember { EpubTouch() }
     touch.paged = look.paged || vertical
+    touch.scroll = !look.paged && !vertical
     touch.tb = look.tapMode == "tb"
     touch.rtl = vertical
     touch.oneHand = look.oneHand
@@ -807,45 +821,30 @@ fun EpubReaderScreen(
         bilingualUi.mode,
         bilingualUi.engine,
         navReady,
+        pageTick,
         prefs,
         vertical,
         look.paged,
     ) {
         if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
         delay(350)
-        val raw = evalInCurrentEpubResource(BilingualReader.collectJs())
-        BilingualReader.parseCollected(raw)?.let {
-            if (com.booknext.app.BuildConfig.DEBUG) android.util.Log.i("BookNext", "双语C1：采集 网页=${it.page} 段数=${it.paragraphs.size}")
-            bilingual.request(it)
-        }
-    }
-    // C2：到章首后按用户选择预翻下一章；关闭预翻时清掉尚未开始的下章队列。
-    LaunchedEffect(curChapter, bilingualUi.mode, bilingualUi.engine, bilingualUi.prefetch, navReady) {
-        val vm = bilingual ?: return@LaunchedEffect
-        if (bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
-        when (bilingualUi.prefetch) {
-            BilingualPrefetch.OFF -> return@LaunchedEffect
-            else -> Unit
-        }
-        val (connected, metered) = activeNetwork(ctx)
-        if (!BilingualReader.canPrefetch(bilingualUi.prefetch, connected, metered)) {
-            if (com.booknext.app.BuildConfig.DEBUG) {
-                android.util.Log.i("BookNext", "双语预翻：跳过（网络=${if (connected) "有" else "无"}，按流量计费=$metered，策略=${bilingualUi.prefetch.key}）")
+        val pages = BilingualReader.parseCollectedPages(
+            evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
+        ) ?: return@LaunchedEffect
+        val includeNext = when (bilingualUi.prefetch) {
+            BilingualPrefetch.OFF -> false
+            else -> {
+                val (connected, metered) = activeNetwork(ctx)
+                BilingualReader.canPrefetch(bilingualUi.prefetch, connected, metered)
             }
-            return@LaunchedEffect
         }
-        val pub = epubPublicationRef ?: return@LaunchedEffect
-        val next = curChapter + 1
-        val link = pub.readingOrder.getOrNull(next) ?: return@LaunchedEffect
-        val page = link.href.toString().substringAfterLast('/')
-        val html = withContext(Dispatchers.IO) {
-            runCatching { pub.get(link)?.read()?.getOrNull()?.toString(Charsets.UTF_8) }.getOrNull()
-        } ?: return@LaunchedEffect
-        val parsed = BilingualReader.parseChapterParagraphs(page, html)
-        if (parsed.paragraphs.isNotEmpty()) {
-            android.util.Log.i("BookNext", "双语预翻：开始 下一章=$page 段落=${parsed.paragraphs.size} 策略=${bilingualUi.prefetch.key}")
-            vm.prefetch(parsed)
+        if (com.booknext.app.BuildConfig.DEBUG) {
+            android.util.Log.i(
+                "BookNext",
+                "双语分页：当前=${pages.current.size} 段，下一页=${pages.next.size} 段，自动下一页=$includeNext",
+            )
         }
+        bilingual.requestPages(pages, includeNext)
     }
     LaunchedEffect(anns, navReady, origSections, probeTick, bilingualUi.revision) {
         val nav = epubNavigatorRef ?: return@LaunchedEffect
@@ -1117,6 +1116,7 @@ fun EpubReaderScreen(
                     if (a != null) { sel = null; tapped = a to rect; uiVisible = false }
                 },
                 onReady = { navReady++ },
+                onPageTurn = { pageTick++ },
                 onFootnote = { footnote = it },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1275,8 +1275,8 @@ fun EpubReaderScreen(
             onBilingualEngineChange = { bilingual?.setEngine(it) },
             onBilingualPrefetchChange = { bilingual?.setPrefetch(it) },
             onBilingualClearUnusable = { bilingual?.clearUnusable() },
-            onBilingualTranslateChapter = { translateChapterByIndex(curChapter, nextChapter = false) },
-            onBilingualTranslateNextChapter = { translateChapterByIndex(curChapter + 1, nextChapter = true) },
+            onBilingualTranslateCurrentPage = { translateCurrentPage() },
+            onBilingualTranslateNextPage = { translateNextPage() },
         )
         // 搜索结果
         if (showEpubSearchResults) {
@@ -1386,6 +1386,7 @@ private fun EpubReaderWrapper(
     onSelection: (SelInfo?) -> Unit,
     onDecorationTap: (String, android.graphics.RectF?) -> Unit,
     onReady: () -> Unit,
+    onPageTurn: () -> Unit,
     onFootnote: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1416,37 +1417,10 @@ private fun EpubReaderWrapper(
                 var downTime = 0L
                 var lastTapTime = 0L
                 var pendingSingle: Runnable? = null
-                var swiping = false
-                val slop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop * 2f
                 override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                     if (event.action == android.view.MotionEvent.ACTION_DOWN) {
-                        downX = event.x; downY = event.y; downTime = event.eventTime; swiping = false
+                        downX = event.x; downY = event.y; downTime = event.eventTime
                         touch.onDown()
-                    }
-                    // 翻页模式下的左右滑动：自己翻页（长按后拖动选字不算）
-                    if (event.action == android.view.MotionEvent.ACTION_MOVE && touch.paged && !swiping) {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
-                        if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f && event.eventTime - downTime < 400L) {
-                            swiping = true
-                            val cancel = android.view.MotionEvent.obtain(event).apply { action = android.view.MotionEvent.ACTION_CANCEL }
-                            super.dispatchTouchEvent(cancel)
-                            cancel.recycle()
-                            return true
-                        }
-                    }
-                    if (swiping) {
-                        if (event.action == android.view.MotionEvent.ACTION_UP) {
-                            swiping = false
-                            val dx = event.x - downX
-                            val nav = epubNavigatorRef
-                            if (nav != null && kotlin.math.abs(dx) > width * 0.06f) {
-                                // 横排：往左滑下一页；竖排从右往左：往右滑下一页
-                                val forward = if (touch.rtl) dx > 0 else dx < 0
-                                if (forward) nav.goForward(animated = touch.animated) else nav.goBackward(animated = touch.animated)
-                            }
-                        } else if (event.action == android.view.MotionEvent.ACTION_CANCEL) swiping = false
-                        return true
                     }
                     if (event.action == android.view.MotionEvent.ACTION_UP) {
                         val w = width.toFloat()
@@ -1457,10 +1431,10 @@ private fun EpubReaderWrapper(
                         val nav = epubNavigatorRef
                         val isTap = kotlin.math.abs(dx) < 12f && kotlin.math.abs(dy) < 12f && dt < 300L
                         if (isTap) android.util.Log.i("BookNext", "轻点 x=${event.x.toInt()} y=${event.y.toInt()} 宽=${w.toInt()} 高=${h.toInt()} 有划线=${touch.hasMarks}")
-                        if (touch.paged && downY < h * 0.25f && dy > h * 0.12f && kotlin.math.abs(dx) < w * 0.1f) {
+                        if (touch.paged && !touch.scroll && downY < h * 0.25f && dy > h * 0.12f && kotlin.math.abs(dx) < w * 0.1f) {
                             // 正文顶部往下拉：加 / 取消书签
                             touch.onBookmark()
-                        } else if (touch.oneHand && !isTap && dy > h * 0.15f && kotlin.math.abs(dx) < w * 0.15f) {
+                        } else if (touch.paged && !touch.scroll && touch.oneHand && !isTap && dy > h * 0.15f && kotlin.math.abs(dx) < w * 0.15f) {
                             nav?.goBackward(animated = touch.animated)
                         } else if (isTap) {
                             val wv = currentWebView(this)
@@ -1478,7 +1452,7 @@ private fun EpubReaderWrapper(
                                         pendingSingle = r; handler.postDelayed(r, 280L)
                                     }
                                     lastTapTime = et
-                                } else if (touch.paged && navNow != null) {
+                                } else if (touch.paged && !touch.scroll && navNow != null) {
                                     val first = if (touch.tb) ey < h * 0.3f else ex < w * 0.3f
                                     val last = if (touch.tb) ey > h * 0.7f else ex > w * 0.7f
                                     // 竖排从右往左：左边是下一页
@@ -1525,7 +1499,7 @@ private fun EpubReaderWrapper(
             scope.launch {
                 try {
                     openEpubPublication(scope, activity, file, container, initialPrefs, initialPage, initialProgression, vertical, onPosition,
-                        onTocEntries, onTotalPages, onChapterText, onTextLongPress, onSelection, onDecorationTap, onReady, onFootnote) { error = it }
+                        onTocEntries, onTotalPages, onChapterText, onTextLongPress, onSelection, onDecorationTap, onReady, onPageTurn, onFootnote) { error = it }
                 } catch (e: Exception) {
                     error = "加载失败：${e.message}"
                 }
@@ -1552,6 +1526,7 @@ private suspend fun openEpubPublication(
     onSelection: (SelInfo?) -> Unit,
     onDecorationTap: (String, android.graphics.RectF?) -> Unit,
     onReady: () -> Unit,
+    onPageTurn: () -> Unit,
     onFootnote: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
@@ -1598,7 +1573,7 @@ private suspend fun openEpubPublication(
                 if (v is WebView) out += v else if (v is android.view.ViewGroup) for (i in 0 until v.childCount) all(v.getChildAt(i), out)
             }
             val list = ArrayList<WebView>(); all(container, list)
-            list.forEach { it.evaluateJavascript(typographyJs(vertical), null) }
+            list.forEach { it.evaluateJavascript(typographyJs(vertical, prefs.scroll == true), null) }
             // 第 4 轮 C0（只在测试版）：新打开的一章也按双语小样的选择加 / 不加译文；再把划线位置记进日志
             if (com.booknext.app.BuildConfig.DEBUG) {
                 applyBilingualProbe(list, BilingualProbe.state.value)
@@ -1638,6 +1613,7 @@ private suspend fun openEpubPublication(
                 val total = if (tp <= 0f && (chapterIndex > 0 || prog > 0f))
                     (chapterIndex + prog) / publication.readingOrder.size.coerceAtLeast(1) else tp
                 onPosition(chapterIndex, prog, total)
+                onPageTurn()
                 inject()
                 val hq = epubPendingHighlight
                 if (hq.isNotEmpty()) {

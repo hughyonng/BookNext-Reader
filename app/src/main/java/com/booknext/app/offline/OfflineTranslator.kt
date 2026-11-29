@@ -61,8 +61,15 @@ class OfflineTranslator @Inject constructor(
             else OfflineAvailability(false, "还没有下载混元翻译模型（设置 → AI 助手 → 混元翻译）")
     }
 
-    /** 翻译；失败返回带中文原因的 Result.failure（取消照常抛 CancellationException） */
-    suspend fun translate(text: String, target: String): Result<String> = withContext(Dispatchers.Default) {
+    /**
+     * 翻译；[onPartial] 不为空时，生成过程中持续回调当前累计译文。
+     * 失败返回带中文原因的 Result.failure（取消照常抛 CancellationException）。
+     */
+    suspend fun translate(
+        text: String,
+        target: String,
+        onPartial: ((String) -> Unit)? = null,
+    ): Result<String> = withContext(Dispatchers.Default) {
         val generationJob = coroutineContext[Job]
         activeJob = generationJob
         generationJob?.invokeOnCompletion {
@@ -81,7 +88,11 @@ class OfflineTranslator @Inject constructor(
                 val parts = ArrayList<String>(chunks.size)
                 for (c in chunks) {
                     coroutineContext.ensureActiveOrCancel(h)
-                    parts.add(generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)))
+                    val done = generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)) { partial ->
+                        onPartial?.invoke(HyMtPrompt.combine(parts, partial))
+                    }
+                    parts.add(done)
+                    onPartial?.invoke(HyMtPrompt.combine(parts, ""))
                 }
                 Result.success(parts.joinToString("\n").trim())
             } catch (e: CancellationException) {
@@ -94,12 +105,31 @@ class OfflineTranslator @Inject constructor(
         }
     }
 
-    /** 一段：协程被取消时通知原生代码停下 */
-    private suspend fun generate(h: Long, prompt: String, maxTokens: Int): String {
-        val bytes = runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
-            LlamaNative.nativeGenerate(h, prompt, maxTokens) ?: ByteArray(0)
+    /** 一段：协程被取消时通知原生代码停下；生成期间通过 [onPartial] 返回当前段累计文字。 */
+    private suspend fun generate(
+        h: Long,
+        prompt: String,
+        maxTokens: Int,
+        onPartial: (String) -> Unit,
+    ): String {
+        val raw = StringBuilder()
+        var last = ""
+        runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
+            LlamaNative.nativeGenerateStream(
+                h,
+                prompt,
+                maxTokens,
+                LlamaNative.TokenSink { bytes ->
+                    raw.append(String(bytes, Charsets.UTF_8))
+                    val visible = HyMtPrompt.clean(raw.toString())
+                    if (visible != last) {
+                        last = visible
+                        onPartial(visible)
+                    }
+                },
+            )
         }
-        return HyMtPrompt.clean(String(bytes, Charsets.UTF_8))
+        return HyMtPrompt.clean(raw.toString())
     }
 
     private fun ensureLoaded(): Long {

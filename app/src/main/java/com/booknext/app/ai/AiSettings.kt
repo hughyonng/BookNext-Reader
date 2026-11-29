@@ -222,6 +222,11 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getBoolean("local.gpu_broken", false)
         set(v) { prefs.edit().putBoolean("local.gpu_broken", v).apply() }
 
+    /** Gemma 的计算方式：默认处理器（稳定），在设置里可主动选择显卡（高速）。 */
+    var localComputeMode: com.booknext.app.localai.LocalComputeMode
+        get() = com.booknext.app.localai.LocalComputeMode.of(prefs.getString("local.compute", null))
+        set(v) { prefs.edit().putString("local.compute", v.key).apply() }
+
     /** 「用其他应用」里固定到前面的 App（组件名） */
     var pinnedApps: List<String>
         get() = (prefs.getString("pinned", "") ?: "").split('|').filter { it.isNotBlank() }

@@ -2,6 +2,7 @@ package com.booknext.app.localai
 
 import android.app.ActivityManager
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiSettings
@@ -14,6 +15,7 @@ import com.booknext.app.offline.runNativeCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -64,9 +66,9 @@ class LocalLlm @Inject constructor(
     private val dispatcher = thread.asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Mutex()
-    private var runtime: LiteRtRuntime? = null
-    private var llamaHandle: Long = 0L
-    private var llamaPath: String? = null
+    @Volatile private var runtime: LiteRtRuntime? = null
+    @Volatile private var llamaHandle: Long = 0L
+    @Volatile private var llamaPath: String? = null
     @Volatile private var activeGenerationJob: Job? = null
     @Volatile private var lastAvail = Long.MAX_VALUE
 
@@ -74,7 +76,11 @@ class LocalLlm @Inject constructor(
     val status: StateFlow<LocalStatus> = _status
 
     init {
-        runtimes.register(LocalRuntimeOwner.LOCAL_AI) { releaseAndWait() }
+        runtimes.register(
+            LocalRuntimeOwner.LOCAL_AI,
+            isLoaded = { runtime != null || llamaHandle != 0L },
+            release = { releaseAndWait() },
+        )
         models.onModelRemoved = { m ->
             val path = models.modelFile(m).absolutePath
             if (runtime?.modelPath == path || llamaPath == path) release()
@@ -130,7 +136,9 @@ class LocalLlm @Inject constructor(
     }
 
     private suspend fun releaseAndWait() {
+        val job = activeGenerationJob
         cancelActiveImmediately()
+        if (job != null && job !== coroutineContext[Job]) job.join()
         closeNow()
     }
 
@@ -156,12 +164,14 @@ class LocalLlm @Inject constructor(
 
     /** 设置页「再试显卡」：清掉「显卡不可用」的记录，下次加载先试显卡 */
     fun retryGpu() {
+        settings.localComputeMode = LocalComputeMode.FAST
         settings.localGpuBroken = false
         _status.value = _status.value.copy(note = null)
         release()
     }
 
     internal fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flow {
+        val requestStart = SystemClock.elapsedRealtime()
         val generationJob = coroutineContext[Job]
         activeGenerationJob = generationJob
         generationJob?.invokeOnCompletion {
@@ -171,6 +181,7 @@ class LocalLlm @Inject constructor(
         val av = availability()
         if (!av.ready) { emit(AiChunk.Failed(av.reason ?: "本机模型还不能用", false)); return@flow }
         val m = model
+        Log.i("BookNext", "本机生成：开始，模型=${m.label}，复用=${isModelLoaded(m)}")
         val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, m.contextTokens / 2)
         val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
@@ -181,27 +192,43 @@ class LocalLlm @Inject constructor(
         lock.withLock {
             var retried = false
             var fellBack = false
+            var preferGpu = settings.localComputeMode.useGpu(m) && !settings.localGpuBroken
             while (true) {
+                val loadStart = SystemClock.elapsedRealtime()
                 val rt = try {
-                    ensureLoaded(m, preferGpu = !settings.localGpuBroken)
+                    ensureLoaded(m, preferGpu = preferGpu)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    Log.w("BookNext", "本机模型加载失败（${if (settings.localGpuBroken) "处理器" else "显卡"}）", e)
-                    if (!settings.localGpuBroken && !retried) {
+                    Log.w("BookNext", "本机模型加载失败（${if (preferGpu) "显卡" else "处理器"}）", e)
+                    if (preferGpu && !retried) {
                         // 显卡加载不了：记住，改用处理器再加载一次
                         settings.localGpuBroken = true; retried = true; fellBack = true
+                        preferGpu = false
                         continue
                     }
                     emit(AiChunk.Failed(LocalPrompt.friendly(e, m, lastAvail), false))
                     return@withLock
                 }
                 var gotText = false
+                var firstTextAt: Long? = null
                 var error: Throwable? = null
                 val answer = try { rt.answer(parts, maxOut) } catch (e: Throwable) { error = e; null }
                 if (answer != null) {
                     try {
-                        answer.stream().collect { s -> gotText = true; emit(AiChunk.Text(s)) }
+                        answer.stream().collect { s ->
+                            if (s.isNotEmpty() && firstTextAt == null) {
+                                val first = SystemClock.elapsedRealtime()
+                                firstTextAt = first
+                                Log.i(
+                                    "BookNext",
+                                    "本机生成：Gemma 第一块文字到达，准备=${first - loadStart} ms，" +
+                                        "请求总计=${first - requestStart} ms，已出字=${s.length} 字",
+                                )
+                            }
+                            gotText = true
+                            emit(AiChunk.Text(s))
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -213,6 +240,11 @@ class LocalLlm @Inject constructor(
                 val err = error
                 if (err == null) {
                     if (fellBack) emit(AiChunk.Text("\n\n（这台手机的显卡跑不了本机模型，已改用处理器，会慢一些）"))
+                    Log.i(
+                        "BookNext",
+                        "本机生成：Gemma 完成，首字=${firstTextAt?.minus(requestStart) ?: -1} ms，" +
+                            "总计=${SystemClock.elapsedRealtime() - requestStart} ms",
+                    )
                     emit(AiChunk.Done)
                     return@withLock
                 }
@@ -221,6 +253,7 @@ class LocalLlm @Inject constructor(
                     // 显卡能加载但算不了（常见是缺 OpenCL）：释放，记住，改用处理器重来一次
                     runtime?.close(); runtime = null
                     settings.localGpuBroken = true; retried = true; fellBack = true
+                    preferGpu = false
                     continue
                 }
                 emit(AiChunk.Failed(LocalPrompt.friendly(err, m, lastAvail), gotText))
@@ -230,30 +263,44 @@ class LocalLlm @Inject constructor(
     }.flowOn(dispatcher)
 
     private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int): Flow<AiChunk> = channelFlow {
+        val requestStart = SystemClock.elapsedRealtime()
         val raw = StringBuilder()
         var emitted = 0
+        var firstTextAt: Long? = null
         fun emitStable(force: Boolean = false) {
-            // 尾部保留 32 个字符，避免把尚未收完的 <|im_end|> 等控制标记推到界面。
-            val end = if (force) raw.length else (raw.length - 32).coerceAtLeast(0)
-            if (end <= 0) return
-            val clean = QwenChatPrompt.clean(raw.substring(0, end))
+            val clean = QwenChatPrompt.visiblePrefix(raw.toString(), force = force)
             if (clean.length > emitted) {
-                if (trySend(AiChunk.Text(clean.substring(emitted))).isSuccess) emitted = clean.length
+                if (trySend(AiChunk.Text(clean.substring(emitted))).isSuccess) {
+                    emitted = clean.length
+                    if (firstTextAt == null) {
+                        val first = SystemClock.elapsedRealtime()
+                        firstTextAt = first
+                        Log.i(
+                            "BookNext",
+                            "本机生成：Qwen 第一块文字到达，请求总计=${first - requestStart} ms，" +
+                                "已出字=${emitted} 字",
+                        )
+                    }
+                }
             }
         }
         try {
-            lock.withLock {
-                val h = ensureLlamaLoaded(m)
-                runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
-                    LlamaNative.nativeGenerateStream(
-                        h,
-                        QwenChatPrompt.fullPrompt(parts),
-                        maxOut,
-                        LlamaNative.TokenSink { bytes ->
-                            raw.append(String(bytes, Charsets.UTF_8))
-                            emitStable()
-                        },
-                    )
+            // 外层 flowOn(BookNext-LiteRT) 的单线程负责 LiteRT。Qwen 原生生成如果也阻塞在这里，
+            // channelFlow 的收集协程就没有线程可运行，所有文字会等到生成结束后才一起到达界面。
+            withContext(Dispatchers.Default) {
+                lock.withLock {
+                    val h = ensureLlamaLoaded(m)
+                    runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
+                        LlamaNative.nativeGenerateStream(
+                            h,
+                            QwenChatPrompt.fullPrompt(parts),
+                            maxOut,
+                            LlamaNative.TokenSink { bytes ->
+                                raw.append(String(bytes, Charsets.UTF_8))
+                                emitStable()
+                            },
+                        )
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -263,16 +310,28 @@ class LocalLlm @Inject constructor(
             return@channelFlow
         }
         emitStable(force = true)
-        val out = QwenChatPrompt.clean(raw.toString())
+        val out = QwenChatPrompt.visiblePrefix(raw.toString(), force = true)
         if (out.length > emitted) send(AiChunk.Text(out.substring(emitted)))
         if (out.isBlank()) send(AiChunk.Failed("${m.label}没有返回内容", false))
-        else send(AiChunk.Done)
+        else {
+            Log.i(
+                "BookNext",
+                "本机生成：Qwen 完成，首字=${firstTextAt?.minus(requestStart) ?: -1} ms，" +
+                    "总计=${SystemClock.elapsedRealtime() - requestStart} ms",
+            )
+            send(AiChunk.Done)
+        }
     }
 
     /** 在专用线程上调用：模型没加载、或加载的不是这个模型 / 这种算法时重新加载 */
     private fun ensureLoaded(m: LocalModel, preferGpu: Boolean): LiteRtRuntime {
         val path = models.modelFile(m).absolutePath
-        runtime?.let { if (it.modelPath == path && it.onGpu == preferGpu) return it }
+        runtime?.let {
+            if (it.modelPath == path && it.onGpu == preferGpu) {
+                Log.i("BookNext", "本机模型复用：${m.fileName}，${if (preferGpu) "显卡" else "处理器"}")
+                return it
+            }
+        }
         runtime?.close(); runtime = null
         lastAvail = availableMemory()
         if (!LocalModels.memoryEnough(lastAvail, m)) {
@@ -285,7 +344,12 @@ class LocalLlm @Inject constructor(
             runtime = rt
             Log.i("BookNext", "本机模型已加载：${m.fileName}，${if (preferGpu) "显卡" else "处理器"}，用时 ${System.currentTimeMillis() - t0} ms")
             _status.value = LocalStatus(loadedId = m.id, onGpu = preferGpu,
-                note = if (!preferGpu && settings.localGpuBroken) "这台手机的显卡跑不了，正在用处理器（会慢一些）" else null)
+                note = when {
+                    preferGpu -> null
+                    settings.localComputeMode == LocalComputeMode.STABLE -> "稳定模式：使用处理器，界面更流畅"
+                    settings.localGpuBroken -> "高速模式显卡失败，已自动改用处理器"
+                    else -> null
+                })
             return rt
         } catch (e: Throwable) {
             _status.value = LocalStatus(note = LocalPrompt.friendly(e, m, lastAvail))
@@ -298,7 +362,10 @@ class LocalLlm @Inject constructor(
         if (!path.endsWith(m.format.ext, ignoreCase = true)) {
             throw IllegalStateException("模型格式与 llama.cpp 后端不匹配：${m.fileName}")
         }
-        if (llamaHandle != 0L && llamaPath == path) return llamaHandle
+        if (llamaHandle != 0L && llamaPath == path) {
+            Log.i("BookNext", "本机 GGUF 复用：${m.fileName}")
+            return llamaHandle
+        }
         runtime?.close()
         runtime = null
         if (llamaHandle != 0L) {
@@ -337,6 +404,11 @@ class LocalLlm @Inject constructor(
         (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
         mi.totalMem
     }.getOrDefault(Long.MAX_VALUE)
+
+    private fun isModelLoaded(m: LocalModel): Boolean = when (m.backend) {
+        LocalBackend.LITERT_LM -> runtime?.modelPath == models.modelFile(m).absolutePath
+        LocalBackend.LLAMA_CPP -> llamaHandle != 0L && llamaPath == models.modelFile(m).absolutePath
+    }
 }
 
 /** 本机模型的生成器：和云端 [com.booknext.app.ai.CloudGenerator] 一样实现 [TextGenerator]，各处功能不用改 */

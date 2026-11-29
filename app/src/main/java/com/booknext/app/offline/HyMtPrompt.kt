@@ -46,6 +46,10 @@ object HyMtPrompt {
     fun clean(output: String): String =
         output.replace(Regex("<｜[^｜>]{1,40}｜>"), "").trim()
 
+    /** 长文按段翻译时，把已完成段和当前段的流式内容拼成界面可见的累计译文。 */
+    fun combine(done: List<String>, active: String): String =
+        (done + active).filter { it.isNotEmpty() }.joinToString("\n").trimEnd()
+
     /**
      * 长文分段：一段最多 [maxChars] 字，优先在换行处断，其次在句末标点处断，实在没有就硬切。
      * 每段单独翻，翻完按原来的换行拼回去。

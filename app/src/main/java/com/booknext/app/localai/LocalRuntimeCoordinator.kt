@@ -11,17 +11,26 @@ enum class LocalRuntimeOwner { LOCAL_AI, OFFLINE_TRANSLATION }
 /** Gemma、Qwen 和混元翻译共用手机上的大模型内存，同一时间只保留一个。 */
 @Singleton
 class LocalRuntimeCoordinator @Inject constructor() {
-    private val releasers = mutableMapOf<LocalRuntimeOwner, suspend () -> Unit>()
+    private data class Runtime(
+        val isLoaded: () -> Boolean,
+        val release: suspend () -> Unit,
+    )
+
+    private val runtimes = mutableMapOf<LocalRuntimeOwner, Runtime>()
     private val gate = Mutex()
 
     @Synchronized
-    fun register(owner: LocalRuntimeOwner, release: suspend () -> Unit) {
-        releasers[owner] = release
+    fun register(owner: LocalRuntimeOwner, isLoaded: () -> Boolean, release: suspend () -> Unit) {
+        runtimes[owner] = Runtime(isLoaded, release)
     }
 
     suspend fun acquire(owner: LocalRuntimeOwner) = gate.withLock {
         val others = synchronized(this@LocalRuntimeCoordinator) {
-            releasers.filterKeys { it != owner }.values.toList()
+            runtimes
+                .filterKeys { it != owner }
+                .filterValues { runCatching(it.isLoaded).getOrDefault(false) }
+                .values
+                .map { it.release }
         }
         others.forEach {
             try {

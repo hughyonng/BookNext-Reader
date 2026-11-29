@@ -9,8 +9,11 @@ import com.booknext.app.ai.Prompts
 import com.booknext.app.localai.LocalRuntimeCoordinator
 import com.booknext.app.localai.LocalRuntimeOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,13 +36,18 @@ class OfflineTranslator @Inject constructor(
     private val settings: AiSettings,
     private val runtimes: LocalRuntimeCoordinator,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     @Volatile private var handle = 0L
     @Volatile private var loadedId: String? = null
     @Volatile private var activeJob: Job? = null
 
     init {
-        runtimes.register(LocalRuntimeOwner.OFFLINE_TRANSLATION) { releaseAndWait() }
+        runtimes.register(
+            LocalRuntimeOwner.OFFLINE_TRANSLATION,
+            isLoaded = { handle != 0L },
+            release = { releaseAndWait() },
+        )
         models.onModelRemoved = { m -> if (m.id == loadedId) release() }
     }
 
@@ -53,8 +61,15 @@ class OfflineTranslator @Inject constructor(
             else OfflineAvailability(false, "还没有下载混元翻译模型（设置 → AI 助手 → 混元翻译）")
     }
 
-    /** 翻译；失败返回带中文原因的 Result.failure（取消照常抛 CancellationException） */
-    suspend fun translate(text: String, target: String): Result<String> = withContext(Dispatchers.Default) {
+    /**
+     * 翻译；[onPartial] 不为空时，生成过程中持续回调当前累计译文。
+     * 失败返回带中文原因的 Result.failure（取消照常抛 CancellationException）。
+     */
+    suspend fun translate(
+        text: String,
+        target: String,
+        onPartial: ((String) -> Unit)? = null,
+    ): Result<String> = withContext(Dispatchers.Default) {
         val generationJob = coroutineContext[Job]
         activeJob = generationJob
         generationJob?.invokeOnCompletion {
@@ -73,31 +88,54 @@ class OfflineTranslator @Inject constructor(
                 val parts = ArrayList<String>(chunks.size)
                 for (c in chunks) {
                     coroutineContext.ensureActiveOrCancel(h)
-                    parts.add(generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)))
+                    val done = generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)) { partial ->
+                        onPartial?.invoke(HyMtPrompt.combine(parts, partial))
+                    }
+                    parts.add(done)
+                    onPartial?.invoke(HyMtPrompt.combine(parts, ""))
                 }
                 Result.success(parts.joinToString("\n").trim())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.w("BookNext", "离线翻译失败", e)
-                if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") release()
+                if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") releaseNow()
                 Result.failure(IllegalStateException(friendly(e)))
             }
         }
     }
 
-    /** 一段：协程被取消时通知原生代码停下 */
-    private suspend fun generate(h: Long, prompt: String, maxTokens: Int): String {
-        val bytes = runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
-            LlamaNative.nativeGenerate(h, prompt, maxTokens) ?: ByteArray(0)
+    /** 一段：协程被取消时通知原生代码停下；生成期间通过 [onPartial] 返回当前段累计文字。 */
+    private suspend fun generate(
+        h: Long,
+        prompt: String,
+        maxTokens: Int,
+        onPartial: (String) -> Unit,
+    ): String {
+        val raw = StringBuilder()
+        var last = ""
+        runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
+            LlamaNative.nativeGenerateStream(
+                h,
+                prompt,
+                maxTokens,
+                LlamaNative.TokenSink { bytes ->
+                    raw.append(String(bytes, Charsets.UTF_8))
+                    val visible = HyMtPrompt.clean(raw.toString())
+                    if (visible != last) {
+                        last = visible
+                        onPartial(visible)
+                    }
+                },
+            )
         }
-        return HyMtPrompt.clean(String(bytes, Charsets.UTF_8))
+        return HyMtPrompt.clean(raw.toString())
     }
 
     private fun ensureLoaded(): Long {
         val m = model
         if (handle != 0L && loadedId == m.id) return handle
-        release()
+        releaseNow()
         // 内存只做友好提示、不拦截：低于建议值也照样加载，失败时 friendly() 再说明是内存的原因
         lastAvail = availableMemory()
         if (!OfflineModels.memoryEnough(lastAvail, m)) Log.w("BookNext", "离线翻译：可用内存 ${OfflineModel.gbText(lastAvail)} 低于建议值，照样尝试加载")
@@ -120,6 +158,11 @@ class OfflineTranslator @Inject constructor(
     /** 释放模型（删除模型、加载失败、内存不够时） */
     fun release() {
         activeJob?.cancel()
+        scope.launch { releaseAndWait() }
+    }
+
+    /** 调用方已经持有 [lock] 或正在结束当前请求时使用，不能反过来取消当前协程。 */
+    private fun releaseNow() {
         val h = handle
         handle = 0L; loadedId = null
         if (h != 0L) {
@@ -128,7 +171,12 @@ class OfflineTranslator @Inject constructor(
         }
     }
 
-    private suspend fun releaseAndWait() = withContext(Dispatchers.Default) { release() }
+    private suspend fun releaseAndWait() {
+        val job = activeJob
+        job?.cancel()
+        if (job != null && job !== coroutineContext[Job]) job.join()
+        lock.withLock { releaseNow() }
+    }
 
     private fun kotlin.coroutines.CoroutineContext.ensureActiveOrCancel(h: Long) {
         val job = this[Job]

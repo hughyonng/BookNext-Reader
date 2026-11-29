@@ -46,6 +46,16 @@ class BilingualReaderTest {
     }
 
     @Test
+    fun pageCollectorSeparatesCurrentAndNextScreen() {
+        val js = BilingualReader.collectPagesJs()
+        assertTrue(js.contains("current:current"))
+        assertTrue(js.contains("next:next"))
+        assertTrue(js.contains("hit(r,W,0,W*2,H)"))
+        assertTrue(js.contains("hit(r,0,H,W,H*2)"))
+        assertTrue(js.contains("view:anchor||page+'|0'"))
+    }
+
+    @Test
     fun applyScriptUsesAttributeAndNeverChangesOriginalText() {
         val js = BilingualReader.applyJs(BilingualMode.DUAL, mapOf("c1|2|abc" to "译文"))
         assertTrue(js.contains("data-bn-tr"))
@@ -73,6 +83,20 @@ class BilingualReaderTest {
         assertEquals(1, page.paragraphs.size)
         assertEquals("c1|0|a", page.paragraphs[0].key)
         assertEquals("Hello", page.paragraphs[0].text)
+    }
+
+    @Test
+    fun parsesCurrentAndNextPageParagraphs() {
+        val inner = """
+            {"page":"c1.xhtml","view":"c1.xhtml#2",
+             "current":[{"key":"c1|2|a","text":"Current"}],
+             "next":[{"key":"c1|3|b","text":"Next"}]}
+        """.trimIndent()
+        val pages = BilingualReader.parseCollectedPages(MiniJson.quote(inner))
+        assertEquals("c1.xhtml", pages?.page)
+        assertEquals("c1.xhtml#2", pages?.view)
+        assertEquals("Current", pages?.current?.single()?.text)
+        assertEquals("Next", pages?.next?.single()?.text)
     }
 
     @Test

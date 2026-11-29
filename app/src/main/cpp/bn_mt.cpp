@@ -264,7 +264,7 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateStream(
         if (llama_vocab_is_eog(e->vocab, tok)) break;
         append_piece(e->vocab, tok, out);
         n_gen++;
-        if (n_gen % 8 == 0) {
+        if (n_gen == 1 || n_gen % 2 == 0) {
             const size_t end = utf8_complete_end(out);
             send_text(env, sink, on_text, out, sent, end);
             sent = end;

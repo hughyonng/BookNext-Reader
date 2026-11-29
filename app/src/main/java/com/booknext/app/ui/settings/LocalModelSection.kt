@@ -21,6 +21,7 @@ import com.booknext.app.localai.LocalModel
 import com.booknext.app.localai.LocalModelManager
 import com.booknext.app.localai.LocalModels
 import com.booknext.app.localai.LocalBackend
+import com.booknext.app.localai.LocalComputeMode
 import com.booknext.app.localai.LocalStatus
 import com.booknext.app.offline.ModelFormat
 import com.booknext.app.offline.ModelState
@@ -45,6 +46,8 @@ class LocalModelViewModel @Inject constructor(
     )
     private val _chosenId = MutableStateFlow(LocalModels.chosen(settings.localModelId).id)
     val chosenId: StateFlow<String> = _chosenId
+    private val _computeMode = MutableStateFlow(settings.localComputeMode)
+    val computeMode: StateFlow<LocalComputeMode> = _computeMode
 
     fun state(m: LocalModel): StateFlow<ModelState> = manager.state(m)
     fun start(m: LocalModel) = manager.start(m)
@@ -57,6 +60,15 @@ class LocalModelViewModel @Inject constructor(
         if (m.id == _chosenId.value || !manager.isReady(m)) return
         _chosenId.value = m.id
         settings.localModelId = m.id
+        llm.release()
+    }
+
+    /** 切换 Gemma 的处理器 / 显卡；切换后会释放旧后端，下一次使用时按新方式加载。 */
+    fun setComputeMode(mode: LocalComputeMode) {
+        if (mode == _computeMode.value) return
+        settings.localComputeMode = mode
+        if (mode == LocalComputeMode.FAST) settings.localGpuBroken = false
+        _computeMode.value = mode
         llm.release()
     }
 
@@ -73,7 +85,12 @@ class LocalModelViewModel @Inject constructor(
     fun setMetered(v: Boolean) { settings.localAllowMetered = v; _metered.value = v }
 
     val gpuBroken: Boolean get() = settings.localGpuBroken
-    fun retryGpu() = llm.retryGpu()
+    fun retryGpu() {
+        settings.localComputeMode = LocalComputeMode.FAST
+        settings.localGpuBroken = false
+        _computeMode.value = LocalComputeMode.FAST
+        llm.retryGpu()
+    }
 }
 
 /**
@@ -86,6 +103,7 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     val status by vm.status.collectAsState()
     val metered by vm.metered.collectAsState()
     val chosenId by vm.chosenId.collectAsState()
+    val computeMode by vm.computeMode.collectAsState()
     val chosenModel = LocalModels.chosen(chosenId)
     var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
     var gpuTick by remember { mutableIntStateOf(0) }
@@ -109,6 +127,24 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
         }
     }
 
+    if (chosenModel.backend == LocalBackend.LITERT_LM) {
+        Text("Gemma 计算方式", style = MaterialTheme.typography.titleSmall)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            LocalComputeMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = computeMode == mode,
+                    onClick = { vm.setComputeMode(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(index, LocalComputeMode.entries.size),
+                ) { Text(mode.label) }
+            }
+        }
+        Text(
+            computeMode.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
     // 显卡 / 处理器
     key(gpuTick) {
         val line = when {
@@ -116,15 +152,16 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
             status.loading -> "正在加载本机模型…"
             chosenModel.backend == LocalBackend.LLAMA_CPP && status.loadedId == chosenId ->
                 "已加载，使用 llama.cpp · 处理器"
-            status.onGpu == true -> "已加载，正在用显卡算（快）"
-            status.onGpu == false -> "已加载，正在用处理器算" + if (vm.gpuBroken) "（这台手机的显卡跑不了）" else ""
-            vm.gpuBroken -> "上次显卡跑不了，之后会直接用处理器（慢一些）"
-            else -> "默认用显卡算；显卡不行时会自动改用处理器"
+            computeMode == LocalComputeMode.STABLE && status.onGpu == false -> "已加载，正在用处理器算（稳定）"
+            computeMode == LocalComputeMode.FAST && vm.gpuBroken -> "上次显卡失败，目前用处理器；可再试显卡"
+            computeMode == LocalComputeMode.FAST && status.onGpu == true -> "已加载，正在用显卡算（高速）"
+            computeMode == LocalComputeMode.STABLE -> "稳定模式：使用处理器，界面更流畅"
+            else -> "高速模式：使用显卡，首次加载可能短暂卡顿"
         }
         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.semantics { contentDescription = "本机模型运行状态" })
         status.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
-        if (vm.gpuBroken && chosenModel.backend == LocalBackend.LITERT_LM) {
+        if (computeMode == LocalComputeMode.FAST && vm.gpuBroken && chosenModel.backend == LocalBackend.LITERT_LM) {
             TextButton(onClick = { vm.retryGpu(); gpuTick++ }) { Text("再试显卡") }
         }
     }

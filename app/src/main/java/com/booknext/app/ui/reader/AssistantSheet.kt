@@ -295,7 +295,9 @@ class AssistantViewModel @Inject constructor(
     private suspend fun offlineTranslate(text: String, target: String, force: Boolean): String? {
         val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
-        return offline.translate(text, target).fold(
+        return offline.translate(text, target) { partial ->
+            _tr.value = _tr.value.copy(text = partial, loading = true)
+        }.fold(
             onSuccess = { out ->
                 if (out.isBlank()) "混元翻译没有给出结果"
                 else { _tr.value = _tr.value.copy(text = out, loading = false); cache.put(key, "translate", out); null }

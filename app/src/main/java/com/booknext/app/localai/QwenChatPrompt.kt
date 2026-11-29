@@ -7,6 +7,7 @@ package com.booknext.app.localai
 object QwenChatPrompt {
     private const val START = "<|im_start|>"
     private const val END = "<|im_end|>"
+    private val CONTROL_PREFIXES = listOf("<think>", "</think>", START, END)
 
     fun fullPrompt(parts: LocalPrompt.Parts): String = buildString {
         parts.system?.takeIf { it.isNotBlank() }?.let {
@@ -28,4 +29,21 @@ object QwenChatPrompt {
             .replace(END, "")
             .replace(Regex("<\\|[^|>]{1,40}\\|>"), "")
             .trim()
+
+    /**
+     * 可安全显示到界面的前缀。尾部如果只剩控制标记的一部分（例如 `<|im_`），先压住；
+     * 其他正常文字必须立即显示，不能固定保留最后 32 个字。
+     */
+    fun visiblePrefix(output: String, force: Boolean): String {
+        val clean = clean(output)
+        if (force || clean.isEmpty()) return clean
+        val open = clean.lastIndexOf('<')
+        if (open < 0) return clean
+        val suffix = clean.substring(open)
+        return if (suffix.length <= 20 && CONTROL_PREFIXES.any { it.startsWith(suffix) }) {
+            clean.substring(0, open)
+        } else {
+            clean
+        }
+    }
 }

@@ -76,6 +76,12 @@ class OfflineTest {
         assertEquals("你好", HyMtPrompt.clean("  你好<｜hy_place▁holder▁no▁2｜>\n"))
     }
 
+    @Test fun streamingPartialCombinesCompletedChunks() {
+        assertEquals("第一段", HyMtPrompt.combine(emptyList(), "第一段"))
+        assertEquals("第一段\n第二段正在生成", HyMtPrompt.combine(listOf("第一段"), "第二段正在生成"))
+        assertEquals("第一段\n第二段", HyMtPrompt.combine(listOf("第一段", "第二段"), ""))
+    }
+
     @Test fun splitLongText() {
         assertEquals(emptyList<String>(), HyMtPrompt.split("   "))
         assertEquals(listOf("短句"), HyMtPrompt.split("短句"))

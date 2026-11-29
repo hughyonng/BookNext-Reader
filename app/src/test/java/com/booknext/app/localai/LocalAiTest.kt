@@ -71,16 +71,28 @@ class LocalAiTest {
         val coordinator = LocalRuntimeCoordinator()
         var localReleased = 0
         var offlineReleased = 0
-        coordinator.register(LocalRuntimeOwner.LOCAL_AI) { localReleased++ }
-        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION) { offlineReleased++ }
+        var localLoaded = false
+        var offlineLoaded = true
+        coordinator.register(LocalRuntimeOwner.LOCAL_AI, { localLoaded }) { localReleased++ }
+        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION, { offlineLoaded }) { offlineReleased++ }
 
         coordinator.acquire(LocalRuntimeOwner.LOCAL_AI)
         assertEquals(0, localReleased)
         assertEquals(1, offlineReleased)
 
+        localLoaded = true
+        offlineLoaded = false
         coordinator.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
         assertEquals(1, localReleased)
         assertEquals(1, offlineReleased)
+    }
+
+    @Test fun localRuntimeCoordinatorSkipsUnloadedOwner() = runBlocking {
+        val coordinator = LocalRuntimeCoordinator()
+        var released = 0
+        coordinator.register(LocalRuntimeOwner.OFFLINE_TRANSLATION, { false }) { released++ }
+        coordinator.acquire(LocalRuntimeOwner.LOCAL_AI)
+        assertEquals(0, released)
     }
 
     @Test fun qwenPromptUsesChatMlAndClosesThinking() {
@@ -93,9 +105,26 @@ class LocalAiTest {
         assertEquals("上半", QwenChatPrompt.clean("上半<think>未结束"))
     }
 
+    @Test fun qwenVisiblePrefixShowsFirstCharactersWithoutWaitingFor32() {
+        assertEquals("你", QwenChatPrompt.visiblePrefix("你", force = false))
+        assertEquals("你好", QwenChatPrompt.visiblePrefix("你好<|im_", force = false))
+        assertEquals("你好", QwenChatPrompt.visiblePrefix("你好<|im_end|>", force = false))
+        assertEquals("小于号", QwenChatPrompt.visiblePrefix("小于号<", force = false))
+        assertEquals("", QwenChatPrompt.visiblePrefix("<think>", force = false))
+    }
+
     @Test fun memoryHintOnly() {
         assertTrue(LocalModels.memoryEnough(16L shl 30, LocalModels.E4B))
         assertFalse(LocalModels.memoryEnough(1L shl 30, LocalModels.E4B))
+    }
+
+    @Test fun localComputeModeDefaultsToStableAndGpuIsOptInForGemmaOnly() {
+        assertEquals(LocalComputeMode.STABLE, LocalComputeMode.of(null))
+        assertEquals(LocalComputeMode.STABLE, LocalComputeMode.of("unknown"))
+        assertEquals(LocalComputeMode.FAST, LocalComputeMode.of("fast"))
+        assertFalse(LocalComputeMode.STABLE.useGpu(LocalModels.E4B))
+        assertTrue(LocalComputeMode.FAST.useGpu(LocalModels.E4B))
+        assertFalse(LocalComputeMode.FAST.useGpu(LocalModels.QWEN4))
     }
 
     // ── 消息拆分 ──

@@ -15,6 +15,7 @@ import com.booknext.app.offline.runNativeCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -280,18 +281,22 @@ class LocalLlm @Inject constructor(
             }
         }
         try {
-            lock.withLock {
-                val h = ensureLlamaLoaded(m)
-                runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
-                    LlamaNative.nativeGenerateStream(
-                        h,
-                        QwenChatPrompt.fullPrompt(parts),
-                        maxOut,
-                        LlamaNative.TokenSink { bytes ->
-                            raw.append(String(bytes, Charsets.UTF_8))
-                            emitStable()
-                        },
-                    )
+            // 外层 flowOn(BookNext-LiteRT) 的单线程负责 LiteRT。Qwen 原生生成如果也阻塞在这里，
+            // channelFlow 的收集协程就没有线程可运行，所有文字会等到生成结束后才一起到达界面。
+            withContext(Dispatchers.Default) {
+                lock.withLock {
+                    val h = ensureLlamaLoaded(m)
+                    runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
+                        LlamaNative.nativeGenerateStream(
+                            h,
+                            QwenChatPrompt.fullPrompt(parts),
+                            maxOut,
+                            LlamaNative.TokenSink { bytes ->
+                                raw.append(String(bytes, Charsets.UTF_8))
+                                emitStable()
+                            },
+                        )
+                    }
                 }
             }
         } catch (e: CancellationException) {

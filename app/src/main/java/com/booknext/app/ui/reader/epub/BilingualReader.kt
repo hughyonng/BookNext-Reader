@@ -174,7 +174,7 @@ return JSON.stringify({page:page,view:anchor||page+'|0',current:current,next:nex
         }
 
     /**
-     * 从 EPUB 章节 XHTML 里提取与 collectJs 相近的段落文字，用于下一章预翻。
+     * 从 EPUB 章节 XHTML 里提取与 collectJs 相近的段落文字，用于兼容旧的整章采集入口。
      * 段落键和网页里的 data-bn-key 使用同一规则；逐段 AI 缓存还会按原文兜底命中。
      */
     fun parseChapterParagraphs(page: String, html: String): BilingualPage {
@@ -844,7 +844,7 @@ class BilingualViewModel @Inject constructor(
     private fun bilingualStatus(ui: BilingualUi): String? {
         val parts = buildList {
             if (ui.total > 0) add("本页翻译 ${ui.done}/${ui.total} 段")
-            if (ui.prefetchTotal > 0) add("下一章预翻 ${ui.prefetchDone}/${ui.prefetchTotal} 段")
+            if (ui.prefetchTotal > 0) add("下一页预翻 ${ui.prefetchDone}/${ui.prefetchTotal} 段")
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }

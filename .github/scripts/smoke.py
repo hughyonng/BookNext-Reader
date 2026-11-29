@@ -1745,7 +1745,8 @@ if open_settings():
           and scroll_find("下载Gemma 4 E4B", tries=3) is not None and not record_crash("121c"),
           "本机模型一节还有「用本机模型」开关，或没下载时没有下载按钮")
     # 本机模型的说明页
-    g = scroll_find("本机模型：自己下载模型 说明")
+    g = scroll_find_visible("本机模型：自己下载模型 说明", tries=10)
+    check("122-本机模型说明页-能打开", g is not None, "没有把「怎么自己下载」按钮滚到可点击位置")
     tap(g, 2)
     ok = wait_any(["gemma-4-E4B-it.litertlm"], timeout=8)
     save_dump("122-本机模型-说明页")
@@ -2012,20 +2013,20 @@ same = [x for x in apps if "同段=true" in x]
 check("145c-双语C1-切换后保持同一段", bool(same), "切换原文 / 对照后没有「同段=true」：" + "；".join(apps[-3:])[:300])
 shot("145c-双语C1-保持位置")
 
-# ---- 146. C2：下一章预翻由用户选网络；移动数据档也能启动
+# ---- 146. C2：自动翻译下一页由用户选网络；移动数据档也能启动
 check("146-双语C2-设为WiFi和移动数据", bilingual_pick("Wi-Fi 和移动数据"), "双语菜单里没有移动数据预翻选项")
 end = time.time() + 15
 prefetch = None
 while time.time() < end:
-    xs = blog("双语预翻：开始")
+    xs = blog("双语预翻：下一页=")
     if xs:
         prefetch = xs[-1]
         break
     time.sleep(1)
-check("146-双语C2-启动下一章预翻", prefetch is not None, "没有启动下一章预翻：" + (prefetch or "无日志"))
+check("146-双语C2-启动下一页预翻", prefetch is not None, "没有启动下一页预翻：" + (prefetch or "无日志"))
 bilingual_pick("关闭")
 check("146b-双语C2-可关闭预翻", True)
-shot("146-双语C2-下一章预翻")
+shot("146-双语C2-下一页预翻")
 
 # ---- 147. C3：长按段落，换一个引擎重翻
 opened = select_text(body_point(("P002", "P003", "lighthouse", "P001")))
@@ -2123,7 +2124,7 @@ if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
 
 go_home()
 
-# ---- 150. C2：手动翻译本章 / 下一章，进度分开显示
+# ---- 150. C2：手动翻译本页 / 下一页，进度分开显示
 go_home()
 open_book("150-双语C2-手动翻译", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
 if bilingual_open_menu():
@@ -2131,38 +2132,38 @@ if bilingual_open_menu():
 bilingual_pick("对照")
 time.sleep(3)
 op = bilingual_open_menu()
-has_current = find(text="翻译本章") is not None if op else False
-has_next = find(text="翻译下一章") is not None if op else False
-check("150b-双语C2-有两个手动按钮", has_current and has_next, f"翻译本章={has_current}，翻译下一章={has_next}")
+has_current = find(text="翻译本页") is not None if op else False
+has_next = find(text="翻译下一页") is not None if op else False
+check("150b-双语C2-有两个手动按钮", has_current and has_next, f"翻译本页={has_current}，翻译下一页={has_next}")
 cur_started = False
 if has_current:
     queue_before = len(blog("双语翻译队列："))
-    tap(find(text="翻译本章"), 2)
+    tap(find(text="翻译本页"), 2)
     end = time.time() + 12
     while time.time() < end:
         if len(blog("双语翻译队列：")) > queue_before:
             cur_started = True
             break
         time.sleep(1)
-    check("150c-双语C2-开始翻译本章", cur_started, "点翻译本章后没有出现「本页翻译」进度")
-    shot("150-双语C2-翻译本章")
+    check("150c-双语C2-开始翻译本页", cur_started, "点翻译本页后没有出现「本页翻译」进度")
+    shot("150-双语C2-翻译本页")
 next_started = False
 if bilingual_open_menu():
-    if find(text="翻译下一章") is not None:
-        prefetch_before = len(blog("双语预翻：下一章=c2.xhtml"))
-        tap(find(text="翻译下一章"), 2)
+    if find(text="翻译下一页") is not None:
+        prefetch_before = len(blog("双语预翻：下一页="))
+        tap(find(text="翻译下一页"), 2)
         end = time.time() + 12
         while time.time() < end:
-            if len(blog("双语预翻：下一章=c2.xhtml")) > prefetch_before:
+            if len(blog("双语预翻：下一页=")) > prefetch_before:
                 next_started = True
                 break
             time.sleep(1)
-        check("150d-双语C2-开始预翻下一章", next_started, "点翻译下一章后没有出现「下一章预翻」进度")
-        shot("150-双语C2-翻译下一章")
+        check("150d-双语C2-开始预翻下一页", next_started, "点翻译下一页后没有出现「下一页预翻」进度")
+        shot("150-双语C2-翻译下一页")
 check(
-    "150-双语C2-本页和下一章进度分开",
+    "150-双语C2-本页和下一页进度分开",
     cur_started and next_started,
-    f"本页翻译进度={cur_started}，下一章预翻进度={next_started}",
+    f"本页翻译进度={cur_started}，下一页预翻进度={next_started}",
 )
 
 go_home()

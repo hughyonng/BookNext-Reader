@@ -164,7 +164,7 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("bilingual.target", "auto") ?: "auto"
         set(v) { prefs.edit().putString("bilingual.target", v).apply() }
 
-    /** 下一章预翻网络：off / wifi / any（用户主动选择，默认关闭）。 */
+    /** 自动翻译下一页允许的网络：off / wifi / any（用户主动选择，默认关闭）。 */
     var bilingualPrefetch: String
         get() = prefs.getString("bilingual.prefetch", "off") ?: "off"
         set(v) { prefs.edit().putString("bilingual.prefetch", v).apply() }

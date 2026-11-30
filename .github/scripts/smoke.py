@@ -265,7 +265,7 @@ def blog(tag):
 
 def search_count(word):
     """阅读页搜索（只能输英文）：返回「找到」「没有」或 None（搜索框没出来）。"""
-    if not (show_toolbar() and tap(find(desc="搜索"))):
+    if not tap_reader_tool("搜索"):
         return None
     field = wait_any(["搜索内容"], timeout=5)
     if not field:
@@ -338,13 +338,13 @@ def set_rotation(r):
 
 
 # ================================================================ App 里的导航
-NAV = ["书架", "笔记", "我的"]
+NAV = ["书架", "AI 助手", "我的"]
 OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密钥", "我的云盘", "网上书库"]
 ERR_WORDS = ["失败", "找不到这本书", "不支持", "无法打开", "打不开", "DRM", "出错"]
 
 
 def on_home(root=None):
-    """在主界面（底部 / 侧边有 书架 · 笔记 · 我的）"""
+    """在主界面（底部 / 侧边有 书架 · AI 助手 · 我的）"""
     root = root if root is not None else dump()
     return all(nav_item(t, root) for t in NAV)
 
@@ -379,6 +379,16 @@ def go_tab(label):
     return p is not None
 
 
+def open_notes_home():
+    """笔记已从主导航移到「我的 → 笔记与书签」。"""
+    go_tab("我的")
+    p = scroll_find("笔记与书签", contains=True)
+    if p is None:
+        return False
+    tap(p, 2)
+    return wait_any(["还没有书签和划线", "BookNext 笔记"], timeout=6) is not None
+
+
 def in_reader(root=None):
     root = root if root is not None else dump()
     return find(desc="返回书架", root=root) is not None
@@ -392,6 +402,28 @@ def show_toolbar():
         adb("shell", "input", "tap", str(W // 2), str(H // 2))
         time.sleep(1.8)
     return in_reader()
+
+
+READER_MORE = {"加书签", "取消书签", "搜索", "听书", "听书中", "笔记"}
+
+
+def tap_reader_tool(label):
+    """点阅读页底栏按钮；书签 / 搜索 / 听书 / 笔记从右上角「更多工具」进入。"""
+    if label == "Aa":
+        label = "设置"
+    if not show_toolbar():
+        return False
+    p = find(desc=label) or find(text=label)
+    if p is None and label in READER_MORE:
+        more = find(desc="更多工具")
+        if more is None:
+            return False
+        tap(more, 1)
+        p = find(desc=label) or find(text=label)
+    if p is None:
+        return False
+    tap(p)
+    return True
 
 
 def hide_toolbar():
@@ -457,11 +489,9 @@ def toolbar_tool(step, label, expect, then_back=True, timeout=8):
     if not show_toolbar():
         check(step, False, "呼不出阅读页工具栏")
         return False
-    p = find(desc=label) or find(text=label)
-    if not p:
+    if not tap_reader_tool(label):
         check(step, False, f"底栏上没有「{label}」")
         return False
-    tap(p)
     ok = wait_any(expect, timeout=timeout) is not None if expect else True
     check(step, ok, f"「{label}」面板里没有 {expect}")
     if then_back:
@@ -556,20 +586,23 @@ if has_any(OLD):
 check("02-空书架", has_any(["书架还是空的"]) and has_any(["导入书"]) and has_any(["扫描下载文件夹"]),
       "空书架缺少「书架还是空的 / 导入书 / 扫描下载文件夹」")
 
-go_tab("笔记")
-check("03-笔记标签-空", wait_any(["还没有书签和划线"], timeout=6) is not None)
+go_tab("AI 助手")
+check("03-AI助手主页", wait_any(["当前 AI", "阅读工具"], timeout=6) is not None)
 go_tab("我的")
 check("04-我的标签", wait_any(["阅读统计"], timeout=6) is not None and has_any(["备份与恢复"]) and has_any(["设置"]),
       "「我的」里缺少 阅读统计 / 设置 / 备份与恢复")
+check("04b-笔记入口", open_notes_home() and wait_any(["还没有书签和划线"], timeout=6) is not None,
+      "「我的」里没有「笔记与书签」")
 
 # 设置页 + 界面浅色 / 深色
 def open_ai_settings():
-    """从设置页进 AI 助手设置。设置页上有两个「AI 助手」：红色小标题（点了没反应）和下面的卡片，
-    scroll_find("AI 助手") 找到的是小标题，所以 run 56、58 的 112、118～125、127 一直停在设置页（P11）。
-    改为点卡片里的说明文字（和第 100 项一样），并等 AI 助手页出现"""
-    p = scroll_find("连接你自己的 AI 服务", contains=True)
+    """从 AI 助手主页右上角进入完整设置。"""
+    go_tab("AI 助手")
+    p = find(desc="AI 设置") or find(text="AI 设置")
+    if p is None:
+        return False
     tap(p, 2)
-    ok = wait_any(["连接你自己的 AI 服务"], timeout=6) is not None and find(text="外观") is None
+    ok = wait_any(["在线 AI", "连接并测试"], timeout=8) is not None and find(text="外观") is None
     if not ok:
         print("进 AI 助手设置失败", flush=True)
     return ok
@@ -645,10 +678,16 @@ open_book("10-导入EPUB", "sample.epub", ["测试电子书", "第一章", "开�
 # ---- 阅读页工具栏
 if show_toolbar():
     root = dump()
-    miss = [x for x in ["返回书架", "目录", "听书", "Aa", "笔记", "搜索"] if not (find(desc=x, root=root) or find(text=x, root=root))]
-    bm = find(desc="加书签", root=root) or find(desc="取消书签", root=root)
+    miss = [x for x in ["返回书架", "目录", "设置"] if not (find(desc=x, root=root) or find(text=x, root=root))]
+    more = find(desc="更多工具", root=root)
+    check("11a-阅读页底栏", not miss and more is not None, f"底栏缺少 {miss + ([] if more else ['更多工具'])}")
+    if more is not None:
+        tap(more, 1)
+        root = dump()
+    miss_more = [x for x in ["加书签", "搜索", "听书", "笔记"] if not (find(desc=x, root=root) or find(text=x, root=root))]
+    bm = find(desc="取消书签", root=root)
     line = progress_line()
-    check("11-阅读页工具栏", not miss and bm is not None, f"工具栏缺少 {miss + ([] if bm else ['书签'])}")
+    check("11-阅读页更多菜单", not miss_more, f"更多菜单缺少 {miss_more}")
     if not line:
         warnings.append("11-阅读页工具栏：底栏没有进度文字（第 x / y 或 全书 %）")
     elif "全书" not in line:
@@ -661,7 +700,7 @@ else:
 toolbar_tool("12-目录面板", "目录", ["第一章 开端", "第二章 风起"])
 
 # ---- Aa：排版页 + 6 套正文主题
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     ok = wait_any(["字号"], timeout=6) is not None and has_any(["排版"]) and has_any(["模式"])
     check("13-Aa面板-排版", ok, "Aa 面板里没有 排版 / 模式 / 字号")
     for name in ["素白", "宣纸", "青瓷", "暮色", "墨夜", "纯黑"]:
@@ -726,14 +765,17 @@ tap_text("停止", desc_too=True)
 back()
 toolbar_tool("17-笔记面板", "笔记", ["书签", "划线", "想法", "长按文字"])
 
-# ---- 加书签
-if show_toolbar():
-    p = find(desc="加书签")
+# ---- 加书签（从右上角更多菜单）
+if show_toolbar() and (find(desc="更多工具") is not None):
+    tap(find(desc="更多工具"), 1)
+    p = find(desc="加书签") or find(text="加书签")
     if p:
         tap(p)
-        check("18-加书签", wait_for(desc="取消书签", timeout=5) is not None, "点了加书签后按钮没变成「取消书签」")
+        check("18-加书签", wait_for(desc="更多工具", timeout=5) is not None, "点加书签后菜单没有关闭")
     else:
         notes.append("18-加书签：这一页已经有书签")
+else:
+    check("18-加书签", False, "阅读页没有「更多工具」")
 
 # ---- 正文边缘信息（工具栏收起时显示）
 hide_toolbar()
@@ -767,7 +809,7 @@ time.sleep(1.5)
 record_crash("22-点右侧翻页")
 
 # ---- 搜索（adb 只能输英文，搜 BookNext；简体搜繁体由单元测试 ZhConvertTest.searchVariants 覆盖）
-if show_toolbar() and tap(find(desc="搜索")):
+if tap_reader_tool("搜索"):
     field = wait_any(["搜索内容"], timeout=5)
     if field:
         tap(field)
@@ -786,8 +828,8 @@ else:
 go_tab("书架")
 check("24-继续阅读卡片", wait_any(["继续阅读"], timeout=6) is not None, "书架顶部没有「继续阅读」卡片")
 
-go_tab("笔记")
-check("25-笔记标签-有书签", wait_any(["测试电子书"], timeout=6) is not None, "加了书签后「笔记」里没有这本书")
+check("25-我的笔记-有书签", open_notes_home() and wait_any(["测试电子书"], timeout=6) is not None,
+      "加了书签后「我的 → 笔记与书签」里没有这本书")
 go_home()
 
 # ---- 其他格式
@@ -807,7 +849,7 @@ if p:
     tap(find(text="原版"), 4)
     show_toolbar()
     check("34-切换到原版", wait_any(["电子书"], timeout=15, contains=False) is not None, "切到原版后按钮没有变成「电子书」")
-    if tap(find(desc="Aa") or find(text="Aa")):
+    if tap(find(desc="设置") or find(text="设置")):
         check("35-PDF原版-视图设置", wait_any(["连续滚动", "适合宽度", "视图"], timeout=6) is not None)
         back()
     if show_toolbar() and tap(find(desc="目录") or find(text="目录")):
@@ -849,7 +891,7 @@ go_home()
 
 # ---- 竖排
 open_book("41-竖排书自动竖排", "vertical.epub", ["竖排测试书", "第一回", "竖排"], wait=30)
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     ok = scroll_find("竖排只支持翻页", tries=4, contains=True) is not None
     check("42-竖排书Aa面板", ok, "竖排书的 Aa 面板没显示「竖排只支持翻页」（可能没自动识别成竖排）")
     back()
@@ -873,7 +915,7 @@ hide_toolbar()
 swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
 swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
 before = progress_line()
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     p = scroll_find("转简体", tries=4)
     if p:
         tap(p, 2)
@@ -897,7 +939,7 @@ if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
             warnings.append(f"45-繁简转换：转换前后进度对不上（{before} → {after}）")
         else:
             notes.append(f"45b-繁简转换进度：{before} → {after}")
-        if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+        if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
             tap(scroll_find("原文", tries=4), 3)
             time.sleep(5)
             if has_any(["转简体"]):
@@ -960,8 +1002,8 @@ if p:
             tap(m, 6)
             check("51-从备份恢复（合并）", m is not None and not record_crash("51"), "选了备份文件后没出现「合并 / 覆盖」")
             go_home()
-            go_tab("笔记")
-            check("52-恢复后数据一致", wait_any(["测试电子书"], timeout=6) is not None, "恢复后「笔记」里的书签不见了")
+            check("52-恢复后数据一致", open_notes_home() and wait_any(["测试电子书"], timeout=6) is not None,
+                  "恢复后「我的 → 笔记与书签」里的书签不见了")
         else:
             check("51-从备份恢复（合并）", False, "系统文件选择器里找不到刚导出的备份")
             back()
@@ -1001,9 +1043,11 @@ shot("61-200%字号-我的")
 open_book("62-200%字号-阅读页", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
 if show_toolbar():
     root = dump()
-    miss = [x for x in ["目录", "听书", "Aa", "笔记"] if not (find(desc=x, root=root) or find(text=x, root=root))]
+    miss = [x for x in ["目录", "设置"] if not (find(desc=x, root=root) or find(text=x, root=root))]
+    if find(desc="更多工具", root=root) is None:
+        miss.append("更多工具")
     check("62-200%字号-阅读页工具栏", not miss, f"200% 字号下工具栏缺 {miss}")
-    if tap(find(desc="Aa") or find(text="Aa")):
+    if tap(find(desc="设置") or find(text="设置")):
         check("63-200%字号-Aa面板", wait_any(["字号"], timeout=5) is not None)
         back()
 adb("shell", "settings", "put", "system", "font_scale", "1.0")
@@ -1258,7 +1302,7 @@ if ok:
         check("84-点已有划线出现删除", has_any(["（当前）"]), "当前颜色没有带勾")
         tap(d, 2)
         gone = False
-        if show_toolbar() and tap(find(desc="笔记") or find(text="笔记")):
+        if tap_reader_tool("笔记"):
             time.sleep(2)
             gone = not has_any(["黄 · 重点"])
             back()
@@ -1268,7 +1312,7 @@ if ok:
 
 # ---- 85. 深色下的两行菜单（正文主题换成「墨夜」，测完换回「素白」）
 def set_theme(name):
-    if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+    if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
         tap_text("排版", wait=1)
         p = find(desc="正文主题 " + name) or find(text=name)
         if not p:
@@ -1470,8 +1514,8 @@ if select_text(body_point()):
         check("98-查词-用AI", wait_any(["【查词】"], timeout=20) is not None, "AI 引擎选了在线 AI 后查词没有用 AI")
         shot("98-查词-AI")
         close_sheet()
-go_tab("笔记")
-check("99-笔记页-AI解读", wait_any(["AI 解读："], timeout=8) is not None, "笔记页里没有「AI 解读」的想法")
+check("99-我的笔记-AI解读", open_notes_home() and wait_any(["AI 解读："], timeout=8) is not None,
+      "「我的 → 笔记与书签」里没有「AI 解读」的想法")
 
 # ---- 100. AI 助手设置页
 if open_settings():
@@ -1894,10 +1938,10 @@ go_home()
 
 # ================================================================ 10. C1 双语正式功能（候选一）
 def bilingual_open_menu():
-    """打开顶栏双语菜单。"""
+    """从阅读页底栏打开双语菜单。"""
     if not show_toolbar():
         return False
-    p = find(desc="双语显示方式和引擎") or find(text="双语显示方式和引擎")
+    p = find(desc="双语") or find(text="双语")
     if p is None:
         return False
     tap(p, 1)
@@ -1918,14 +1962,18 @@ def bilingual_pick(label):
 
 go_home()
 open_book("140-双语C1-打开", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
-check("140-双语C1-顶栏有双语入口", show_toolbar() and (find(desc="双语显示方式和引擎") is not None),
-      "阅读页顶栏没有「双语显示方式和引擎」入口")
+check("140-双语C1-底栏有双语入口", show_toolbar() and (find(desc="双语") is not None),
+      "阅读页底栏没有「双语」入口")
 
 # 在线 AI 已在 92 连到假服务；这里验证四个引擎菜单，并选在线 AI 以便稳定快速生成。
 opened = bilingual_open_menu()
 shot("141-双语C1-引擎菜单")
 engines = {x: find(text=x) is not None for x in ("在线 AI", "混元翻译", "离线 AI", "通用翻译（微软/谷歌）")}
 check("141-双语C1-四个AI引擎", opened and all(engines.values()), f"双语菜单引擎不全：{engines}")
+check("141c-双语-译文颜色入口", find(text="译文颜色") is not None and find(text="暖灰") is not None,
+      "双语菜单里没有译文颜色选项")
+check("141d-双语-导出入口", find(text="导出当前章节") is not None and find(text="导出已翻译章节") is not None,
+      "双语菜单里没有导出入口")
 tap(find(text="在线 AI"), 2)
 translated0 = len(blog("双语翻译队列："))
 applied0 = len(blog("双语C1：应用="))
@@ -2100,7 +2148,7 @@ while time.time() < end:
         break
     time.sleep(1)
 n0 = len(blog("双语C1：应用="))
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     if tap_text("排版"):
         p = scroll_find("上下滚动", tries=6)
         if p is not None:
@@ -2116,7 +2164,7 @@ check(
     "切到上下滚动后没有重新注入译文：" + "；".join(apps[-3:])[:300],
 )
 shot("149-双语C1-上下滚动")
-if show_toolbar() and tap(find(desc="Aa") or find(text="Aa")):
+if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     if tap_text("排版"):
         scroll_find("翻页", tries=6)
         tap(find(text="翻页"), 2)

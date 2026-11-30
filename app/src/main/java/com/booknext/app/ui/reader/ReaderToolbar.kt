@@ -85,6 +85,11 @@ data class ReaderToolbarState(
     val bilingualPrefetch: BilingualPrefetch = BilingualPrefetch.OFF,
     val bilingualCacheCount: Int = 0,
     val bilingualUnusableCount: Int = 0,
+    val bilingualFontScale: Float = 0.90f,
+    val bilingualOpacity: Float = 0.72f,
+    val bilingualFontFamily: String = "inherit",
+    val bilingualLineHeight: Float = 1.5f,
+    val bilingualColor: String = "auto",
 )
 
 /**
@@ -145,6 +150,13 @@ fun ReaderToolbarOverlay(
     onBilingualClearUnusable: () -> Unit = {},
     onBilingualTranslateCurrentPage: () -> Unit = {},
     onBilingualTranslateNextPage: () -> Unit = {},
+    onBilingualFontScaleChange: (Float) -> Unit = {},
+    onBilingualOpacityChange: (Float) -> Unit = {},
+    onBilingualFontFamilyChange: (String) -> Unit = {},
+    onBilingualLineHeightChange: (Float) -> Unit = {},
+    onBilingualColorChange: (String) -> Unit = {},
+    onBilingualExportCurrent: () -> Unit = {},
+    onBilingualExportAll: () -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -165,9 +177,14 @@ fun ReaderToolbarOverlay(
     val localPanel = remember { mutableStateOf<String?>(null) }
     var panel by (bridge?.panel ?: localPanel)
     var showSearch by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
     var showTtsSettings by remember { mutableStateOf(false) }
-    BackHandler(enabled = panel != null || showSearch) { panel = null; showSearch = false }
-    BackHandler(enabled = panel == null && !showSearch && visible) { onVisibleChange(false) }
+    BackHandler(enabled = panel != null || showSearch || showMore) {
+        panel = null
+        showSearch = false
+        showMore = false
+    }
+    BackHandler(enabled = panel == null && !showSearch && !showMore && visible) { onVisibleChange(false) }
 
     val captureScope = rememberCoroutineScope()
     fun setCover() {
@@ -219,31 +236,49 @@ fun ReaderToolbarOverlay(
                                 style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                             )
-                            state.bilingualMode?.let { mode ->
-                                BilingualControl(
-                                    mode = mode,
-                                    engine = state.bilingualEngine ?: TrEngine.GENERAL,
-                                    engineLabel = state.bilingualEngineLabel,
-                                    status = state.bilingualStatus,
-                                    prefetch = state.bilingualPrefetch,
-                                    cacheCount = state.bilingualCacheCount,
-                                    unusableCount = state.bilingualUnusableCount,
-                                    accent = accent,
-                                    onMode = onBilingualModeChange,
-                                    onEngine = onBilingualEngineChange,
-                                    onPrefetch = onBilingualPrefetchChange,
-                                    onClearUnusable = onBilingualClearUnusable,
-                                    onTranslateCurrentPage = onBilingualTranslateCurrentPage,
-                                    onTranslateNextPage = onBilingualTranslateNextPage,
-                                )
-                            }
                             bridge?.pdfSwitch?.let { PdfSwitchChip(it) }
                             val marked = state.currentPage in state.bookmarks
-                            IconButton(onClick = onAddBookmark) {
-                                Icon(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                    contentDescription = if (marked) "取消书签" else "加书签", tint = if (marked) accent else barFg)
+                            Box {
+                                IconButton(onClick = { showMore = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "更多工具")
+                                }
+                                DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (marked) "取消书签" else "加书签") },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                                null,
+                                                tint = if (marked) accent else barFg,
+                                            )
+                                        },
+                                        onClick = { showMore = false; onAddBookmark() },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("搜索") },
+                                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                                        onClick = {
+                                            showMore = false
+                                            showSearch = true
+                                            onSearchRequest()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (state.isTtsPlaying) "听书中" else "听书") },
+                                        leadingIcon = { Icon(Icons.Default.Headphones, null) },
+                                        onClick = {
+                                            showMore = false
+                                            if (!state.isTtsPlaying) onTtsStart()
+                                            panel = "tts"
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("笔记") },
+                                        leadingIcon = { Icon(Icons.Default.EditNote, null) },
+                                        onClick = { showMore = false; panel = "notes" },
+                                    )
+                                }
                             }
-                            IconButton(onClick = { showSearch = true; onSearchRequest() }) { Icon(Icons.Default.Search, contentDescription = "搜索") }
                         }
                         state.bilingualStatus?.takeIf { it.isNotBlank() }?.let { msg ->
                             Text(
@@ -271,13 +306,39 @@ fun ReaderToolbarOverlay(
                         ProgressArea(state, accent, barFg, onPageChange)
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                             BarButton(Icons.AutoMirrored.Filled.FormatListBulleted, "目录") { panel = "toc" }
-                            BarButton(Icons.Default.Headphones, if (state.isTtsPlaying) "听书中" else "听书", if (state.isTtsPlaying) accent else barFg) {
-                                if (!state.isTtsPlaying) onTtsStart()
-                                panel = "tts"
+                            BarButton(Icons.Default.TextFields, "设置") { panel = "aa" }
+                            state.bilingualMode?.let { mode ->
+                                BilingualControl(
+                                    mode = mode,
+                                    engine = state.bilingualEngine ?: TrEngine.GENERAL,
+                                    engineLabel = state.bilingualEngineLabel,
+                                    status = state.bilingualStatus,
+                                    prefetch = state.bilingualPrefetch,
+                                    cacheCount = state.bilingualCacheCount,
+                                    unusableCount = state.bilingualUnusableCount,
+                                    fontScale = state.bilingualFontScale,
+                                    opacity = state.bilingualOpacity,
+                                    fontFamily = state.bilingualFontFamily,
+                                    lineHeight = state.bilingualLineHeight,
+                                    color = state.bilingualColor,
+                                    accent = accent,
+                                    onMode = onBilingualModeChange,
+                                    onEngine = onBilingualEngineChange,
+                                    onPrefetch = onBilingualPrefetchChange,
+                                    onClearUnusable = onBilingualClearUnusable,
+                                    onTranslateCurrentPage = onBilingualTranslateCurrentPage,
+                                    onTranslateNextPage = onBilingualTranslateNextPage,
+                                    onFontScale = onBilingualFontScaleChange,
+                                    onOpacity = onBilingualOpacityChange,
+                                    onFontFamily = onBilingualFontFamilyChange,
+                                    onLineHeight = onBilingualLineHeightChange,
+                                    onColor = onBilingualColorChange,
+                                    onExportCurrent = onBilingualExportCurrent,
+                                    onExportAll = onBilingualExportAll,
+                                    bottomBar = true,
+                                )
                             }
-                            BarButton(Icons.Default.TextFields, "Aa") { panel = "aa" }
-                            BarButton(Icons.Default.EditNote, "笔记") { panel = "notes" }
-                            bridge?.openAiBook?.let { open -> BarButton(Icons.Default.AutoAwesome, "AI") { open() } }
+                            bridge?.openAiBook?.let { open -> BarButton(Icons.Default.AutoAwesome, "AI读书") { open() } }
                         }
                     }
                 }
@@ -347,6 +408,11 @@ private fun BilingualControl(
     prefetch: BilingualPrefetch,
     cacheCount: Int,
     unusableCount: Int,
+    fontScale: Float,
+    opacity: Float,
+    fontFamily: String,
+    lineHeight: Float,
+    color: String,
     accent: Color,
     onMode: (BilingualMode) -> Unit,
     onEngine: (TrEngine) -> Unit,
@@ -354,18 +420,38 @@ private fun BilingualControl(
     onClearUnusable: () -> Unit,
     onTranslateCurrentPage: () -> Unit,
     onTranslateNextPage: () -> Unit,
+    onFontScale: (Float) -> Unit,
+    onOpacity: (Float) -> Unit,
+    onFontFamily: (String) -> Unit,
+    onLineHeight: (Float) -> Unit,
+    onColor: (String) -> Unit,
+    onExportCurrent: () -> Unit,
+    onExportAll: () -> Unit,
+    bottomBar: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var scaleDraft by remember(fontScale) { mutableStateOf(fontScale) }
+    var opacityDraft by remember(opacity) { mutableStateOf(opacity) }
+    var lineDraft by remember(lineHeight) { mutableStateOf(lineHeight) }
     Box {
-        TextButton(
-            onClick = { open = true },
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-            modifier = Modifier.height(40.dp),
-        ) {
-            Icon(Icons.Default.Translate, "双语显示方式和引擎", Modifier.size(17.dp), tint = if (mode == BilingualMode.ORIGINAL) LocalContentColor.current else accent)
-            Spacer(Modifier.width(3.dp))
-            Text(mode.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        if (bottomBar) {
+            BarButton(
+                icon = Icons.Default.Translate,
+                label = "双语",
+                tint = if (mode == BilingualMode.ORIGINAL) LocalContentColor.current else accent,
+                onClick = { open = true },
+            )
+        } else {
+            TextButton(
+                onClick = { open = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(40.dp),
+            ) {
+                Icon(Icons.Default.Translate, "双语显示方式和引擎", Modifier.size(17.dp), tint = if (mode == BilingualMode.ORIGINAL) LocalContentColor.current else accent)
+                Spacer(Modifier.width(3.dp))
+                Text(mode.label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Text("显示方式", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -376,6 +462,76 @@ private fun BilingualControl(
                     leadingIcon = { if (m == mode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
                     onClick = { open = false; onMode(m) },
                 )
+            }
+            HorizontalDivider()
+            Text(
+                "译文外观",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            Column(Modifier.padding(horizontal = 14.dp).width(260.dp)) {
+                Text("字号相对原文 ${(scaleDraft * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = scaleDraft,
+                    onValueChange = { scaleDraft = it },
+                    onValueChangeFinished = { onFontScale(scaleDraft) },
+                    valueRange = 0.80f..1.05f,
+                    steps = 4,
+                )
+                Text("深浅 ${(opacityDraft * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = opacityDraft,
+                    onValueChange = { opacityDraft = it },
+                    onValueChangeFinished = { onOpacity(opacityDraft) },
+                    valueRange = 0.60f..1f,
+                    steps = 3,
+                )
+                Text("行距 ${"%.1f".format(lineDraft)}", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = lineDraft,
+                    onValueChange = { lineDraft = it },
+                    onValueChangeFinished = { onLineHeight(lineDraft) },
+                    valueRange = 1.4f..1.7f,
+                    steps = 2,
+                )
+                Text("译文字体", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("inherit" to "跟随原文", "serif" to "宋体", "sans-serif" to "黑体").forEach { (key, label) ->
+                        TextButton(onClick = { onFontFamily(key) }) {
+                            Text(
+                                label,
+                                color = if (fontFamily == key) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Text("译文颜色", style = MaterialTheme.typography.bodySmall)
+                val colorChoices = listOf(
+                    "auto" to ("跟随正文" to LocalContentColor.current),
+                    "warm" to ("暖灰" to Color(0xFF8A8179)),
+                    "blue" to ("蓝灰" to Color(0xFF7890A2)),
+                    "sage" to ("鼠尾草" to Color(0xFF7C8C78)),
+                    "clay" to ("陶土" to Color(0xFFA07B6F)),
+                    "plum" to ("灰紫" to Color(0xFF8A7887)),
+                )
+                colorChoices.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        row.forEach { (key, value) ->
+                            val (label, swatch) = value
+                            TextButton(onClick = { onColor(key) }) {
+                                Box(
+                                    Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(swatch),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    label,
+                                    color = if (color == key) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
             HorizontalDivider()
             Text("AI 引擎 · $engineLabel", style = MaterialTheme.typography.labelSmall,
@@ -426,6 +582,23 @@ private fun BilingualControl(
                 text = { Text("翻译下一页") },
                 leadingIcon = { Icon(Icons.Default.SkipNext, null) },
                 onClick = { open = false; onTranslateNextPage() },
+            )
+            HorizontalDivider()
+            Text(
+                "导出译文",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            DropdownMenuItem(
+                text = { Text("导出当前章节") },
+                leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                onClick = { open = false; onExportCurrent() },
+            )
+            DropdownMenuItem(
+                text = { Text("导出已翻译章节") },
+                leadingIcon = { Icon(Icons.Default.IosShare, null) },
+                onClick = { open = false; onExportAll() },
             )
             if (unusableCount > 0) {
                 HorizontalDivider()

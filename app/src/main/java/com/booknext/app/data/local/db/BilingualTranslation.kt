@@ -25,6 +25,8 @@ data class BilingualTranslationEntity(
     val model: String,
     val promptVersion: Int,
     val glossaryVersion: Int,
+    /** 翻译时的原文，导出双语稿时使用；旧版本缓存可能为空 */
+    val sourceText: String = "",
     val translation: String,
     /** done / failed；目前成功结果写 done，失败只显示在当前会话 */
     val status: String = "done",
@@ -52,6 +54,18 @@ interface BilingualTranslationDao {
 
     @Upsert
     suspend fun put(e: BilingualTranslationEntity)
+
+    @Query(
+        "SELECT * FROM bilingual_translations WHERE bookId=:bookId AND chapter=:chapter AND status='done' " +
+            "ORDER BY paragraphKey",
+    )
+    suspend fun doneForChapter(bookId: String, chapter: String): List<BilingualTranslationEntity>
+
+    @Query(
+        "SELECT * FROM bilingual_translations WHERE bookId=:bookId AND status='done' " +
+            "ORDER BY chapter, paragraphKey",
+    )
+    suspend fun doneForBook(bookId: String): List<BilingualTranslationEntity>
 
     @Query("SELECT COUNT(*) FROM bilingual_translations WHERE bookId=:bookId AND status='done'")
     suspend fun countForBook(bookId: String): Int

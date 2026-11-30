@@ -66,6 +66,24 @@ class BilingualReaderTest {
     }
 
     @Test
+    fun applyScriptUsesIndependentTranslationTypography() {
+        val js = BilingualReader.applyJs(
+            BilingualMode.DUAL,
+            mapOf("c1|2|abc" to "译文"),
+            fontScale = 1.0f,
+            opacity = 0.8f,
+            fontFamily = "serif",
+            lineHeight = 1.6f,
+            color = "blue",
+        )
+        assertTrue(js.contains("calc(1em * 1.0)"))
+        assertTrue(js.contains("line-height:1.6"))
+        assertTrue(js.contains("opacity:0.8"))
+        assertTrue(js.contains("font-family:serif"))
+        assertTrue(js.contains("color:#7890A2"))
+    }
+
+    @Test
     fun onlyTranslationModeAddsCssClass() {
         val js = BilingualReader.applyJs(BilingualMode.ONLY_TRANSLATION, emptyMap())
         assertTrue(js.contains("classList.add('bn-only')"))

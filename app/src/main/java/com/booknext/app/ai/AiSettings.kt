@@ -169,6 +169,35 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("bilingual.prefetch", "off") ?: "off"
         set(v) { prefs.edit().putString("bilingual.prefetch", v).apply() }
 
+    /** 译文外观，只影响双语译文，不影响原书正文。 */
+    var bilingualFontScale: Float
+        get() = prefs.getFloat("bilingual.font_scale", 0.90f)
+        set(v) { prefs.edit().putFloat("bilingual.font_scale", v.coerceIn(0.80f, 1.05f)).apply() }
+
+    var bilingualOpacity: Float
+        get() = prefs.getFloat("bilingual.opacity", 0.72f)
+        set(v) { prefs.edit().putFloat("bilingual.opacity", v.coerceIn(0.60f, 1f)).apply() }
+
+    /** inherit / serif / sans-serif */
+    var bilingualFontFamily: String
+        get() = prefs.getString("bilingual.font_family", "inherit") ?: "inherit"
+        set(v) {
+            val family = v.takeIf { it in setOf("inherit", "serif", "sans-serif") } ?: "inherit"
+            prefs.edit().putString("bilingual.font_family", family).apply()
+        }
+
+    var bilingualLineHeight: Float
+        get() = prefs.getFloat("bilingual.line_height", 1.5f)
+        set(v) { prefs.edit().putFloat("bilingual.line_height", v.coerceIn(1.4f, 1.7f)).apply() }
+
+    /** auto / warm / blue / sage / clay / plum */
+    var bilingualColor: String
+        get() = prefs.getString("bilingual.color", "auto") ?: "auto"
+        set(v) {
+            val color = v.takeIf { it in setOf("auto", "warm", "blue", "sage", "clay", "plum") } ?: "auto"
+            prefs.edit().putString("bilingual.color", color).apply()
+        }
+
     /** 解读页的 AI 引擎：cloud（在线 AI）/ local（离线 AI），和 AI 读书各记各的 */
     var explainSource: String
         get() = prefs.getString("src.explain", "cloud") ?: "cloud"

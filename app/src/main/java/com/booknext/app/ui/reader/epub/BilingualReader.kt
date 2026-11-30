@@ -84,6 +84,11 @@ data class BilingualUi(
     val switchingMode: Boolean = false,
     val cacheCount: Int = 0,
     val unusableCount: Int = 0,
+    val fontScale: Float = 0.90f,
+    val opacity: Float = 0.72f,
+    val fontFamily: String = "inherit",
+    val lineHeight: Float = 1.5f,
+    val color: String = "auto",
     /** 每次译文变化加一，阅读页据此重新注入 */
     val revision: Long = 0,
 )
@@ -104,13 +109,32 @@ object BilingualReader {
     private val TAG = Regex("(?s)<!--.*?-->|<![^>]*>|</?\\s*([A-Za-z][A-Za-z0-9:_-]*)(?:\\s[^>]*)?/?>")
     private val ENTITY = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);")
 
-    private const val CSS =
-        "[data-bn-tr]::after{content:attr(data-bn-tr);display:block;margin-top:.3em;font-size:.88em;" +
-            "line-height:1.5;opacity:.72;text-indent:0;font-style:normal;font-weight:normal;" +
-            "-webkit-user-select:none;user-select:none;}" +
+    private fun css(
+        fontScale: Float,
+        opacity: Float,
+        fontFamily: String,
+        lineHeight: Float,
+        colorName: String,
+    ): String {
+        val scale = fontScale.coerceIn(0.80f, 1.05f)
+        val alpha = opacity.coerceIn(0.60f, 1f)
+        val family = fontFamily.takeIf { it in setOf("inherit", "serif", "sans-serif") } ?: "inherit"
+        val leading = lineHeight.coerceIn(1.4f, 1.7f)
+        val color = when (colorName) {
+            "warm" -> "#8A8179"
+            "blue" -> "#7890A2"
+            "sage" -> "#7C8C78"
+            "clay" -> "#A07B6F"
+            "plum" -> "#8A7887"
+            else -> "inherit"
+        }
+        return "[data-bn-tr]::after{content:attr(data-bn-tr);display:block;margin-top:.3em;" +
+            "font-size:calc(1em * $scale);line-height:$leading;opacity:$alpha;font-family:$family;color:$color;" +
+            "text-indent:0;font-style:normal;font-weight:normal;-webkit-user-select:none;user-select:none;}" +
             "html.bn-only [data-bn-tr]{font-size:0!important;}" +
             "html.bn-only [data-bn-tr] *{display:none!important;}" +
             "html.bn-only [data-bn-tr]::after{font-size:var(--bn-fs)!important;opacity:1;}"
+    }
 
     /** 采集当前屏可见段 + 后面 [MAX_AHEAD] 段；返回 JSON 字符串（evaluateJavascript 会再包一层引号）。 */
     fun collectJs(): String = """
@@ -311,15 +335,25 @@ ok:on&&parseFloat(cs.fontSize)===0&&(!child||getComputedStyle(child).display==='
     }
 
     /** 把已翻译的段落应用到网页；[translations] 的 key 由 [collectJs] 生成。 */
-    fun applyJs(mode: BilingualMode, translations: Map<String, String>): String {
+    fun applyJs(
+        mode: BilingualMode,
+        translations: Map<String, String>,
+        fontScale: Float = 0.90f,
+        opacity: Float = 0.72f,
+        fontFamily: String = "inherit",
+        lineHeight: Float = 1.5f,
+        color: String = "auto",
+    ): String {
         val data = translations.entries.joinToString(prefix = "{", postfix = "}") {
             MiniJson.quote(it.key) + ":" + MiniJson.quote(it.value)
         }
+        val css = css(fontScale, opacity, fontFamily, lineHeight, color)
         return """
 (function(mode,data){try{
 var sel=${MiniJson.quote(BLOCK_SELECTOR)};
 var d=document;
-if(!document.getElementById('bn-c1-style')){var s=d.createElement('style');s.id='bn-c1-style';s.textContent=${MiniJson.quote(CSS)};(d.head||d.documentElement).appendChild(s);}
+if(!document.getElementById('bn-c1-style')){var s=d.createElement('style');s.id='bn-c1-style';(d.head||d.documentElement).appendChild(s);}
+document.getElementById('bn-c1-style').textContent=${MiniJson.quote(css)};
 function leaf(el){return !el.querySelector(sel);}
 function first(){var xs=d.querySelectorAll(sel);for(var i=0;i<xs.length;i++){var el=xs[i];if(!leaf(el)||el.closest('aside'))continue;var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth&&(el.textContent||'').trim())return el;}return null;}
 var anchor=first();var old=anchor?anchor.getBoundingClientRect():null;var beforeKey=anchor?(anchor.getAttribute('data-bn-key')||''):'';var n=0;
@@ -394,6 +428,11 @@ class BilingualViewModel @Inject constructor(
             engine = TrEngine.of(settings.bilingualEngine),
             engineLabel = engineLabel(TrEngine.of(settings.bilingualEngine)),
             prefetch = BilingualPrefetch.of(settings.bilingualPrefetch),
+            fontScale = settings.bilingualFontScale,
+            opacity = settings.bilingualOpacity,
+            fontFamily = settings.bilingualFontFamily,
+            lineHeight = settings.bilingualLineHeight,
+            color = settings.bilingualColor,
         ),
     )
     val ui: StateFlow<BilingualUi> = _ui.asStateFlow()
@@ -589,6 +628,95 @@ class BilingualViewModel @Inject constructor(
         if (policy == BilingualPrefetch.OFF) cancelPrefetch()
         _ui.update { it.copy(prefetch = policy) }
     }
+
+    fun setFontScale(value: Float) {
+        settings.bilingualFontScale = value
+        _ui.update { it.copy(fontScale = settings.bilingualFontScale, revision = it.revision + 1) }
+    }
+
+    fun setOpacity(value: Float) {
+        settings.bilingualOpacity = value
+        _ui.update { it.copy(opacity = settings.bilingualOpacity, revision = it.revision + 1) }
+    }
+
+    fun setFontFamily(value: String) {
+        settings.bilingualFontFamily = value
+        _ui.update { it.copy(fontFamily = settings.bilingualFontFamily, revision = it.revision + 1) }
+    }
+
+    fun setLineHeight(value: Float) {
+        settings.bilingualLineHeight = value
+        _ui.update { it.copy(lineHeight = settings.bilingualLineHeight, revision = it.revision + 1) }
+    }
+
+    fun setColor(value: String) {
+        settings.bilingualColor = value
+        _ui.update { it.copy(color = settings.bilingualColor, revision = it.revision + 1) }
+    }
+
+    suspend fun exportChapter(
+        chapter: String,
+        chapterIndex: Int,
+        chapterTitle: String,
+        bookTitle: String,
+        author: String,
+        titles: Map<String, String>,
+        chapterOrder: Map<String, Int>,
+    ): BilingualExportDocument {
+        val rows = store.doneForChapter(bookId, chapter)
+            .groupBy { it.paragraphKey }
+            .values
+            .map { versions -> versions.maxBy { it.updatedAt } }
+            .map {
+            BilingualExportRow(
+                chapter = it.chapter,
+                chapterTitle = titles[it.chapter] ?: chapterTitle.ifBlank { it.chapter },
+                paragraphKey = it.paragraphKey,
+                source = it.sourceText,
+                translation = it.translation,
+            )
+        }
+        return BilingualExport.build(
+            bookTitle = bookTitle,
+            author = author,
+            mode = exportMode(),
+            rows = rows,
+            chapterIndex = chapterIndex,
+            chapterTitle = chapterTitle,
+            chapterOrder = chapterOrder,
+        )
+    }
+
+    suspend fun exportBook(
+        bookTitle: String,
+        author: String,
+        titles: Map<String, String>,
+        chapterOrder: Map<String, Int>,
+    ): BilingualExportDocument {
+        val rows = store.doneForBook(bookId)
+            .groupBy { it.paragraphKey }
+            .values
+            .map { versions -> versions.maxBy { it.updatedAt } }
+            .map {
+            BilingualExportRow(
+                chapter = it.chapter,
+                chapterTitle = titles[it.chapter] ?: it.chapter,
+                paragraphKey = it.paragraphKey,
+                source = it.sourceText,
+                translation = it.translation,
+            )
+        }
+        return BilingualExport.build(
+            bookTitle = bookTitle,
+            author = author,
+            mode = exportMode(),
+            rows = rows,
+            chapterOrder = chapterOrder,
+        )
+    }
+
+    private fun exportMode(): BilingualMode =
+        if (_ui.value.mode == BilingualMode.ONLY_TRANSLATION) BilingualMode.ONLY_TRANSLATION else BilingualMode.DUAL
 
     private fun cancelWorker(reason: String) {
         val active = worker?.isActive == true
@@ -802,6 +930,7 @@ class BilingualViewModel @Inject constructor(
                     chapter = prepared.chapter,
                     paragraphKey = prepared.paragraph.key,
                     sourceHash = prepared.sourceHash,
+                    sourceText = prepared.paragraph.text,
                     targetLang = prepared.target,
                     engine = engine.key,
                     model = prepared.tag,
@@ -906,6 +1035,7 @@ class BilingualViewModel @Inject constructor(
                         chapter = chapter,
                         paragraphKey = paragraph.key,
                         sourceHash = sourceHash,
+                        sourceText = paragraph.text,
                         targetLang = target,
                         engine = engine.key,
                         model = tag,
@@ -970,6 +1100,7 @@ class BilingualViewModel @Inject constructor(
                         chapter = chapter,
                         paragraphKey = paragraph.key,
                         sourceHash = sourceHash,
+                        sourceText = text,
                         targetLang = target,
                         engine = engine.key,
                         model = tag,

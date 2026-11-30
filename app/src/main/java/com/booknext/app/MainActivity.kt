@@ -19,9 +19,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -67,6 +67,7 @@ sealed class Overlay {
     data object Backup : Overlay()
     data object TapZones : Overlay()
     data object Licenses : Overlay()
+    data object Notes : Overlay()
     data object AiAssistant : Overlay()
     data object SelectionMenu : Overlay()
 }
@@ -231,7 +232,7 @@ private data class TabItem(val key: String, val label: String, val icon: ImageVe
 
 private val TABS = listOf(
     TabItem("shelf", "书架", Icons.AutoMirrored.Outlined.MenuBook, Icons.AutoMirrored.Filled.MenuBook),
-    TabItem("notes", "笔记", Icons.Outlined.EditNote, Icons.Filled.EditNote),
+    TabItem("ai", "AI 助手", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
     TabItem("me", "我的", Icons.Outlined.Person, Icons.Filled.Person),
 )
 
@@ -271,6 +272,7 @@ fun MainShell(
         is Overlay.Backup -> { BackupScreen(onBack = { pop() }); return }
         is Overlay.TapZones -> { TapZonesScreen(onBack = { pop() }); return }
         is Overlay.Licenses -> { LicensesScreen(onBack = { pop() }); return }
+        is Overlay.Notes -> { NotesScreen(onOpenBook = { push(Overlay.Reader(it)) }, onBack = { pop() }); return }
         is Overlay.AiAssistant -> { com.booknext.app.ui.settings.AiAssistantScreen(onBack = { pop() }); return }
         is Overlay.SelectionMenu -> { com.booknext.app.ui.settings.SelectionMenuSettingsScreen(onBack = { pop() }); return }
         null -> {}
@@ -281,7 +283,10 @@ fun MainShell(
         Box(m) {
             AnimatedContent(targetState = tab, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) }, label = "tab") { t ->
                 when (t) {
-                    "notes" -> NotesScreen(onOpenBook = { push(Overlay.Reader(it)) })
+                    "ai" -> com.booknext.app.ui.ai.AiAssistantHomeScreen(
+                        onOpenBook = { push(Overlay.Reader(it)) },
+                        onOpenSettings = { push(Overlay.AiAssistant) },
+                    )
                     "me" -> MeScreen(onOpen = { push(it) })
                     else -> BookshelfScreen(
                         onBookClick = { push(Overlay.Reader(it.bookId)) },

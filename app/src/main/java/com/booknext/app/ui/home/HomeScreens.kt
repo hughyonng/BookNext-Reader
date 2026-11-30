@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -106,7 +107,11 @@ private val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotesScreen(onOpenBook: (String) -> Unit, vm: NotesViewModel = hiltViewModel()) {
+fun NotesScreen(
+    onOpenBook: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
+    vm: NotesViewModel = hiltViewModel(),
+) {
     val groups by vm.groups.collectAsState()
     val ctx = LocalContext.current
     val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
@@ -117,6 +122,13 @@ fun NotesScreen(onOpenBook: (String) -> Unit, vm: NotesViewModel = hiltViewModel
         topBar = {
             TopAppBar(
                 title = { Text("笔记", style = MaterialTheme.typography.headlineMedium) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        }
+                    }
+                },
                 actions = {
                     if (groups.isNotEmpty()) IconButton(onClick = { exporter.launch("BookNext 笔记.md") }) {
                         Icon(Icons.Default.IosShare, contentDescription = "导出为 Markdown")
@@ -243,6 +255,7 @@ fun MeScreen(onOpen: (Overlay) -> Unit, vm: MeViewModel = hiltViewModel()) {
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Column {
                     MeRow(Icons.Default.BarChart, "阅读统计") { onOpen(Overlay.Stats) }
+                    MeRow(Icons.Default.EditNote, "笔记与书签", "查看所有划线和想法") { onOpen(Overlay.Notes) }
                     MeRow(Icons.Default.Settings, "设置", "外观、阅读偏好、朗读、存储") { onOpen(Overlay.Settings) }
                     MeRow(Icons.Default.TouchApp, "点击区域", "看看点屏幕哪里做什么") { onOpen(Overlay.TapZones) }
                     MeRow(Icons.Default.Backup, "备份与恢复", "导出 / 导入书目、进度、笔记和设置") { onOpen(Overlay.Backup) }

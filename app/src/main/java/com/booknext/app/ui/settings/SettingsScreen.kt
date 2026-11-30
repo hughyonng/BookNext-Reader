@@ -163,9 +163,6 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Overlay) -> Unit = {}, vm: AppSe
             MeRow(Icons.Default.TouchApp, "点击区域", if (look.tapMode == "tb") "上 / 中 / 下" else "左 / 中 / 右") { onOpen(Overlay.TapZones) }
             MeRow(Icons.Default.Menu, "长按菜单", "调整功能顺序、隐藏不用的") { onOpen(Overlay.SelectionMenu) }
         }
-        Group("AI 助手") {
-            MeRow(Icons.Default.AutoAwesome, "AI 助手", "连接你自己的 AI 服务：翻译、查词、AI 解读") { onOpen(Overlay.AiAssistant) }
-        }
         Group("朗读") {
             MeRow(Icons.Default.RecordVoiceOver, "系统朗读引擎设置", "BookNext Reader 使用手机自带的文字转语音") {
                 try { ctx.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

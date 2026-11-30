@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -621,6 +623,30 @@ fun EpubReaderScreen(
     var sel by remember { mutableStateOf<SelInfo?>(null) }
     var tapped by remember { mutableStateOf<Pair<com.booknext.app.data.local.db.AnnotationEntity, android.graphics.RectF?>?>(null) }
     var retranslateParagraph by remember { mutableStateOf<BilingualParagraph?>(null) }
+    var pendingBilingualExport by remember { mutableStateOf<BilingualExportDocument?>(null) }
+    val bilingualExportScope = rememberCoroutineScope()
+    val bilingualExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri ->
+        val doc = pendingBilingualExport
+        pendingBilingualExport = null
+        if (uri == null || doc == null) return@rememberLauncherForActivityResult
+        bilingualExportScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                ctx.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    requireNotNull(writer) { "无法打开导出文件" }
+                    writer.write(doc.content)
+                }
+            }.isSuccess
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    ctx,
+                    if (ok) "已导出 ${doc.rowCount} 条译文" else "导出失败",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
     val menuPrefs = remember { SelectionMenuPrefs(ctx) }
     var menuKind by remember { mutableStateOf(menuPrefs.lastKind) }
     var navReady by remember { mutableIntStateOf(0) }
@@ -764,7 +790,15 @@ fun EpubReaderScreen(
         if (bilingual == null) return@LaunchedEffect
         delay(350)
         val apply = {
-            BilingualReader.applyJs(bilingualUi.mode, bilingualTranslations)
+            BilingualReader.applyJs(
+                bilingualUi.mode,
+                bilingualTranslations,
+                bilingualUi.fontScale,
+                bilingualUi.opacity,
+                bilingualUi.fontFamily,
+                bilingualUi.lineHeight,
+                bilingualUi.color,
+            )
         }
         // Readium 知道当前可见的 HTML resource；翻页预加载页不要在这里猜。
         // 新页面加载后会由 onPageLoaded → navReady 再触发一次。
@@ -1210,6 +1244,11 @@ fun EpubReaderScreen(
                 bilingualPrefetch = bilingualUi.prefetch,
                 bilingualCacheCount = bilingualUi.cacheCount,
                 bilingualUnusableCount = bilingualUi.unusableCount,
+                bilingualFontScale = bilingualUi.fontScale,
+                bilingualOpacity = bilingualUi.opacity,
+                bilingualFontFamily = bilingualUi.fontFamily,
+                bilingualLineHeight = bilingualUi.lineHeight,
+                bilingualColor = bilingualUi.color,
             ),
             visible = uiVisible,
             onVisibleChange = { uiVisible = it },
@@ -1278,6 +1317,65 @@ fun EpubReaderScreen(
             onBilingualClearUnusable = { bilingual?.clearUnusable() },
             onBilingualTranslateCurrentPage = { translateCurrentPage() },
             onBilingualTranslateNextPage = { translateNextPage() },
+            onBilingualFontScaleChange = { bilingual?.setFontScale(it) },
+            onBilingualOpacityChange = { bilingual?.setOpacity(it) },
+            onBilingualFontFamilyChange = { bilingual?.setFontFamily(it) },
+            onBilingualLineHeightChange = { bilingual?.setLineHeight(it) },
+            onBilingualColorChange = { bilingual?.setColor(it) },
+            onBilingualExportCurrent = {
+                bilingualExportScope.launch {
+                    val currentTitle = tocEntries.lastOrNull { it.index <= curChapter }?.title
+                        ?: chapterTitle ?: "章节"
+                    val titles = epubPublicationRef?.readingOrder?.mapIndexedNotNull { index, link ->
+                        tocEntries.lastOrNull { it.index <= index }?.title?.let { tocTitle ->
+                            link.href.toString().substringBefore('#').substringAfterLast('/') to tocTitle
+                        }
+                    }?.toMap().orEmpty()
+                    val order = epubPublicationRef?.readingOrder?.mapIndexedNotNull { index, link ->
+                        link.href.toString().substringBefore('#').substringAfterLast('/').let { it to index }
+                    }?.toMap().orEmpty()
+                    val doc = bilingual?.exportChapter(
+                        chapter = epubPublicationRef?.readingOrder?.getOrNull(curChapter)?.href
+                            ?.toString()?.substringBefore('#')?.substringAfterLast('/').orEmpty(),
+                        chapterIndex = curChapter,
+                        chapterTitle = currentTitle,
+                        bookTitle = book?.title ?: title,
+                        author = book?.author.orEmpty(),
+                        titles = titles,
+                        chapterOrder = order,
+                    )
+                    if (doc == null || doc.rowCount == 0) {
+                        Toast.makeText(ctx, "当前章节还没有已完成的译文", Toast.LENGTH_SHORT).show()
+                    } else {
+                        pendingBilingualExport = doc
+                        bilingualExportLauncher.launch(doc.fileName)
+                    }
+                }
+            },
+            onBilingualExportAll = {
+                bilingualExportScope.launch {
+                    val titles = epubPublicationRef?.readingOrder?.mapIndexedNotNull { index, link ->
+                        tocEntries.lastOrNull { it.index <= index }?.title?.let { tocTitle ->
+                            link.href.toString().substringBefore('#').substringAfterLast('/') to tocTitle
+                        }
+                    }?.toMap().orEmpty()
+                    val order = epubPublicationRef?.readingOrder?.mapIndexedNotNull { index, link ->
+                        link.href.toString().substringBefore('#').substringAfterLast('/').let { it to index }
+                    }?.toMap().orEmpty()
+                    val doc = bilingual?.exportBook(
+                        bookTitle = book?.title ?: title,
+                        author = book?.author.orEmpty(),
+                        titles = titles,
+                        chapterOrder = order,
+                    )
+                    if (doc == null || doc.rowCount == 0) {
+                        Toast.makeText(ctx, "这本书还没有已完成的译文", Toast.LENGTH_SHORT).show()
+                    } else {
+                        pendingBilingualExport = doc
+                        bilingualExportLauncher.launch(doc.fileName)
+                    }
+                }
+            },
         )
         // 搜索结果
         if (showEpubSearchResults) {

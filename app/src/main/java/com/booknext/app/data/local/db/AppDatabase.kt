@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         com.booknext.app.ai.AiCacheEntity::class,
         BilingualTranslationEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -74,6 +74,13 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_bilingual_translations_bookId` ON `bilingual_translations` (`bookId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_bilingual_translations_bookId_chapter` ON `bilingual_translations` (`bookId`, `chapter`)")
+            }
+        }
+
+        /** v7：双语缓存补存原文，供导出双语稿使用；旧译文保留，原文标记为空。 */
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE bilingual_translations ADD COLUMN sourceText TEXT NOT NULL DEFAULT ''")
             }
         }
     }

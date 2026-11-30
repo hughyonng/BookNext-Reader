@@ -31,7 +31,7 @@ class ReadiumManager @Inject constructor(
 
     suspend fun openEpub(file: File): Publication? {
         val assetResult = assetRetriever.retrieve(file, FormatHints())
-        val asset = assetResult.getOrNull() ?: return null
+        val asset = assetResult.getOrNull()?.withEpubCompatibility() ?: return null
         val pubResult = publicationOpener.open(
             asset = asset, credentials = null, allowUserInteraction = false,
         )

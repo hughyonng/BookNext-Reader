@@ -33,6 +33,7 @@ import com.booknext.app.ReaderKeys
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.ReadingSessionEntity
 import com.booknext.app.reader.withEpubCompatibility
+import com.booknext.app.reader.withBilingualAnchors
 import com.booknext.app.ui.reader.EdgeInfo
 import com.booknext.app.ui.reader.FootnoteSheet
 import com.booknext.app.ui.reader.ImageViewer
@@ -1638,7 +1639,7 @@ private suspend fun openEpubPublication(
     )
     val asset = assetRetriever.retrieve(file, org.readium.r2.shared.util.format.FormatHints()).fold(
         onSuccess = { it }, onFailure = { err -> onError("文件读取失败：${err.message}"); return })
-    val publication = publicationOpener.open(asset = asset.withEpubCompatibility(), allowUserInteraction = false).fold(
+    val publication = publicationOpener.open(asset = asset.withEpubCompatibility().withBilingualAnchors(), allowUserInteraction = false).fold(
         onSuccess = { it }, onFailure = { err -> onError("EPUB 解析失败：${err.message}"); return })
     epubPublicationRef = publication
     epubSearchIndex = null

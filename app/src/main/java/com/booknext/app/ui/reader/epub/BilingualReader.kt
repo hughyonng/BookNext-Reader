@@ -14,6 +14,8 @@ import com.booknext.app.ai.MiniJson
 import com.booknext.app.ai.Prompts
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.BilingualTranslationEntity
+import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
+import com.booknext.app.data.local.db.BilingualSentenceTranslationEntity
 import com.booknext.app.data.remote.OnlineTranslator
 import com.booknext.app.offline.OfflineTranslator
 import com.booknext.app.offline.TrEngine
@@ -46,6 +48,19 @@ enum class BilingualMode(val key: String, val label: String) {
 
     companion object {
         fun of(key: String?): BilingualMode = entries.firstOrNull { it.key == key } ?: ORIGINAL
+    }
+}
+
+/**
+ * D6～D7：翻译单元。PARAGRAPH 是发布版本一直在用的行为（默认值，保证没碰过这个开关的用户
+ * 体验不变）；SENTENCE 是研究中的新排版，靠 BilingualAnchorWriter 预先写好的句锚点逐句翻译。
+ */
+enum class BilingualUnitMode(val key: String, val label: String) {
+    PARAGRAPH("paragraph", "按段"),
+    SENTENCE("sentence", "按句");
+
+    companion object {
+        fun of(key: String?): BilingualUnitMode = entries.firstOrNull { it.key == key } ?: PARAGRAPH
     }
 }
 
@@ -89,6 +104,18 @@ data class BilingualUi(
     val fontFamily: String = "inherit",
     val lineHeight: Float = 1.5f,
     val color: String = "auto",
+    /** D6～D7：当前翻译单元；默认 PARAGRAPH，不碰这个开关的用户行为和发布版本完全一致。 */
+    val unitMode: BilingualUnitMode = BilingualUnitMode.PARAGRAPH,
+    /** 句级翻译的完成数/总数——和上面段级的 done/total 是两套独立计数，互不覆盖；
+     * 状态文案（bilingualStatus）按 unitMode 决定读哪一套，不会出现「切到按句，提示还说按段」。 */
+    val sentenceDone: Int = 0,
+    val sentenceTotal: Int = 0,
+    /** 句级译文外观，和上面段级的 fontScale/opacity/... 完全独立的一套配置。 */
+    val sentenceFontScale: Float = 0.90f,
+    val sentenceOpacity: Float = 0.72f,
+    val sentenceFontFamily: String = "inherit",
+    val sentenceLineHeight: Float = 1.5f,
+    val sentenceColor: String = "auto",
     /** 每次译文变化加一，阅读页据此重新注入 */
     val revision: Long = 0,
 )
@@ -422,6 +449,7 @@ class BilingualViewModel @Inject constructor(
     private val online: OnlineTranslator,
     private val cache: AiCache,
     private val store: BilingualTranslationDao,
+    private val sentenceStore: BilingualSentenceTranslationDao,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(
         BilingualUi(
@@ -433,6 +461,12 @@ class BilingualViewModel @Inject constructor(
             fontFamily = settings.bilingualFontFamily,
             lineHeight = settings.bilingualLineHeight,
             color = settings.bilingualColor,
+            unitMode = BilingualUnitMode.of(settings.bilingualUnitMode),
+            sentenceFontScale = settings.bilingualSentenceFontScale,
+            sentenceOpacity = settings.bilingualSentenceOpacity,
+            sentenceFontFamily = settings.bilingualSentenceFontFamily,
+            sentenceLineHeight = settings.bilingualSentenceLineHeight,
+            sentenceColor = settings.bilingualSentenceColor,
         ),
     )
     val ui: StateFlow<BilingualUi> = _ui.asStateFlow()
@@ -449,6 +483,16 @@ class BilingualViewModel @Inject constructor(
     private val queue = LinkedHashMap<String, BilingualParagraph>()
     private val queued = HashSet<String>()
     private val prefetchKeys = HashSet<String>()
+
+    // ── D6～D7 句级翻译队列：和上面段级的 queue/queued/prefetchKeys 完全独立，不混用 ──
+    private var sentenceWorker: Job? = null
+    private val sentenceQueue = LinkedHashMap<String, BilingualSentenceParagraph>()
+    private val sentenceQueued = HashSet<String>()
+    private val _sentenceTranslations = MutableStateFlow<Map<String, String>>(emptyMap())
+    val sentenceTranslations: StateFlow<Map<String, String>> = _sentenceTranslations.asStateFlow()
+
+    private data class SentencePrepared(val paragraph: BilingualSentenceParagraph, val target: String, val tag: String)
+    private class SentenceBatchFailure(val paragraph: BilingualSentenceParagraph, message: String) : Exception(message)
 
     private data class Prepared(
         val paragraph: BilingualParagraph,
@@ -469,11 +513,15 @@ class BilingualViewModel @Inject constructor(
         queue.clear()
         queued.clear()
         prefetchKeys.clear()
+        sentenceQueue.clear()
+        sentenceQueued.clear()
         _translations.value = emptyMap()
+        _sentenceTranslations.value = emptyMap()
         _ui.update {
             it.copy(
                 mode = BilingualMode.ORIGINAL, status = null,
                 done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0,
+                sentenceDone = 0, sentenceTotal = 0,
                 cacheCount = 0, unusableCount = 0, revision = it.revision + 1,
             )
         }
@@ -492,8 +540,10 @@ class BilingualViewModel @Inject constructor(
             queue.clear()
             queued.clear()
             prefetchKeys.clear()
+            sentenceQueue.clear()
+            sentenceQueued.clear()
             activeView = ""
-            _ui.update { it.copy(done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0) }
+            _ui.update { it.copy(done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0, sentenceDone = 0, sentenceTotal = 0) }
         }
         _ui.update {
             it.copy(
@@ -503,6 +553,50 @@ class BilingualViewModel @Inject constructor(
                 revision = it.revision + 1,
             )
         }
+    }
+
+    /** D6～D7：切换翻译单元（按段/按句）。切换时清空两条队列，避免旧单元的半成品译文串场。 */
+    fun setUnitMode(mode: BilingualUnitMode) {
+        if (mode == _ui.value.unitMode) return
+        settings.bilingualUnitMode = mode.key
+        cancelWorker("切换翻译单元→${mode.label}")
+        queue.clear(); queued.clear(); prefetchKeys.clear()
+        sentenceQueue.clear(); sentenceQueued.clear()
+        _translations.value = emptyMap()
+        _sentenceTranslations.value = emptyMap()
+        _ui.update {
+            it.copy(
+                unitMode = mode, status = null,
+                done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0,
+                sentenceDone = 0, sentenceTotal = 0,
+                revision = it.revision + 1,
+            )
+        }
+    }
+
+    fun setSentenceFontScale(value: Float) {
+        settings.bilingualSentenceFontScale = value
+        _ui.update { it.copy(sentenceFontScale = settings.bilingualSentenceFontScale, revision = it.revision + 1) }
+    }
+
+    fun setSentenceOpacity(value: Float) {
+        settings.bilingualSentenceOpacity = value
+        _ui.update { it.copy(sentenceOpacity = settings.bilingualSentenceOpacity, revision = it.revision + 1) }
+    }
+
+    fun setSentenceFontFamily(value: String) {
+        settings.bilingualSentenceFontFamily = value
+        _ui.update { it.copy(sentenceFontFamily = settings.bilingualSentenceFontFamily, revision = it.revision + 1) }
+    }
+
+    fun setSentenceLineHeight(value: Float) {
+        settings.bilingualSentenceLineHeight = value
+        _ui.update { it.copy(sentenceLineHeight = settings.bilingualSentenceLineHeight, revision = it.revision + 1) }
+    }
+
+    fun setSentenceColor(value: String) {
+        settings.bilingualSentenceColor = value
+        _ui.update { it.copy(sentenceColor = settings.bilingualSentenceColor, revision = it.revision + 1) }
     }
 
     fun setEngine(engine: TrEngine) {
@@ -599,6 +693,42 @@ class BilingualViewModel @Inject constructor(
             val generation = workerGeneration
             val runEngine = _ui.value.engine
             worker = viewModelScope.launch { runQueue(generation, runEngine) }
+        }
+    }
+
+    /**
+     * D6～D7：句级翻译入口，和段级的 [request]/[enqueue] 完全独立的一条路径。[page] 的每个
+     * 元素是「一段 + 它按锚点顺序排好的句子列表」（来自 [BilingualSentenceReader.collectJs]
+     * 的采集结果）——发请求以整段为单位（带整段原文做语境 + 这一段的句子列表），不是逐句发。
+     */
+    fun requestSentences(page: BilingualSentencePage) {
+        if (_ui.value.unitMode != BilingualUnitMode.SENTENCE || _ui.value.mode == BilingualMode.ORIGINAL) return
+        if (page.paragraphs.isEmpty()) return
+        val current = _sentenceTranslations.value
+        var addedParagraphs = 0
+        var addedSentences = 0
+        for (p in page.paragraphs) {
+            if (sentenceQueued.contains(p.key)) continue
+            // 这一段里还有没翻过的句子才值得入队；已经全部翻过的段落跳过。
+            if (p.sentences.all { current.containsKey(it.key) }) continue
+            sentenceQueue[p.key] = p
+            sentenceQueued += p.key
+            addedParagraphs++
+            addedSentences += p.sentences.count { !current.containsKey(it.key) }
+        }
+        if (addedParagraphs == 0) return
+        _ui.update {
+            val next = it.copy(sentenceTotal = it.sentenceTotal + addedSentences)
+            next.copy(status = bilingualStatus(next))
+        }
+        Log.i(
+            "BookNext",
+            "双语句级翻译队列：网页=${page.page} 段落=$addedParagraphs 句子=$addedSentences 引擎=${engineLabel(_ui.value.engine)}",
+        )
+        if (sentenceWorker?.isActive != true) {
+            val generation = workerGeneration
+            val runEngine = _ui.value.engine
+            sentenceWorker = viewModelScope.launch { runSentenceQueue(generation, runEngine) }
         }
     }
 
@@ -720,10 +850,13 @@ class BilingualViewModel @Inject constructor(
 
     private fun cancelWorker(reason: String) {
         val active = worker?.isActive == true
+        val sentenceActive = sentenceWorker?.isActive == true
         workerGeneration++
         worker?.cancel()
         worker = null
-        Log.i("BookNext", "双语：取消翻译任务，原因=$reason，任务进行中=$active")
+        sentenceWorker?.cancel()
+        sentenceWorker = null
+        Log.i("BookNext", "双语：取消翻译任务，原因=$reason，段任务进行中=$active，句任务进行中=$sentenceActive")
     }
 
     private fun ensureCurrent(generation: Long) {
@@ -797,6 +930,131 @@ class BilingualViewModel @Inject constructor(
         _ui.update { it.copy(status = null) }
         refreshCounts()
         Log.i("BookNext", "双语翻译完成：${_ui.value.done}/${_ui.value.total} 段，引擎=${_ui.value.engineLabel}")
+    }
+
+    /**
+     * D6～D7 句级翻译队列的主循环，和上面段级的 [runQueue] 完全独立（不同的队列、不同的缓存表、
+     * 不同的进度计数）。每次只处理一个「段落单元」（整段原文 + 这一段的句子列表），因为
+     * [SentenceTranslation.buildMessages] 本身就是以整段语境为单位发请求，不需要再跨段批量。
+     */
+    private suspend fun runSentenceQueue(generation: Long, engine: TrEngine) {
+        while (sentenceQueue.isNotEmpty()) {
+            ensureCurrent(generation)
+            val entry = sentenceQueue.entries.first()
+            sentenceQueue.remove(entry.key)
+            sentenceQueued.remove(entry.key)
+            val paragraph = entry.value
+            val r = runCancellable { translateSentenceGroup(paragraph, engine, generation) }
+            val failure = r.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            ensureCurrent(generation)
+            if (r.isFailure) {
+                val msg = failure?.message ?: "句级翻译失败"
+                Log.w("BookNext", "双语句级翻译失败：$msg")
+                _ui.update { it.copy(status = msg) }
+                sentenceQueue.clear()
+                sentenceQueued.clear()
+                return
+            }
+            if (engine == TrEngine.GENERAL && sentenceQueue.isNotEmpty()) delay(900)
+        }
+        ensureCurrent(generation)
+        _ui.update { it.copy(status = null) }
+        Log.i("BookNext", "双语句级翻译完成：${_ui.value.sentenceDone}/${_ui.value.sentenceTotal} 句，引擎=${_ui.value.engineLabel}")
+    }
+
+    /** 翻一个段落单元：先查句级缓存，没有再发请求；句数对不上重试一次，仍对不上标记待处理。 */
+    private suspend fun translateSentenceGroup(paragraph: BilingualSentenceParagraph, engine: TrEngine, generation: Long) {
+        ensureCurrent(generation)
+        val target = Prompts.autoTarget(paragraph.text, settings.bilingualTargetLang)
+        val tag = modelTag(engine)
+        val chapter = BilingualAnchor.parseParagraph(paragraph.key)?.resourcePath ?: paragraph.key.substringBeforeLast('#')
+        val sentenceTexts = paragraph.sentences.map { it.text }
+        val expected = sentenceTexts.size
+        if (expected == 0) return
+
+        if (bookId.isNotBlank()) {
+            val cached = runCancellable {
+                sentenceStore.forParagraph(
+                    bookId, chapter, paragraph.key, target, engine.key, tag,
+                    SENTENCE_PROMPT_VERSION, SENTENCE_GLOSSARY_VERSION,
+                )
+            }.getOrNull().orEmpty()
+            if (cached.size == expected) {
+                val sorted = cached.sortedBy { it.sentenceIndex }
+                val map = paragraph.sentences.mapIndexed { i, s -> s.key to sorted[i].translation }
+                    .filter { it.second.isNotBlank() }.toMap()
+                acceptSentences(map, expected, generation)
+                return
+            }
+        }
+
+        notReady(engine)?.let { throw SentenceBatchFailure(paragraph, it) }
+        val firstRaw = try {
+            generateAiText(SentenceTranslation.buildMessages(paragraph.text, sentenceTexts, target), engine)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw SentenceBatchFailure(paragraph, e.message ?: "句级翻译失败")
+        }
+        val firstOk = SentenceTranslation.validate(firstRaw, expected)
+        val outcome = if (firstOk != null) {
+            SentenceTranslation.Outcome.Done(firstOk)
+        } else {
+            ensureCurrent(generation)
+            val retryRaw = try {
+                generateAiText(SentenceTranslation.buildRetryMessages(paragraph.text, sentenceTexts, target), engine)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            SentenceTranslation.finalize(firstRaw, retryRaw, expected)
+        }
+        when (outcome) {
+            is SentenceTranslation.Outcome.Done -> {
+                ensureCurrent(generation)
+                val translations = outcome.translations
+                if (bookId.isNotBlank()) {
+                    val rows = paragraph.sentences.mapIndexed { i, s ->
+                        BilingualSentenceTranslationEntity.explicit(
+                            bookId = bookId, chapter = chapter, paragraphKey = paragraph.key,
+                            sentenceIndex = i, sourceHash = sentenceHash(s.text), sourceText = s.text,
+                            targetLang = target, engine = engine.key, model = tag,
+                            promptVersion = SENTENCE_PROMPT_VERSION, glossaryVersion = SENTENCE_GLOSSARY_VERSION,
+                            translation = translations.getOrElse(i) { "" },
+                        )
+                    }
+                    runCancellable { sentenceStore.putAll(rows) }.onFailure { Log.w("BookNext", "句级译文写缓存失败", it) }
+                }
+                val map = paragraph.sentences.mapIndexed { i, s -> s.key to translations.getOrElse(i) { "" } }
+                    .filter { it.second.isNotBlank() }.toMap()
+                acceptSentences(map, expected, generation)
+            }
+            SentenceTranslation.Outcome.Pending -> {
+                Log.w(
+                    "BookNext",
+                    "双语句级翻译：两次句数都对不上，这一段标记待处理，不写入缓存，段=${paragraph.key}",
+                )
+                // 不写缓存、不显示译文，但进度仍要往前走，不能让进度条卡在这一段上。
+                acceptSentences(emptyMap(), expected, generation)
+            }
+        }
+    }
+
+    private fun acceptSentences(map: Map<String, String>, processedCount: Int, generation: Long) {
+        ensureCurrent(generation)
+        if (map.isNotEmpty()) _sentenceTranslations.update { it + map }
+        _ui.update {
+            val next = it.copy(sentenceDone = it.sentenceDone + processedCount)
+            next.copy(status = if (sentenceQueue.isEmpty()) null else bilingualStatus(next), revision = next.revision + 1)
+        }
+    }
+
+    private fun sentenceHash(text: String): String {
+        var h = 5381
+        for (ch in text) h = (h shl 5) + h + ch.code
+        return h.toUInt().toString(36)
     }
 
     /** 在线 AI / 离线 AI 每批最多 2 段；首批完成就立刻刷新页面，解析失败自动退回逐段。 */
@@ -972,8 +1230,14 @@ class BilingualViewModel @Inject constructor(
 
     private fun bilingualStatus(ui: BilingualUi): String? {
         val parts = buildList {
-            if (ui.total > 0) add("本页翻译 ${ui.done}/${ui.total} 段")
-            if (ui.prefetchTotal > 0) add("下一页预翻 ${ui.prefetchDone}/${ui.prefetchTotal} 段")
+            // D6～D7：提示文案必须跟着当前真正在用的翻译单元走——按句模式下这里只会看
+            // sentenceDone/sentenceTotal，不会出现「已经切到按句，提示还说按段」的真机反馈问题。
+            if (ui.unitMode == BilingualUnitMode.SENTENCE) {
+                if (ui.sentenceTotal > 0) add("本页翻译 ${ui.sentenceDone}/${ui.sentenceTotal} 句")
+            } else {
+                if (ui.total > 0) add("本页翻译 ${ui.done}/${ui.total} 段")
+                if (ui.prefetchTotal > 0) add("下一页预翻 ${ui.prefetchDone}/${ui.prefetchTotal} 段")
+            }
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
@@ -1152,5 +1416,8 @@ class BilingualViewModel @Inject constructor(
     companion object {
         private const val BILINGUAL_PROMPT_VERSION = 1
         private const val BILINGUAL_GLOSSARY_VERSION = 0
+        /** 句级缓存独立的 prompt/glossary 版本号——句级提示词（translateSentenceMessages）和段级不是同一份，不能共用版本号。 */
+        private const val SENTENCE_PROMPT_VERSION = 1
+        private const val SENTENCE_GLOSSARY_VERSION = 0
     }
 }

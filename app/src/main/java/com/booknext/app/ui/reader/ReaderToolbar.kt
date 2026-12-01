@@ -47,6 +47,7 @@ import com.booknext.app.ui.common.tnum
 import com.booknext.app.offline.TrEngine
 import com.booknext.app.ui.reader.epub.BilingualMode
 import com.booknext.app.ui.reader.epub.BilingualPrefetch
+import com.booknext.app.ui.reader.epub.BilingualUnitMode
 import com.booknext.app.ui.reader.options.VisualOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -90,6 +91,8 @@ data class ReaderToolbarState(
     val bilingualFontFamily: String = "inherit",
     val bilingualLineHeight: Float = 1.5f,
     val bilingualColor: String = "auto",
+    /** D6～D7：当前翻译单元（按段/按句）；默认按段，和发布版本行为一致。 */
+    val bilingualUnitMode: BilingualUnitMode = BilingualUnitMode.PARAGRAPH,
 )
 
 /**
@@ -157,6 +160,7 @@ fun ReaderToolbarOverlay(
     onBilingualColorChange: (String) -> Unit = {},
     onBilingualExportCurrent: () -> Unit = {},
     onBilingualExportAll: () -> Unit = {},
+    onBilingualUnitModeChange: (BilingualUnitMode) -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -322,6 +326,8 @@ fun ReaderToolbarOverlay(
                                     lineHeight = state.bilingualLineHeight,
                                     color = state.bilingualColor,
                                     accent = accent,
+                                    unitMode = state.bilingualUnitMode,
+                                    onUnitMode = onBilingualUnitModeChange,
                                     onMode = onBilingualModeChange,
                                     onEngine = onBilingualEngineChange,
                                     onPrefetch = onBilingualPrefetchChange,
@@ -414,6 +420,8 @@ private fun BilingualControl(
     lineHeight: Float,
     color: String,
     accent: Color,
+    unitMode: BilingualUnitMode,
+    onUnitMode: (BilingualUnitMode) -> Unit,
     onMode: (BilingualMode) -> Unit,
     onEngine: (TrEngine) -> Unit,
     onPrefetch: (BilingualPrefetch) -> Unit,
@@ -461,6 +469,22 @@ private fun BilingualControl(
                     text = { Text(m.label) },
                     leadingIcon = { if (m == mode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
                     onClick = { open = false; onMode(m) },
+                )
+            }
+            HorizontalDivider()
+            // D6～D7：翻译单元（按段/按句）。研究阶段的新排版，默认按段，和发布版本行为一致；
+            // 选按句时下面的「译文外观」滑块操作的是句级那一套独立样式，不会影响按段的设置。
+            Text(
+                "翻译单元",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            BilingualUnitMode.entries.forEach { u ->
+                DropdownMenuItem(
+                    text = { Text(u.label) },
+                    leadingIcon = { if (u == unitMode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onUnitMode(u) },
                 )
             }
             HorizontalDivider()

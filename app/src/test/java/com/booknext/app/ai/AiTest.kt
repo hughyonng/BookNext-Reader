@@ -107,6 +107,19 @@ class PromptsTest {
         assertNull(Prompts.parseBatchTranslations("<<<1>>>\n只有一段", 2))
         assertNull(Prompts.parseBatchTranslations("<<<2>>>\n顺序不对\n<<<1>>>\n也不行", 2))
     }
+
+    @Test fun sentenceTranslationPromptKeepsParagraphContextAndPerSentenceMarkers() {
+        val m = Prompts.translateSentenceMessages(
+            "Hello. World.",
+            listOf("Hello.", "World."),
+            "zh-CN",
+        )
+        assertTrue(m[0].content.contains("<<<编号>>>"))
+        assertTrue(m[1].content.contains("Hello. World."))
+        assertTrue(m[1].content.contains("不要翻译这一整段"))
+        assertTrue(m[1].content.contains("<<<1>>>\nHello."))
+        assertTrue(m[1].content.contains("<<<2>>>\nWorld."))
+    }
 }
 
 class SseParserTest {

@@ -10,8 +10,9 @@ import androidx.room.RoomDatabase
         ReadingSessionEntity::class,
         com.booknext.app.ai.AiCacheEntity::class,
         BilingualTranslationEntity::class,
+        BilingualSentenceTranslationEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -20,6 +21,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun readingSessionDao(): ReadingSessionDao
     abstract fun aiCacheDao(): com.booknext.app.ai.AiCacheDao
     abstract fun bilingualTranslationDao(): BilingualTranslationDao
+    abstract fun bilingualSentenceTranslationDao(): BilingualSentenceTranslationDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -81,6 +83,25 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE bilingual_translations ADD COLUMN sourceText TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /**
+         * v8：D6～D7 重新设计（阶段二）。
+         *
+         * 新增句级缓存表 `bilingual_sentence_translations`（见 [BilingualSentenceSchema]）。
+         *
+         * 同时清空 `bilingual_translations` 里的旧数据：旧的 paragraphKey 是「章节文件名 +
+         * 运行时 DOM 扫描序号 + 文本哈希」拼出来的，扫描序号不稳定，新架构改成基于资源原始
+         * 字节解析出的锚点（见 [com.booknext.app.ui.reader.epub.BilingualAnchor]），两种 key
+         * 格式不兼容、不能复用旧缓存，所以直接清空重新翻译。书目、笔记、阅读进度等其他表不受
+         * 影响。此决定已向用户确认过（设计文档确认问题 2）。
+         */
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM bilingual_translations")
+                db.execSQL(BilingualSentenceSchema.CREATE_TABLE)
+                BilingualSentenceSchema.CREATE_INDICES.forEach { db.execSQL(it) }
             }
         }
     }

@@ -126,6 +126,55 @@ object Prompts {
         return (1..expected).map { found[it] }.takeIf { it.all { v -> !v.isNullOrBlank() } }?.map { it!! }
     }
 
+    /**
+     * D6～D7 重新设计（阶段三）：句级翻译请求。
+     *
+     * 整段原文只用来帮模型理解语境，明确告诉模型不要翻译这一整段；真正要逐句翻译的是
+     * [sentences]——这份列表必须是 [com.booknext.app.ui.reader.epub.BilingualSentence.split]
+     * 切出来的结果，调用方不能自己再切一遍，否则又会回到旧实现"两边切两次、互相不认账"的
+     * 老问题（见设计文档第二节）。标记格式和 [translateBatchMessages] 一致，复用
+     * [parseBatchTranslations] 校验编号和数量。
+     */
+    fun translateSentenceMessages(paragraphText: String, sentences: List<String>, target: String): List<ChatMessage> {
+        val lang = langName(target)
+        val body = buildString {
+            append("整段原文（只帮助你理解语境，不要翻译这一整段，按下面的编号逐句翻译）：\n")
+            append(paragraphText.trim())
+            append("\n\n")
+            sentences.forEachIndexed { i, s -> append("<<<${i + 1}>>>\n").append(s.trim()).append("\n\n") }
+        }
+        return listOf(
+            ChatMessage(
+                "system",
+                "你是专业翻译。先读整段原文理解语境，再把下面按编号列出的每一句独立翻译成$lang。" +
+                    "必须保留 <<<编号>>> 标记，编号和顺序都不能改；每句只输出译文，不要解释，" +
+                    "不要把几句合并成一句，也不要把一句拆成更多句。",
+            ),
+            ChatMessage("user", body.trim()),
+        )
+    }
+
+    /**
+     * D6~D7：单句段落专用（标题、引文落款等没有句末标点、天然只有一句的段落）。
+     *
+     * 不用 [translateSentenceMessages] 的编号标记协议——真机实测发现，面对“只有一句”的任务，
+     * 模型经常直接给出译文本身，不会按要求带上 `<<<1>>>` 标记（编号对一句话确实没有意义），
+     * 导致 [parseBatchTranslations] 校验失败、重试一次仍失败，最终整段被标记为 Pending 永久
+     * 不显示——这正是标题/引文类段落比普通段落更容易“漏译”的根因，不是随机性的网络问题。
+     * 只有一句时没有编号/顺序需要校验，模型返回的任何非空文本本身就是译文，不需要协议。
+     */
+    fun translateSingleSentenceMessages(sentence: String, target: String): List<ChatMessage> {
+        val lang = langName(target)
+        return listOf(
+            ChatMessage(
+                "system",
+                "你是专业翻译。把用户给出的这一句（可能是标题、引文落款等没有句末标点的短句）" +
+                    "翻译成$lang。只输出译文本身，不要解释，不要加引号或多余的标点。",
+            ),
+            ChatMessage("user", sentence.trim()),
+        )
+    }
+
     fun detailHint(detail: String): String = when (detail) {
         "concise" -> "控制在 150 字左右"
         "detailed" -> "可以展开讲，控制在 600 字以内"

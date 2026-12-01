@@ -47,6 +47,7 @@ import com.booknext.app.ui.common.tnum
 import com.booknext.app.offline.TrEngine
 import com.booknext.app.ui.reader.epub.BilingualMode
 import com.booknext.app.ui.reader.epub.BilingualPrefetch
+import com.booknext.app.ui.reader.epub.BilingualUnitMode
 import com.booknext.app.ui.reader.options.VisualOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -90,6 +91,8 @@ data class ReaderToolbarState(
     val bilingualFontFamily: String = "inherit",
     val bilingualLineHeight: Float = 1.5f,
     val bilingualColor: String = "auto",
+    /** D6～D7：当前翻译单元（按段/按句）；默认按段，和发布版本行为一致。 */
+    val bilingualUnitMode: BilingualUnitMode = BilingualUnitMode.PARAGRAPH,
 )
 
 /**
@@ -155,8 +158,10 @@ fun ReaderToolbarOverlay(
     onBilingualFontFamilyChange: (String) -> Unit = {},
     onBilingualLineHeightChange: (Float) -> Unit = {},
     onBilingualColorChange: (String) -> Unit = {},
+    onBilingualClearChapterCache: () -> Unit = {},
     onBilingualExportCurrent: () -> Unit = {},
     onBilingualExportAll: () -> Unit = {},
+    onBilingualUnitModeChange: (BilingualUnitMode) -> Unit = {},
     /** PDF 原版：Aa 面板里换成 PDF 视图设置；目录面板里多一个缩略图页 */
     pdfThumbs: (@Composable (onJump: (Int) -> Unit) -> Unit)? = null,
     /** 笔记面板里点一条划线：跳到它在正文里的位置（EPUB 按位置，PDF 原版按页码） */
@@ -322,6 +327,8 @@ fun ReaderToolbarOverlay(
                                     lineHeight = state.bilingualLineHeight,
                                     color = state.bilingualColor,
                                     accent = accent,
+                                    unitMode = state.bilingualUnitMode,
+                                    onUnitMode = onBilingualUnitModeChange,
                                     onMode = onBilingualModeChange,
                                     onEngine = onBilingualEngineChange,
                                     onPrefetch = onBilingualPrefetchChange,
@@ -333,6 +340,7 @@ fun ReaderToolbarOverlay(
                                     onFontFamily = onBilingualFontFamilyChange,
                                     onLineHeight = onBilingualLineHeightChange,
                                     onColor = onBilingualColorChange,
+                                    onClearChapterCache = onBilingualClearChapterCache,
                                     onExportCurrent = onBilingualExportCurrent,
                                     onExportAll = onBilingualExportAll,
                                     bottomBar = true,
@@ -414,6 +422,8 @@ private fun BilingualControl(
     lineHeight: Float,
     color: String,
     accent: Color,
+    unitMode: BilingualUnitMode,
+    onUnitMode: (BilingualUnitMode) -> Unit,
     onMode: (BilingualMode) -> Unit,
     onEngine: (TrEngine) -> Unit,
     onPrefetch: (BilingualPrefetch) -> Unit,
@@ -425,12 +435,14 @@ private fun BilingualControl(
     onFontFamily: (String) -> Unit,
     onLineHeight: (Float) -> Unit,
     onColor: (String) -> Unit,
+    onClearChapterCache: () -> Unit,
     onExportCurrent: () -> Unit,
     onExportAll: () -> Unit,
     bottomBar: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmClearChapter by remember { mutableStateOf(false) }
     var scaleDraft by remember(fontScale) { mutableStateOf(fontScale) }
     var opacityDraft by remember(opacity) { mutableStateOf(opacity) }
     var lineDraft by remember(lineHeight) { mutableStateOf(lineHeight) }
@@ -461,6 +473,22 @@ private fun BilingualControl(
                     text = { Text(m.label) },
                     leadingIcon = { if (m == mode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
                     onClick = { open = false; onMode(m) },
+                )
+            }
+            HorizontalDivider()
+            // D6～D7：翻译单元（按段/按句）。研究阶段的新排版，默认按段，和发布版本行为一致；
+            // 选按句时下面的「译文外观」滑块操作的是句级那一套独立样式，不会影响按段的设置。
+            Text(
+                "翻译单元",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+            BilingualUnitMode.entries.forEach { u ->
+                DropdownMenuItem(
+                    text = { Text(u.label) },
+                    leadingIcon = { if (u == unitMode) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp)) },
+                    onClick = { open = false; onUnitMode(u) },
                 )
             }
             HorizontalDivider()
@@ -591,6 +619,11 @@ private fun BilingualControl(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             )
             DropdownMenuItem(
+                text = { Text("清理本章缓存（已翻译）") },
+                leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                onClick = { open = false; confirmClearChapter = true },
+            )
+            DropdownMenuItem(
                 text = { Text("导出当前章节") },
                 leadingIcon = { Icon(Icons.Default.FileDownload, null) },
                 onClick = { open = false; onExportCurrent() },
@@ -630,6 +663,18 @@ private fun BilingualControl(
                     TextButton(onClick = { confirmClear = false; onClearUnusable() }) { Text("清理") }
                 },
                 dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+            )
+        }
+        if (confirmClearChapter) {
+            AlertDialog(
+                onDismissRequest = { confirmClearChapter = false },
+                title = { Text("清理本章缓存") },
+                // 只删当前这一章——明确写清楚范围，避免和“清理失败或过期译文”“导出已翻译章节”混淆
+                text = { Text("只会删除当前这一章已缓存的译文，书中其他章节和其他书不受影响。清理后重新打开这一章会按当前设置的引擎重新翻译。") },
+                confirmButton = {
+                    TextButton(onClick = { confirmClearChapter = false; onClearChapterCache() }) { Text("清理本章") }
+                },
+                dismissButton = { TextButton(onClick = { confirmClearChapter = false }) { Text("取消") } },
             )
         }
     }

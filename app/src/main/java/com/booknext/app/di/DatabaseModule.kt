@@ -3,6 +3,7 @@ package com.booknext.app.di
 import android.content.Context
 import androidx.room.Room
 import com.booknext.app.data.local.db.AppDatabase
+import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
 import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
@@ -36,7 +37,13 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_4_5,
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
             )
+            // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
+            // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
+            // 只在“降级”这一种场景下清空重建；正常升级路径仍然要求提供明确的 Migration，
+            // 不受本行影响。清空只影响本机这一份数据库文件，不影响其它设备或正式版数据。
+            .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
 
     @Provides fun provideBookDao(db: AppDatabase): BookDao = db.bookDao()
@@ -44,6 +51,7 @@ object DatabaseModule {
     @Provides fun provideReadingSessionDao(db: AppDatabase): ReadingSessionDao = db.readingSessionDao()
     @Provides fun provideAiCacheDao(db: AppDatabase): com.booknext.app.ai.AiCacheDao = db.aiCacheDao()
     @Provides fun provideBilingualTranslationDao(db: AppDatabase): BilingualTranslationDao = db.bilingualTranslationDao()
+    @Provides fun provideBilingualSentenceTranslationDao(db: AppDatabase): BilingualSentenceTranslationDao = db.bilingualSentenceTranslationDao()
 
     // ── Prefs ─────────────────────────────────────────────
 

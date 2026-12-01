@@ -198,6 +198,50 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
             prefs.edit().putString("bilingual.color", color).apply()
         }
 
+    /**
+     * D6～D7：翻译单元——段（paragraph，默认，即发布版本一直在用的行为）或句（sentence，
+     * 研究中的新排版）。默认必须是 paragraph，保证这个开关不存在时，所有既有用户的体验
+     * 和发布版本完全一致。
+     */
+    var bilingualUnitMode: String
+        get() = prefs.getString("bilingual.unit_mode", "paragraph") ?: "paragraph"
+        set(v) {
+            val mode = v.takeIf { it in setOf("paragraph", "sentence") } ?: "paragraph"
+            prefs.edit().putString("bilingual.unit_mode", mode).apply()
+        }
+
+    /**
+     * 句级译文的外观，和上面的段级外观（bilingualFontScale 等）是完全独立的一套，不共用同一份
+     * 配置——这是设计原则第 3 条「段级和句级是两套完全独立的显示通道」在设置层的落地。
+     */
+    var bilingualSentenceFontScale: Float
+        get() = prefs.getFloat("bilingual.sentence_font_scale", 0.90f)
+        set(v) { prefs.edit().putFloat("bilingual.sentence_font_scale", v.coerceIn(0.80f, 1.05f)).apply() }
+
+    var bilingualSentenceOpacity: Float
+        get() = prefs.getFloat("bilingual.sentence_opacity", 0.72f)
+        set(v) { prefs.edit().putFloat("bilingual.sentence_opacity", v.coerceIn(0.60f, 1f)).apply() }
+
+    /** inherit / serif / sans-serif */
+    var bilingualSentenceFontFamily: String
+        get() = prefs.getString("bilingual.sentence_font_family", "inherit") ?: "inherit"
+        set(v) {
+            val family = v.takeIf { it in setOf("inherit", "serif", "sans-serif") } ?: "inherit"
+            prefs.edit().putString("bilingual.sentence_font_family", family).apply()
+        }
+
+    var bilingualSentenceLineHeight: Float
+        get() = prefs.getFloat("bilingual.sentence_line_height", 1.5f)
+        set(v) { prefs.edit().putFloat("bilingual.sentence_line_height", v.coerceIn(1.4f, 1.7f)).apply() }
+
+    /** auto / warm / blue / sage / clay / plum */
+    var bilingualSentenceColor: String
+        get() = prefs.getString("bilingual.sentence_color", "auto") ?: "auto"
+        set(v) {
+            val color = v.takeIf { it in setOf("auto", "warm", "blue", "sage", "clay", "plum") } ?: "auto"
+            prefs.edit().putString("bilingual.sentence_color", color).apply()
+        }
+
     /** 解读页的 AI 引擎：cloud（在线 AI）/ local（离线 AI），和 AI 读书各记各的 */
     var explainSource: String
         get() = prefs.getString("src.explain", "cloud") ?: "cloud"

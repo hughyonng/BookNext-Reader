@@ -60,7 +60,11 @@ internal fun Asset.withEpubCompatibility(): Asset {
     return ContainerAsset(format, compatibleContainer)
 }
 
-private fun Url.isHtmlResource(): Boolean {
+/**
+ * 是否是章节正文资源（HTML/XHTML）。[BilingualAssetTransform] 里的锚点注入同样需要这个判断，
+ * 两处共用同一份实现，避免「是否算 HTML 资源」出现两套互相不一致的口径。
+ */
+internal fun Url.isHtmlResource(): Boolean {
     val path = toString()
         .substringBefore('#')
         .substringBefore('?')

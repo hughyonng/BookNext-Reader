@@ -103,4 +103,54 @@ class BilingualSentenceReaderTest {
         assertTrue(js.contains("data-bn-str"))
         assertFalse(js.contains("data-bn-tr"))
     }
+
+    // ── 下一页预翻：collectPagesJs / parseCollectedPages ──────────────────────
+
+    @Test
+    fun collectPagesScriptBucketsCurrentAndNextBySentenceAnchorOnly() {
+        // 和段级的 collectPagesJs 结构照抄（current/next 两桶 + 横竖屏判断），但按句锚点
+        // 分类、再按父段锚点分组——不应该出现段级专用的 data-bn-key 临时写回逻辑。
+        val js = BilingualSentenceReader.collectPagesJs()
+        assertTrue(js.contains("data-bn-anchor"))
+        assertTrue(js.contains("isSentence"))
+        assertTrue(js.contains("isParagraphAnchor"))
+        assertTrue(js.contains("curParas"))
+        assertTrue(js.contains("nextParas"))
+        assertFalse(js.contains("data-bn-key"))
+        assertTrue(js.contains("horizontal"))
+    }
+
+    @Test
+    fun parsesCollectedPagesIntoCurrentAndNextGroupedByParagraph() {
+        val inner = """
+            {"page":"c1.xhtml","view":"c1.xhtml#0",
+             "current":[
+               {"key":"c1.xhtml#0","text":"Hello. World.","sentences":[
+                 {"key":"c1.xhtml#0.0","text":"Hello."},
+                 {"key":"c1.xhtml#0.1","text":"World."}
+               ]}
+             ],
+             "next":[
+               {"key":"c1.xhtml#1","text":"Next sentence.","sentences":[
+                 {"key":"c1.xhtml#1.0","text":"Next sentence."}
+               ]},
+               {"key":"c1.xhtml#2","text":"empty","sentences":[]}
+             ]}
+        """.trimIndent()
+        val pages = BilingualSentenceReader.parseCollectedPages(MiniJson.quote(inner))
+        assertEquals("c1.xhtml", pages!!.page)
+        assertEquals("c1.xhtml#0", pages.view)
+        assertEquals(1, pages.current.size)
+        assertEquals(2, pages.current[0].sentences.size)
+        // next 里没有句子的段必须被过滤掉，和 parseCollected 对单页的过滤规则一致
+        assertEquals(1, pages.next.size)
+        assertEquals("c1.xhtml#1", pages.next[0].key)
+    }
+
+    @Test
+    fun parsesCollectedPagesNullOrBlankAsNull() {
+        assertNull(BilingualSentenceReader.parseCollectedPages(null))
+        assertNull(BilingualSentenceReader.parseCollectedPages(""))
+        assertNull(BilingualSentenceReader.parseCollectedPages("null"))
+    }
 }

@@ -3,6 +3,7 @@ package com.booknext.app.di
 import android.content.Context
 import androidx.room.Room
 import com.booknext.app.data.local.db.AppDatabase
+import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
 import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
@@ -36,6 +37,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_4_5,
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
             )
             .build()
 
@@ -44,6 +46,7 @@ object DatabaseModule {
     @Provides fun provideReadingSessionDao(db: AppDatabase): ReadingSessionDao = db.readingSessionDao()
     @Provides fun provideAiCacheDao(db: AppDatabase): com.booknext.app.ai.AiCacheDao = db.aiCacheDao()
     @Provides fun provideBilingualTranslationDao(db: AppDatabase): BilingualTranslationDao = db.bilingualTranslationDao()
+    @Provides fun provideBilingualSentenceTranslationDao(db: AppDatabase): BilingualSentenceTranslationDao = db.bilingualSentenceTranslationDao()
 
     // ── Prefs ─────────────────────────────────────────────
 

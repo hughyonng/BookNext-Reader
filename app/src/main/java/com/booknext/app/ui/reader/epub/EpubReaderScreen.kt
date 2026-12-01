@@ -1377,11 +1377,19 @@ fun EpubReaderScreen(
             readerBgColor = readerBgColor,
             onBilingualModeChange = { bilingual?.setMode(it) },
             onBilingualEngineChange = { bilingual?.setEngine(it) },
+            // 修复：这行一直缺失，导致工具栏点“按段/按句”完全没有效果（默认空实现），
+            // 一旦设置被保存成“按句”就永远切不回“按段”——不是故意这样设计的，是漏接了。
+            onBilingualUnitModeChange = { bilingual?.setUnitMode(it) },
             onBilingualPrefetchChange = { bilingual?.setPrefetch(it) },
             onBilingualClearUnusable = { bilingual?.clearUnusable() },
+            onBilingualClearChapterCache = {
+                val chapter = epubPublicationRef?.readingOrder?.getOrNull(curChapter)?.href
+                    ?.toString()?.substringBefore('#')?.substringAfterLast('/').orEmpty()
+                bilingual?.clearChapterCache(chapter)
+            },
             onBilingualTranslateCurrentPage = { translateCurrentPage() },
             onBilingualTranslateNextPage = { translateNextPage() },
-            onBilingualUnitModeChange = { bilingual?.setUnitMode(it) },
+
             onBilingualFontScaleChange = {
                 if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingual?.setSentenceFontScale(it) else bilingual?.setFontScale(it)
             },

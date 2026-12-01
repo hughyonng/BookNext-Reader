@@ -51,14 +51,16 @@ object BilingualSentenceReader {
             "plum" -> "#8A7887"
             else -> "inherit"
         }
-        // 句级译文跟在每一句后面（inline），不是跟在整段后面（block）——这是句排版和段排版
-        // 外观上的核心差异，也是为什么这里不能复用段级的 css() 函数。
-        return "[data-bn-str]::after{content:attr(data-bn-str);display:inline;margin-left:.25em;" +
+        // D6~D7：选择器都加上 html.bn-unit-sentence 范围限定，和段级的 html:not(.bn-unit-sentence)
+        // 互斥——避免切换翻译单元后两套译文同屏出现（根因见 BilingualReader.css() 同一处注释）。
+        // 译文显示改成 display:block（跟段级一致：一句原文、换行、一句译文），不再用 inline
+        // 首尾相连——这是本轮按用户反馈修正的排版问题，不是切句逻辑本身的改动。
+        return "html.bn-unit-sentence [data-bn-str]::after{content:attr(data-bn-str);display:block;margin-top:.3em;" +
             "font-size:calc(1em * $scale);line-height:$leading;opacity:$alpha;font-family:$family;color:$color;" +
-            "font-style:normal;font-weight:normal;-webkit-user-select:none;user-select:none;}" +
-            "html.bn-only [data-bn-anchor]:not([data-bn-str]){font-size:0!important;}" +
-            "html.bn-only [data-bn-str]{font-size:0!important;}" +
-            "html.bn-only [data-bn-str]::after{font-size:var(--bn-fs)!important;opacity:1;display:inline;}"
+            "text-indent:0;font-style:normal;font-weight:normal;-webkit-user-select:none;user-select:none;}" +
+            "html.bn-only.bn-unit-sentence [data-bn-anchor]:not([data-bn-str]){font-size:0!important;}" +
+            "html.bn-only.bn-unit-sentence [data-bn-str]{font-size:0!important;}" +
+            "html.bn-only.bn-unit-sentence [data-bn-str]::after{font-size:var(--bn-fs)!important;opacity:1;display:block;}"
     }
 
     /** 采集可见区+后面约 [MAX_AHEAD] 段落里，已经带句级锚点的段落及其句子列表。 */
@@ -73,8 +75,7 @@ for(var i=0;i<all.length;i++){
  if(el.closest('aside'))continue;
  var text=(el.textContent||'').replace(/[\s\u00A0]+/g,' ').trim();if(!text)continue;
  var cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden')continue;
- var parentEl=el.parentElement,pAnchor=parentEl?(parentEl.getAttribute('data-bn-anchor')||''):'';
- if(!isParagraphAnchor(pAnchor))continue;
+ var parentEl=el.parentElement;while(parentEl&&!isParagraphAnchor(parentEl.getAttribute('data-bn-anchor')||'')){parentEl=parentEl.parentElement;}if(!parentEl)continue;var pAnchor=parentEl.getAttribute('data-bn-anchor')||'';
  if(!paras[pAnchor]){paras[pAnchor]={key:pAnchor,text:(parentEl.textContent||'').replace(/[\s\u00A0]+/g,' ').trim(),sentences:[]};order.push(pAnchor);}
  paras[pAnchor].sentences.push({key:anchor,text:text});
  if(first<0){var r=el.getBoundingClientRect();if(r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth)first=order.length-1;}
@@ -108,8 +109,7 @@ for(var i=0;i<all.length;i++){
  if(el.closest('aside'))continue;
  var text=(el.textContent||'').replace(/[\s\u00A0]+/g,' ').trim();if(!text)continue;
  var cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden')continue;
- var parentEl=el.parentElement,pAnchor=parentEl?(parentEl.getAttribute('data-bn-anchor')||''):'';
- if(!isParagraphAnchor(pAnchor))continue;
+ var parentEl=el.parentElement;while(parentEl&&!isParagraphAnchor(parentEl.getAttribute('data-bn-anchor')||'')){parentEl=parentEl.parentElement;}if(!parentEl)continue;var pAnchor=parentEl.getAttribute('data-bn-anchor')||'';
  var r=el.getBoundingClientRect();
  var inCur=hit(r,0,0,W,H);
  var inNext=horizontal?(hit(r,W,0,W*2,H)||hit(r,-W,0,0,H)):hit(r,0,H,W,H*2);
@@ -150,6 +150,8 @@ return JSON.stringify({page:page,view:view||(page+'#0'),current:current,next:nex
         return """
 (function(mode,data){try{
 var d=document;
+// 这是句级的应用函数：每次运行都把"翻译单元=按句"标志打上，让句级 CSS 范围生效、段级范围失效。
+d.documentElement.classList.add('bn-unit-sentence');
 if(!document.getElementById('bn-c2-style')){var s=d.createElement('style');s.id='bn-c2-style';(d.head||d.documentElement).appendChild(s);}
 document.getElementById('bn-c2-style').textContent=${MiniJson.quote(css)};
 function isSentence(a){return /#\d+\.\d+$/.test(a);}

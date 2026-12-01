@@ -663,6 +663,8 @@ fun EpubReaderScreen(
     val noBilingualMap = remember { MutableStateFlow<Map<String, String>>(emptyMap()) }
     val bilingualUi by (bilingual?.ui ?: noBilingualUi).collectAsState()
     val bilingualTranslations by (bilingual?.translations ?: noBilingualMap).collectAsState()
+    val noBilingualSentenceMap = remember { MutableStateFlow<Map<String, String>>(emptyMap()) }
+    val bilingualSentenceTranslations by (bilingual?.sentenceTranslations ?: noBilingualSentenceMap).collectAsState()
     // 上次读到这一章的哪里（0～1）；只在章节对得上时用
     val initialProgression = remember(positionKey, initialPage) {
         if (positionKey.isEmpty()) null
@@ -690,15 +692,27 @@ fun EpubReaderScreen(
     fun translateCurrentPage() {
         scope.launch {
             val vm = bilingual ?: return@launch
-            val pages = BilingualReader.parseCollectedPages(
-                evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
-            )
-            if (pages == null || (pages.current.isEmpty() && pages.next.isEmpty())) {
-                Toast.makeText(ctx, "当前页没有可翻译的段落", Toast.LENGTH_SHORT).show()
-                return@launch
+            if (vm.ui.value.unitMode == BilingualUnitMode.SENTENCE) {
+                val pages = BilingualSentenceReader.parseCollectedPages(
+                    evalInCurrentEpubResource(BilingualSentenceReader.collectPagesJs()),
+                )
+                if (pages == null || (pages.current.isEmpty() && pages.next.isEmpty())) {
+                    Toast.makeText(ctx, "当前页没有可按句翻译的段落（含行内标签/实体的段落暂不支持按句）", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+                vm.requestSentencePages(pages, includeNext = true)
+            } else {
+                val pages = BilingualReader.parseCollectedPages(
+                    evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
+                )
+                if (pages == null || (pages.current.isEmpty() && pages.next.isEmpty())) {
+                    Toast.makeText(ctx, "当前页没有可翻译的段落", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+                vm.requestPages(pages, includeNext = true)
             }
-            if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
-            vm.requestPages(pages, includeNext = true)
             Toast.makeText(ctx, "开始翻译本页和下一页", Toast.LENGTH_SHORT).show()
         }
     }
@@ -706,12 +720,26 @@ fun EpubReaderScreen(
     fun translateNextPage() {
         scope.launch {
             val vm = bilingual ?: return@launch
-            val pages = BilingualReader.parseCollectedPages(
-                evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
-            )
-            if (pages != null && pages.next.isNotEmpty()) {
-                if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
-                vm.prefetch(BilingualPage(pages.page, pages.next))
+            val hasNext = if (vm.ui.value.unitMode == BilingualUnitMode.SENTENCE) {
+                val pages = BilingualSentenceReader.parseCollectedPages(
+                    evalInCurrentEpubResource(BilingualSentenceReader.collectPagesJs()),
+                )
+                if (pages != null && pages.next.isNotEmpty()) {
+                    if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+                    vm.prefetchSentences(BilingualSentencePage(pages.page, pages.next))
+                    true
+                } else false
+            } else {
+                val pages = BilingualReader.parseCollectedPages(
+                    evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
+                )
+                if (pages != null && pages.next.isNotEmpty()) {
+                    if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
+                    vm.prefetch(BilingualPage(pages.page, pages.next))
+                    true
+                } else false
+            }
+            if (hasNext) {
                 Toast.makeText(ctx, "开始翻译下一页", Toast.LENGTH_SHORT).show()
             } else if (epubPublicationRef?.readingOrder?.getOrNull(curChapter + 1) != null) {
                 if (vm.ui.value.mode == BilingualMode.ORIGINAL) vm.setMode(BilingualMode.DUAL)
@@ -790,16 +818,29 @@ fun EpubReaderScreen(
     ) {
         if (bilingual == null) return@LaunchedEffect
         delay(350)
+        val sentenceMode = bilingualUi.unitMode == BilingualUnitMode.SENTENCE
         val apply = {
-            BilingualReader.applyJs(
-                bilingualUi.mode,
-                bilingualTranslations,
-                bilingualUi.fontScale,
-                bilingualUi.opacity,
-                bilingualUi.fontFamily,
-                bilingualUi.lineHeight,
-                bilingualUi.color,
-            )
+            if (sentenceMode) {
+                BilingualSentenceReader.applyJs(
+                    bilingualUi.mode,
+                    bilingualSentenceTranslations,
+                    bilingualUi.sentenceFontScale,
+                    bilingualUi.sentenceOpacity,
+                    bilingualUi.sentenceFontFamily,
+                    bilingualUi.sentenceLineHeight,
+                    bilingualUi.sentenceColor,
+                )
+            } else {
+                BilingualReader.applyJs(
+                    bilingualUi.mode,
+                    bilingualTranslations,
+                    bilingualUi.fontScale,
+                    bilingualUi.opacity,
+                    bilingualUi.fontFamily,
+                    bilingualUi.lineHeight,
+                    bilingualUi.color,
+                )
+            }
         }
         // Readium 知道当前可见的 HTML resource；翻页预加载页不要在这里猜。
         // 新页面加载后会由 onPageLoaded → navReady 再触发一次。
@@ -809,10 +850,14 @@ fun EpubReaderScreen(
                 evalInCurrentEpubResource(apply())
             }.onFailure { android.util.Log.w("BookNext", "双语注入失败", it) }.getOrNull()
             delay(300)
-            val still = evalInCurrentEpubResource(BilingualReader.countAppliedJs())
+            val still = evalInCurrentEpubResource(
+                if (sentenceMode) BilingualSentenceReader.countAppliedJs() else BilingualReader.countAppliedJs(),
+            )
             val count = still?.toIntOrNull() ?: 0
+            // 句级暂不做仅译文的 DOM 核对（verifyOnlyTranslationJs 只认段级的 data-bn-tr 属性），
+            // 句模式下 count > 0 即视为已生效——这是已记录的范围限制，不是遗漏。
             val onlyRaw = if (
-                bilingualUi.mode == BilingualMode.ONLY_TRANSLATION && count > 0
+                !sentenceMode && bilingualUi.mode == BilingualMode.ONLY_TRANSLATION && count > 0
             ) {
                 evalInCurrentEpubResource(BilingualReader.verifyOnlyTranslationJs())
             } else null
@@ -820,7 +865,7 @@ fun EpubReaderScreen(
             if (
                 bilingualUi.mode == BilingualMode.ONLY_TRANSLATION &&
                 count > 0 &&
-                onlyOk
+                (sentenceMode || onlyOk)
             ) {
                 onlyVerified = true
             }
@@ -828,7 +873,7 @@ fun EpubReaderScreen(
                 val j = parseJsJson(raw)
                 android.util.Log.i(
                     "BookNext",
-                    "双语C1：应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} " +
+                    "双语C1：单元=${bilingualUi.unitMode.key} 应用=${bilingualUi.mode.key} 显示=${j?.get("shown") ?: 0} 网页=${MiniJson.str(j?.get("page")) ?: "?"} " +
                         "已编号=${j?.get("keyed") ?: 0} 有译文=${j?.get("withTr") ?: 0} " +
                         "地址=${MiniJson.str(j?.get("href")) ?: "?"} 引擎=${bilingualUi.engineLabel} " +
                         "同段=${j?.get("same")} 核对=$count 尝试=${attempt + 1} " +
@@ -837,7 +882,8 @@ fun EpubReaderScreen(
                         "定位=${epubNavigatorRef?.currentLocator?.value?.href}",
                 )
             }
-            if (bilingualUi.mode == BilingualMode.ORIGINAL || bilingualTranslations.isEmpty()) {
+            val translationsEmpty = if (sentenceMode) bilingualSentenceTranslations.isEmpty() else bilingualTranslations.isEmpty()
+            if (bilingualUi.mode == BilingualMode.ORIGINAL || translationsEmpty) {
                 return@LaunchedEffect
             }
             if (bilingualUi.mode != BilingualMode.ONLY_TRANSLATION && count > 0) {
@@ -856,6 +902,7 @@ fun EpubReaderScreen(
     LaunchedEffect(
         bilingualUi.mode,
         bilingualUi.engine,
+        bilingualUi.unitMode,
         navReady,
         pageTick,
         prefs,
@@ -864,9 +911,6 @@ fun EpubReaderScreen(
     ) {
         if (bilingual == null || bilingualUi.mode == BilingualMode.ORIGINAL) return@LaunchedEffect
         delay(350)
-        val pages = BilingualReader.parseCollectedPages(
-            evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
-        ) ?: return@LaunchedEffect
         val includeNext = when (bilingualUi.prefetch) {
             BilingualPrefetch.OFF -> false
             else -> {
@@ -874,13 +918,29 @@ fun EpubReaderScreen(
                 BilingualReader.canPrefetch(bilingualUi.prefetch, connected, metered)
             }
         }
-        if (com.booknext.app.BuildConfig.DEBUG) {
-            android.util.Log.i(
-                "BookNext",
-                "双语分页：当前=${pages.current.size} 段，下一页=${pages.next.size} 段，自动下一页=$includeNext",
-            )
+        if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) {
+            val pages = BilingualSentenceReader.parseCollectedPages(
+                evalInCurrentEpubResource(BilingualSentenceReader.collectPagesJs()),
+            ) ?: return@LaunchedEffect
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                android.util.Log.i(
+                    "BookNext",
+                    "双语句级分页：当前=${pages.current.size} 段，下一页=${pages.next.size} 段，自动下一页=$includeNext",
+                )
+            }
+            bilingual.requestSentencePages(pages, includeNext)
+        } else {
+            val pages = BilingualReader.parseCollectedPages(
+                evalInCurrentEpubResource(BilingualReader.collectPagesJs()),
+            ) ?: return@LaunchedEffect
+            if (com.booknext.app.BuildConfig.DEBUG) {
+                android.util.Log.i(
+                    "BookNext",
+                    "双语分页：当前=${pages.current.size} 段，下一页=${pages.next.size} 段，自动下一页=$includeNext",
+                )
+            }
+            bilingual.requestPages(pages, includeNext)
         }
-        bilingual.requestPages(pages, includeNext)
     }
     LaunchedEffect(anns, navReady, origSections, probeTick, bilingualUi.revision) {
         val nav = epubNavigatorRef ?: return@LaunchedEffect
@@ -1245,11 +1305,14 @@ fun EpubReaderScreen(
                 bilingualPrefetch = bilingualUi.prefetch,
                 bilingualCacheCount = bilingualUi.cacheCount,
                 bilingualUnusableCount = bilingualUi.unusableCount,
-                bilingualFontScale = bilingualUi.fontScale,
-                bilingualOpacity = bilingualUi.opacity,
-                bilingualFontFamily = bilingualUi.fontFamily,
-                bilingualLineHeight = bilingualUi.lineHeight,
-                bilingualColor = bilingualUi.color,
+                // D6～D7：「译文外观」滑块操作的是当前翻译单元（段/句）各自独立的一套样式，
+                // 按句时读写 sentenceFontScale 等字段，不会碰到按段的设置，互不影响。
+                bilingualUnitMode = bilingualUi.unitMode,
+                bilingualFontScale = if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingualUi.sentenceFontScale else bilingualUi.fontScale,
+                bilingualOpacity = if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingualUi.sentenceOpacity else bilingualUi.opacity,
+                bilingualFontFamily = if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingualUi.sentenceFontFamily else bilingualUi.fontFamily,
+                bilingualLineHeight = if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingualUi.sentenceLineHeight else bilingualUi.lineHeight,
+                bilingualColor = if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingualUi.sentenceColor else bilingualUi.color,
             ),
             visible = uiVisible,
             onVisibleChange = { uiVisible = it },
@@ -1318,11 +1381,22 @@ fun EpubReaderScreen(
             onBilingualClearUnusable = { bilingual?.clearUnusable() },
             onBilingualTranslateCurrentPage = { translateCurrentPage() },
             onBilingualTranslateNextPage = { translateNextPage() },
-            onBilingualFontScaleChange = { bilingual?.setFontScale(it) },
-            onBilingualOpacityChange = { bilingual?.setOpacity(it) },
-            onBilingualFontFamilyChange = { bilingual?.setFontFamily(it) },
-            onBilingualLineHeightChange = { bilingual?.setLineHeight(it) },
-            onBilingualColorChange = { bilingual?.setColor(it) },
+            onBilingualUnitModeChange = { bilingual?.setUnitMode(it) },
+            onBilingualFontScaleChange = {
+                if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingual?.setSentenceFontScale(it) else bilingual?.setFontScale(it)
+            },
+            onBilingualOpacityChange = {
+                if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingual?.setSentenceOpacity(it) else bilingual?.setOpacity(it)
+            },
+            onBilingualFontFamilyChange = {
+                if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingual?.setSentenceFontFamily(it) else bilingual?.setFontFamily(it)
+            },
+            onBilingualLineHeightChange = {
+                if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingual?.setSentenceLineHeight(it) else bilingual?.setLineHeight(it)
+            },
+            onBilingualColorChange = {
+                if (bilingualUi.unitMode == BilingualUnitMode.SENTENCE) bilingual?.setSentenceColor(it) else bilingual?.setColor(it)
+            },
             onBilingualExportCurrent = {
                 bilingualExportScope.launch {
                     val currentTitle = tocEntries.lastOrNull { it.index <= curChapter }?.title

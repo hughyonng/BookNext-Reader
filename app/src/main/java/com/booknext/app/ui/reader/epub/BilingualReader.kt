@@ -110,6 +110,8 @@ data class BilingualUi(
      * 状态文案（bilingualStatus）按 unitMode 决定读哪一套，不会出现「切到按句，提示还说按段」。 */
     val sentenceDone: Int = 0,
     val sentenceTotal: Int = 0,
+    val sentencePrefetchDone: Int = 0,
+    val sentencePrefetchTotal: Int = 0,
     /** 句级译文外观，和上面段级的 fontScale/opacity/... 完全独立的一套配置。 */
     val sentenceFontScale: Float = 0.90f,
     val sentenceOpacity: Float = 0.72f,
@@ -488,6 +490,8 @@ class BilingualViewModel @Inject constructor(
     private var sentenceWorker: Job? = null
     private val sentenceQueue = LinkedHashMap<String, BilingualSentenceParagraph>()
     private val sentenceQueued = HashSet<String>()
+    private val sentencePrefetchKeys = HashSet<String>()
+    private var activeSentenceView = ""
     private val _sentenceTranslations = MutableStateFlow<Map<String, String>>(emptyMap())
     val sentenceTranslations: StateFlow<Map<String, String>> = _sentenceTranslations.asStateFlow()
 
@@ -515,13 +519,15 @@ class BilingualViewModel @Inject constructor(
         prefetchKeys.clear()
         sentenceQueue.clear()
         sentenceQueued.clear()
+        sentencePrefetchKeys.clear()
+        activeSentenceView = ""
         _translations.value = emptyMap()
         _sentenceTranslations.value = emptyMap()
         _ui.update {
             it.copy(
                 mode = BilingualMode.ORIGINAL, status = null,
                 done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0,
-                sentenceDone = 0, sentenceTotal = 0,
+                sentenceDone = 0, sentenceTotal = 0, sentencePrefetchDone = 0, sentencePrefetchTotal = 0,
                 cacheCount = 0, unusableCount = 0, revision = it.revision + 1,
             )
         }
@@ -542,8 +548,10 @@ class BilingualViewModel @Inject constructor(
             prefetchKeys.clear()
             sentenceQueue.clear()
             sentenceQueued.clear()
+            sentencePrefetchKeys.clear()
             activeView = ""
-            _ui.update { it.copy(done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0, sentenceDone = 0, sentenceTotal = 0) }
+            activeSentenceView = ""
+            _ui.update { it.copy(done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0, sentenceDone = 0, sentenceTotal = 0, sentencePrefetchDone = 0, sentencePrefetchTotal = 0) }
         }
         _ui.update {
             it.copy(
@@ -562,13 +570,15 @@ class BilingualViewModel @Inject constructor(
         cancelWorker("切换翻译单元→${mode.label}")
         queue.clear(); queued.clear(); prefetchKeys.clear()
         sentenceQueue.clear(); sentenceQueued.clear()
+        sentencePrefetchKeys.clear()
+        activeView = ""; activeSentenceView = ""
         _translations.value = emptyMap()
         _sentenceTranslations.value = emptyMap()
         _ui.update {
             it.copy(
                 unitMode = mode, status = null,
                 done = 0, total = 0, prefetchDone = 0, prefetchTotal = 0,
-                sentenceDone = 0, sentenceTotal = 0,
+                sentenceDone = 0, sentenceTotal = 0, sentencePrefetchDone = 0, sentencePrefetchTotal = 0,
                 revision = it.revision + 1,
             )
         }
@@ -697,11 +707,12 @@ class BilingualViewModel @Inject constructor(
     }
 
     /**
-     * D6～D7：句级翻译入口，和段级的 [request]/[enqueue] 完全独立的一条路径。[page] 的每个
-     * 元素是「一段 + 它按锚点顺序排好的句子列表」（来自 [BilingualSentenceReader.collectJs]
-     * 的采集结果）——发请求以整段为单位（带整段原文做语境 + 这一段的句子列表），不是逐句发。
+     * D6～D7：句级入队的共用实现，和段级的 [enqueue] 结构对称（当前页/下一页都走这一个函数，
+     * 用 [prefetch] 区分）。[page] 的每个元素是「一段 + 它按锚点顺序排好的句子列表」（来自
+     * [BilingualSentenceReader.collectJs]/[BilingualSentenceReader.collectPagesJs] 的采集结果）
+     * ——发请求以整段为单位（带整段原文做语境 + 这一段的句子列表），不是逐句发。
      */
-    fun requestSentences(page: BilingualSentencePage) {
+    private fun enqueueSentences(page: BilingualSentencePage, prefetch: Boolean) {
         if (_ui.value.unitMode != BilingualUnitMode.SENTENCE || _ui.value.mode == BilingualMode.ORIGINAL) return
         if (page.paragraphs.isEmpty()) return
         val current = _sentenceTranslations.value
@@ -713,22 +724,72 @@ class BilingualViewModel @Inject constructor(
             if (p.sentences.all { current.containsKey(it.key) }) continue
             sentenceQueue[p.key] = p
             sentenceQueued += p.key
+            if (prefetch) sentencePrefetchKeys += p.key
             addedParagraphs++
             addedSentences += p.sentences.count { !current.containsKey(it.key) }
         }
         if (addedParagraphs == 0) return
         _ui.update {
-            val next = it.copy(sentenceTotal = it.sentenceTotal + addedSentences)
+            val next = if (prefetch) it.copy(sentencePrefetchTotal = it.sentencePrefetchTotal + addedSentences)
+            else it.copy(sentenceTotal = it.sentenceTotal + addedSentences)
             next.copy(status = bilingualStatus(next))
         }
         Log.i(
             "BookNext",
-            "双语句级翻译队列：网页=${page.page} 段落=$addedParagraphs 句子=$addedSentences 引擎=${engineLabel(_ui.value.engine)}",
+            if (prefetch) "双语句级预翻：下一页=${page.page} 段落=$addedParagraphs 句子=$addedSentences 引擎=${engineLabel(_ui.value.engine)}"
+            else "双语句级翻译队列：网页=${page.page} 段落=$addedParagraphs 句子=$addedSentences 引擎=${engineLabel(_ui.value.engine)}",
         )
         if (sentenceWorker?.isActive != true) {
             val generation = workerGeneration
             val runEngine = _ui.value.engine
             sentenceWorker = viewModelScope.launch { runSentenceQueue(generation, runEngine) }
+        }
+    }
+
+    /** D6～D7 句级：当前页入口，和段级的 [request] 对称。 */
+    fun requestSentences(page: BilingualSentencePage) {
+        enqueueSentences(page, prefetch = false)
+    }
+
+    /** D6～D7 句级：下一页预翻入口，和段级的 [prefetch] 对称——排在当前页之后，不改变当前译文和显示方式。 */
+    fun prefetchSentences(page: BilingualSentencePage) {
+        enqueueSentences(page, prefetch = true)
+    }
+
+    /**
+     * D6～D7 句级：当前页 + 下一页一次性处理的入口，和段级的 [requestPages] 对称。按
+     * [BilingualSentencePages.view]（当前可见的句锚点）判断是不是真的换页了——译文插入本身
+     * 会改变滚动位置，不能把每次 view 变化都当成用户换页去清空队列。
+     */
+    fun requestSentencePages(pages: BilingualSentencePages, includeNext: Boolean = true) {
+        if (pages.view.isNotBlank() && activeSentenceView.isNotBlank() && activeSentenceView != pages.view) {
+            sentenceQueue.clear()
+            sentenceQueued.clear()
+            sentencePrefetchKeys.clear()
+            _ui.update {
+                it.copy(sentenceDone = 0, sentenceTotal = 0, sentencePrefetchDone = 0, sentencePrefetchTotal = 0, status = null)
+            }
+        }
+        if (pages.view.isNotBlank()) activeSentenceView = pages.view
+        if (pages.current.isNotEmpty()) requestSentences(BilingualSentencePage(pages.page, pages.current))
+        if (includeNext && pages.next.isNotEmpty()) prefetchSentences(BilingualSentencePage(pages.page, pages.next))
+    }
+
+    /** D6～D7 句级：取消下一页预翻——清掉还没开始翻的预翻段落，不影响当前页正在进行的翻译。 */
+    fun cancelSentencePrefetch() {
+        val pending = sentencePrefetchKeys.toList()
+        var pendingSentences = 0
+        val current = _sentenceTranslations.value
+        pending.forEach { key ->
+            if (sentenceQueued.contains(key)) {
+                sentenceQueue.remove(key)?.let { p -> pendingSentences += p.sentences.count { !current.containsKey(it.key) } }
+            }
+        }
+        sentenceQueued.removeAll(sentencePrefetchKeys.toSet())
+        sentencePrefetchKeys.clear()
+        _ui.update {
+            val next = it.copy(sentencePrefetchTotal = (it.sentencePrefetchTotal - pendingSentences).coerceAtLeast(it.sentencePrefetchDone))
+            next.copy(status = if (sentenceQueue.isEmpty() && sentenceWorker?.isActive != true) null else bilingualStatus(next))
         }
     }
 
@@ -755,7 +816,10 @@ class BilingualViewModel @Inject constructor(
 
     fun setPrefetch(policy: BilingualPrefetch) {
         settings.bilingualPrefetch = policy.key
-        if (policy == BilingualPrefetch.OFF) cancelPrefetch()
+        if (policy == BilingualPrefetch.OFF) {
+            cancelPrefetch()
+            cancelSentencePrefetch()
+        }
         _ui.update { it.copy(prefetch = policy) }
     }
 
@@ -943,8 +1007,9 @@ class BilingualViewModel @Inject constructor(
             val entry = sentenceQueue.entries.first()
             sentenceQueue.remove(entry.key)
             sentenceQueued.remove(entry.key)
+            val wasPrefetch = sentencePrefetchKeys.remove(entry.key)
             val paragraph = entry.value
-            val r = runCancellable { translateSentenceGroup(paragraph, engine, generation) }
+            val r = runCancellable { translateSentenceGroup(paragraph, engine, generation, wasPrefetch) }
             val failure = r.exceptionOrNull()
             if (failure is CancellationException) throw failure
             ensureCurrent(generation)
@@ -954,6 +1019,7 @@ class BilingualViewModel @Inject constructor(
                 _ui.update { it.copy(status = msg) }
                 sentenceQueue.clear()
                 sentenceQueued.clear()
+                sentencePrefetchKeys.clear()
                 return
             }
             if (engine == TrEngine.GENERAL && sentenceQueue.isNotEmpty()) delay(900)
@@ -964,7 +1030,7 @@ class BilingualViewModel @Inject constructor(
     }
 
     /** 翻一个段落单元：先查句级缓存，没有再发请求；句数对不上重试一次，仍对不上标记待处理。 */
-    private suspend fun translateSentenceGroup(paragraph: BilingualSentenceParagraph, engine: TrEngine, generation: Long) {
+    private suspend fun translateSentenceGroup(paragraph: BilingualSentenceParagraph, engine: TrEngine, generation: Long, prefetch: Boolean) {
         ensureCurrent(generation)
         val target = Prompts.autoTarget(paragraph.text, settings.bilingualTargetLang)
         val tag = modelTag(engine)
@@ -984,7 +1050,7 @@ class BilingualViewModel @Inject constructor(
                 val sorted = cached.sortedBy { it.sentenceIndex }
                 val map = paragraph.sentences.mapIndexed { i, s -> s.key to sorted[i].translation }
                     .filter { it.second.isNotBlank() }.toMap()
-                acceptSentences(map, expected, generation)
+                acceptSentences(map, expected, generation, prefetch)
                 return
             }
         }
@@ -1029,7 +1095,7 @@ class BilingualViewModel @Inject constructor(
                 }
                 val map = paragraph.sentences.mapIndexed { i, s -> s.key to translations.getOrElse(i) { "" } }
                     .filter { it.second.isNotBlank() }.toMap()
-                acceptSentences(map, expected, generation)
+                acceptSentences(map, expected, generation, prefetch)
             }
             SentenceTranslation.Outcome.Pending -> {
                 Log.w(
@@ -1037,16 +1103,17 @@ class BilingualViewModel @Inject constructor(
                     "双语句级翻译：两次句数都对不上，这一段标记待处理，不写入缓存，段=${paragraph.key}",
                 )
                 // 不写缓存、不显示译文，但进度仍要往前走，不能让进度条卡在这一段上。
-                acceptSentences(emptyMap(), expected, generation)
+                acceptSentences(emptyMap(), expected, generation, prefetch)
             }
         }
     }
 
-    private fun acceptSentences(map: Map<String, String>, processedCount: Int, generation: Long) {
+    private fun acceptSentences(map: Map<String, String>, processedCount: Int, generation: Long, prefetch: Boolean) {
         ensureCurrent(generation)
         if (map.isNotEmpty()) _sentenceTranslations.update { it + map }
         _ui.update {
-            val next = it.copy(sentenceDone = it.sentenceDone + processedCount)
+            val next = if (prefetch) it.copy(sentencePrefetchDone = it.sentencePrefetchDone + processedCount)
+            else it.copy(sentenceDone = it.sentenceDone + processedCount)
             next.copy(status = if (sentenceQueue.isEmpty()) null else bilingualStatus(next), revision = next.revision + 1)
         }
     }
@@ -1234,6 +1301,7 @@ class BilingualViewModel @Inject constructor(
             // sentenceDone/sentenceTotal，不会出现「已经切到按句，提示还说按段」的真机反馈问题。
             if (ui.unitMode == BilingualUnitMode.SENTENCE) {
                 if (ui.sentenceTotal > 0) add("本页翻译 ${ui.sentenceDone}/${ui.sentenceTotal} 句")
+                if (ui.sentencePrefetchTotal > 0) add("下一页预翻 ${ui.sentencePrefetchDone}/${ui.sentencePrefetchTotal} 句")
             } else {
                 if (ui.total > 0) add("本页翻译 ${ui.done}/${ui.total} 段")
                 if (ui.prefetchTotal > 0) add("下一页预翻 ${ui.prefetchDone}/${ui.prefetchTotal} 段")

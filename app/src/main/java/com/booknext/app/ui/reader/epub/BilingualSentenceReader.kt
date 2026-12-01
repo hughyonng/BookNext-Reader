@@ -26,6 +26,8 @@ data class BilingualSentenceParagraph(
 
 data class BilingualSentencePage(val page: String, val paragraphs: List<BilingualSentenceParagraph>)
 
+data class BilingualSentencePages(val page: String, val view: String, val current: List<BilingualSentenceParagraph>, val next: List<BilingualSentenceParagraph>)
+
 object BilingualSentenceReader {
     /** 和 [BilingualReader.MAX_AHEAD] 保持一致的可见窗口（这里以「段」为单位数，不是句）。 */
     const val MAX_AHEAD = 24
@@ -82,6 +84,49 @@ var page=(location.pathname.split('/').pop()||'chapter.xhtml');
 var out=order.slice(first,first+$MAX_AHEAD).map(function(k){return paras[k];});
 return JSON.stringify({page:page,paragraphs:out});
 }catch(e){return JSON.stringify({page:'',paragraphs:[],error:''+e});}})()
+"""
+
+    /**
+     * 采集当前屏 + 下一屏（翻页模式下一页，滚动模式下一屏）的句级段落，供「下一页预翻」用。
+     * 和段级的 [BilingualReader.collectPagesJs] 结构照抄（current/next 两个桶 + 横竖屏判断），
+     * 但按句锚点分类、再按父段锚点分组——因为句级的身份来自锚点而不是现场扫描序号，这一步
+     * 不需要像段级那样用 `data-bn-key` 临时写回元素属性。
+     */
+    fun collectPagesJs(): String = """
+(function(){try{
+var d=document,W=innerWidth,H=innerHeight,se=d.scrollingElement||d.documentElement;
+var horizontal=!!se&&se.scrollWidth>W+2;
+var all=d.querySelectorAll('[data-bn-anchor]');
+function isSentence(a){return /#\d+\.\d+$/.test(a);}
+function isParagraphAnchor(a){return /#\d+$/.test(a)&&!isSentence(a);}
+function hit(r,x0,y0,x1,y1){return r.right>x0&&r.left<x1&&r.bottom>y0&&r.top<y1;}
+var page=(location.pathname.split('/').pop()||'chapter.xhtml');
+var curParas={},curOrder=[],nextParas={},nextOrder=[],view='';
+for(var i=0;i<all.length;i++){
+ var el=all[i],anchor=el.getAttribute('data-bn-anchor')||'';
+ if(!isSentence(anchor))continue;
+ if(el.closest('aside'))continue;
+ var text=(el.textContent||'').replace(/[\s\u00A0]+/g,' ').trim();if(!text)continue;
+ var cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden')continue;
+ var parentEl=el.parentElement,pAnchor=parentEl?(parentEl.getAttribute('data-bn-anchor')||''):'';
+ if(!isParagraphAnchor(pAnchor))continue;
+ var r=el.getBoundingClientRect();
+ var inCur=hit(r,0,0,W,H);
+ var inNext=horizontal?(hit(r,W,0,W*2,H)||hit(r,-W,0,0,H)):hit(r,0,H,W,H*2);
+ if(inCur){
+  if(!curParas[pAnchor]){curParas[pAnchor]={key:pAnchor,text:(parentEl.textContent||'').replace(/[\s\u00A0]+/g,' ').trim(),sentences:[]};curOrder.push(pAnchor);}
+  curParas[pAnchor].sentences.push({key:anchor,text:text});
+  if(!view)view=pAnchor;
+ } else if(inNext){
+  if(!nextParas[pAnchor]){nextParas[pAnchor]={key:pAnchor,text:(parentEl.textContent||'').replace(/[\s\u00A0]+/g,' ').trim(),sentences:[]};nextOrder.push(pAnchor);}
+  nextParas[pAnchor].sentences.push({key:anchor,text:text});
+ }
+}
+var current=curOrder.map(function(k){return curParas[k];});
+var next=nextOrder.filter(function(k){return !curParas[k];}).map(function(k){return nextParas[k];});
+if(!view&&next.length)view=next[0].key;
+return JSON.stringify({page:page,view:view||(page+'#0'),current:current,next:next});
+}catch(e){return JSON.stringify({page:'',view:'',current:[],next:[],error:''+e});}})()
 """
 
     /**
@@ -158,5 +203,30 @@ return JSON.stringify({page:(location.pathname.split('/').pop()||'chapter.xhtml'
             else BilingualSentenceParagraph(key, body, sentences)
         }
         return if (page.isBlank()) null else BilingualSentencePage(page, items)
+    }
+
+    /** 解析 [collectPagesJs] 的返回值，当前页/下一页分成两个列表（供「下一页预翻」用）。 */
+    fun parseCollectedPages(raw: String?): BilingualSentencePages? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        val value = MiniJson.parseOrNull(raw)
+        val text = value as? String ?: raw
+        val obj = MiniJson.obj(MiniJson.parseOrNull(text)) ?: return null
+        val page = MiniJson.str(obj["page"]).orEmpty()
+        val view = MiniJson.str(obj["view"]).orEmpty()
+        fun items(name: String): List<BilingualSentenceParagraph> =
+            MiniJson.arr(obj[name]).orEmpty().mapNotNull { v ->
+                val o = MiniJson.obj(v) ?: return@mapNotNull null
+                val key = MiniJson.str(o["key"]).orEmpty()
+                val body = MiniJson.str(o["text"]).orEmpty()
+                val sentences = MiniJson.arr(o["sentences"]).orEmpty().mapNotNull { sv ->
+                    val so = MiniJson.obj(sv) ?: return@mapNotNull null
+                    val sKey = MiniJson.str(so["key"]).orEmpty()
+                    val sText = MiniJson.str(so["text"]).orEmpty()
+                    if (sKey.isBlank() || sText.isBlank()) null else BilingualSentenceUnit(sKey, sText)
+                }
+                if (key.isBlank() || body.isBlank() || sentences.isEmpty()) null
+                else BilingualSentenceParagraph(key, body, sentences)
+            }
+        return if (page.isBlank()) null else BilingualSentencePages(page, view, items("current"), items("next"))
     }
 }

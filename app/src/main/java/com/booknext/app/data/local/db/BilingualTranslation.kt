@@ -76,6 +76,10 @@ interface BilingualTranslationDao {
     @Query("DELETE FROM bilingual_translations WHERE bookId=:bookId AND status!='done'")
     suspend fun clearUnusable(bookId: String)
 
+    // 清理“本章缓存”专用：严格只删 bookId+chapter 两个条件都匹配的行，不碰同一本书的其他章节、也不碰其他书。
+    @Query("DELETE FROM bilingual_translations WHERE bookId=:bookId AND chapter=:chapter")
+    suspend fun clearChapter(bookId: String, chapter: String)
+
     @Query(
         "UPDATE bilingual_translations SET status='expired', updatedAt=:now " +
             "WHERE bookId=:bookId AND status='done' " +

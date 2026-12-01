@@ -36,6 +36,17 @@ class BilingualSentenceTest {
     }
 
     @Test
+    fun doesNotSplitAbbreviationFollowedByNumber() {
+        // 真机复现过的真实 bug：「Bachelor No. 3 then delivered...」被错切成
+        // 「Bachelor No.」和「3 then delivered...」——"No." 是序数缩写，后面的数字不是
+        // 小写字母，原规则没有排除数字，误判成了新句子开头。
+        assertEquals(
+            listOf("Bachelor No. 3 then delivered the news."),
+            BilingualSentence.split("Bachelor No. 3 then delivered the news."),
+        )
+    }
+
+    @Test
     fun splitsAfterQuotedDialogueWhenNextSentenceStartsUppercase() {
         assertEquals(
             listOf("He said, \"Stop!\"", "Then left."),

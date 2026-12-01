@@ -88,7 +88,7 @@ class BilingualReaderTest {
         val js = BilingualReader.applyJs(BilingualMode.ONLY_TRANSLATION, emptyMap())
         assertTrue(js.contains("classList.add('bn-only')"))
         assertTrue(js.contains("html.bn-only"))
-        assertTrue(js.contains("html.bn-only [data-bn-tr] *{display:none!important;}"))
+        assertTrue(js.contains("html.bn-only:not(.bn-unit-sentence) [data-bn-tr] *{display:none!important;}"))
         assertTrue("重复注入前先撤销 bn-only，再测量原文字号", js.contains("d.documentElement.classList.remove('bn-only');"))
     }
 
@@ -184,5 +184,26 @@ class BilingualReaderTest {
         assertTrue(js.contains("href:location.href"))
         assertTrue(js.contains("keyed:d.querySelectorAll('[data-bn-key]').length"))
         assertTrue(js.contains("withTr:d.querySelectorAll('[data-bn-tr]').length"))
+    }
+
+    @Test
+    fun sentenceHashIsStableAndSensitiveToText() {
+        // 和缓存行的 sourceHash 用同一份实现——同样的文本必须每次产出同样的哈希，不同文本必须不同。
+        assertEquals(BilingualReader.sentenceHash("Hello."), BilingualReader.sentenceHash("Hello."))
+        assertTrue(BilingualReader.sentenceHash("Hello.") != BilingualReader.sentenceHash("World."))
+    }
+
+    @Test
+    fun sentenceCacheStaleWhenAnySourceHashDoesNotMatchCurrentText() {
+        // 真机复现过的真实 bug：切句/锚点规则调整后，旧缓存按位置编号命中，但原文其实已经
+        // 变了——这里必须判定为「不可信」，不能被当作缓存命中直接复用。
+        val texts = listOf("First.", "Second.")
+        val freshHashes = texts.map { BilingualReader.sentenceHash(it) }
+        assertFalse(BilingualReader.sentenceCacheIsStale(freshHashes, texts))
+
+        val staleHashes = listOf(BilingualReader.sentenceHash("Different first."), freshHashes[1])
+        assertTrue(BilingualReader.sentenceCacheIsStale(staleHashes, texts))
+        // 数量都对不上，必然视为不可信，不需要逐句比对。
+        assertTrue(BilingualReader.sentenceCacheIsStale(listOf(freshHashes[0]), texts))
     }
 }

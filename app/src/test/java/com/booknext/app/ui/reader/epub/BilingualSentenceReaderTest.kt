@@ -41,6 +41,20 @@ class BilingualSentenceReaderTest {
     }
 
     @Test
+    fun collectScriptWalksUpToNearestParagraphAnchorNotJustImmediateParent() {
+        // 真机复现过的真实 bug：标题（如 Acknowledgments）这类单句段落，句级 span 的直接父节点
+        // 常常是 <b>/<a>/<i>/<em> 这类没有锚点的行内标签（BilingualAnchorWriter 把 span 插在
+        // 标签内部），不是带段锚点的 <p> 本身。如果只检查 el.parentElement 一层，这些句子会被
+        // continue 跳过，整段标题漏译。现在改成循环向上找最近的段落锚点祖先，这条测试守住
+        // "只检查直接父节点" 的写法不会再回归。
+        val js = BilingualSentenceReader.collectJs()
+        assertTrue(js.contains("while(parentEl&&!isParagraphAnchor(parentEl.getAttribute('data-bn-anchor')||''))"))
+        assertFalse(
+            js.contains("var parentEl=el.parentElement,pAnchor=parentEl?(parentEl.getAttribute('data-bn-anchor')||''):'';"),
+        )
+    }
+
+    @Test
     fun applyScriptUsesIndependentAttributeAndStyleTagFromParagraphMode() {
         val js = BilingualSentenceReader.applyJs(BilingualMode.DUAL, mapOf("c1.xhtml#2.0" to "译文"))
         assertTrue(js.contains("data-bn-str"))
@@ -53,18 +67,19 @@ class BilingualSentenceReaderTest {
     }
 
     @Test
-    fun applyScriptSentenceCssIsInlineNotBlock() {
-        // 句级译文应该跟在句子后面（inline），不是另起一行（block）——这是和段级排版的关键区别
+    fun applyScriptSentenceCssIsBlockLikeParagraphMode() {
+        // 句级译文和段级一样另起一行（block）：一句原文、换行、一句译文——用户反馈 inline
+        // 首尾相连不好看，改成和段级一致的排版
         val js = BilingualSentenceReader.applyJs(BilingualMode.DUAL, emptyMap())
-        assertTrue(js.contains("display:inline"))
-        assertFalse(js.contains("display:block"))
+        assertTrue(js.contains("display:block"))
+        assertFalse(js.contains("display:inline"))
     }
 
     @Test
     fun onlyTranslationModeHidesAnchorsWithoutSentenceTranslation() {
         val js = BilingualSentenceReader.applyJs(BilingualMode.ONLY_TRANSLATION, emptyMap())
         assertTrue(js.contains("classList.add('bn-only')"))
-        assertTrue(js.contains("html.bn-only [data-bn-anchor]:not([data-bn-str])"))
+        assertTrue(js.contains("html.bn-only.bn-unit-sentence [data-bn-anchor]:not([data-bn-str])"))
     }
 
     @Test
@@ -118,6 +133,13 @@ class BilingualSentenceReaderTest {
         assertTrue(js.contains("nextParas"))
         assertFalse(js.contains("data-bn-key"))
         assertTrue(js.contains("horizontal"))
+    }
+
+    @Test
+    fun collectPagesScriptAlsoWalksUpToNearestParagraphAnchor() {
+        // 下一页预翻的采集函数和 collectJs() 是两份独立代码，必须同样修过，不能只改一处。
+        val js = BilingualSentenceReader.collectPagesJs()
+        assertTrue(js.contains("while(parentEl&&!isParagraphAnchor(parentEl.getAttribute('data-bn-anchor')||''))"))
     }
 
     @Test

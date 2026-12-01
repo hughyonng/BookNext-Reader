@@ -158,6 +158,7 @@ fun ReaderToolbarOverlay(
     onBilingualFontFamilyChange: (String) -> Unit = {},
     onBilingualLineHeightChange: (Float) -> Unit = {},
     onBilingualColorChange: (String) -> Unit = {},
+    onBilingualClearChapterCache: () -> Unit = {},
     onBilingualExportCurrent: () -> Unit = {},
     onBilingualExportAll: () -> Unit = {},
     onBilingualUnitModeChange: (BilingualUnitMode) -> Unit = {},
@@ -339,6 +340,7 @@ fun ReaderToolbarOverlay(
                                     onFontFamily = onBilingualFontFamilyChange,
                                     onLineHeight = onBilingualLineHeightChange,
                                     onColor = onBilingualColorChange,
+                                    onClearChapterCache = onBilingualClearChapterCache,
                                     onExportCurrent = onBilingualExportCurrent,
                                     onExportAll = onBilingualExportAll,
                                     bottomBar = true,
@@ -433,12 +435,14 @@ private fun BilingualControl(
     onFontFamily: (String) -> Unit,
     onLineHeight: (Float) -> Unit,
     onColor: (String) -> Unit,
+    onClearChapterCache: () -> Unit,
     onExportCurrent: () -> Unit,
     onExportAll: () -> Unit,
     bottomBar: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmClearChapter by remember { mutableStateOf(false) }
     var scaleDraft by remember(fontScale) { mutableStateOf(fontScale) }
     var opacityDraft by remember(opacity) { mutableStateOf(opacity) }
     var lineDraft by remember(lineHeight) { mutableStateOf(lineHeight) }
@@ -615,6 +619,11 @@ private fun BilingualControl(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             )
             DropdownMenuItem(
+                text = { Text("清理本章缓存（已翻译）") },
+                leadingIcon = { Icon(Icons.Default.DeleteOutline, null) },
+                onClick = { open = false; confirmClearChapter = true },
+            )
+            DropdownMenuItem(
                 text = { Text("导出当前章节") },
                 leadingIcon = { Icon(Icons.Default.FileDownload, null) },
                 onClick = { open = false; onExportCurrent() },
@@ -654,6 +663,18 @@ private fun BilingualControl(
                     TextButton(onClick = { confirmClear = false; onClearUnusable() }) { Text("清理") }
                 },
                 dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+            )
+        }
+        if (confirmClearChapter) {
+            AlertDialog(
+                onDismissRequest = { confirmClearChapter = false },
+                title = { Text("清理本章缓存") },
+                // 只删当前这一章——明确写清楚范围，避免和“清理失败或过期译文”“导出已翻译章节”混淆
+                text = { Text("只会删除当前这一章已缓存的译文，书中其他章节和其他书不受影响。清理后重新打开这一章会按当前设置的引擎重新翻译。") },
+                confirmButton = {
+                    TextButton(onClick = { confirmClearChapter = false; onClearChapterCache() }) { Text("清理本章") }
+                },
+                dismissButton = { TextButton(onClick = { confirmClearChapter = false }) { Text("取消") } },
             )
         }
     }

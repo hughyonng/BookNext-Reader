@@ -120,6 +120,16 @@ class PromptsTest {
         assertTrue(m[1].content.contains("<<<1>>>\nHello."))
         assertTrue(m[1].content.contains("<<<2>>>\nWorld."))
     }
+
+    @Test fun singleSentencePromptHasNoMarkerProtocol() {
+        // 单句段落（标题、引文落款等）不走编号标记协议——这是“标题/引文漏译”问题的根因修复：
+        // 对一句话，模型经常不愿意按要求带 <<<1>>> 标记，所以这里干脆不要求它带。
+        val m = Prompts.translateSingleSentenceMessages("Web Thinking: The Searchlight", "zh-CN")
+        assertFalse(m[0].content.contains("<<<"))
+        assertFalse(m[1].content.contains("<<<"))
+        assertTrue(m[1].content.contains("Web Thinking: The Searchlight"))
+        assertEquals("user", m[1].role)
+    }
 }
 
 class SseParserTest {

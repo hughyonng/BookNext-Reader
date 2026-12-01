@@ -154,6 +154,27 @@ object Prompts {
         )
     }
 
+    /**
+     * D6~D7：单句段落专用（标题、引文落款等没有句末标点、天然只有一句的段落）。
+     *
+     * 不用 [translateSentenceMessages] 的编号标记协议——真机实测发现，面对“只有一句”的任务，
+     * 模型经常直接给出译文本身，不会按要求带上 `<<<1>>>` 标记（编号对一句话确实没有意义），
+     * 导致 [parseBatchTranslations] 校验失败、重试一次仍失败，最终整段被标记为 Pending 永久
+     * 不显示——这正是标题/引文类段落比普通段落更容易“漏译”的根因，不是随机性的网络问题。
+     * 只有一句时没有编号/顺序需要校验，模型返回的任何非空文本本身就是译文，不需要协议。
+     */
+    fun translateSingleSentenceMessages(sentence: String, target: String): List<ChatMessage> {
+        val lang = langName(target)
+        return listOf(
+            ChatMessage(
+                "system",
+                "你是专业翻译。把用户给出的这一句（可能是标题、引文落款等没有句末标点的短句）" +
+                    "翻译成$lang。只输出译文本身，不要解释，不要加引号或多余的标点。",
+            ),
+            ChatMessage("user", sentence.trim()),
+        )
+    }
+
     fun detailHint(detail: String): String = when (detail) {
         "concise" -> "控制在 150 字左右"
         "detailed" -> "可以展开讲，控制在 600 字以内"

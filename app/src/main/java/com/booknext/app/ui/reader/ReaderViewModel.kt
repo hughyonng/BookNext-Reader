@@ -47,6 +47,7 @@ class ReaderViewModel @Inject constructor(
     private val uiPrefs: UiPrefs,
     val translator: TranslatorService,
     private val lookStore: com.booknext.app.ui.reader.look.LookStore,
+    private val aiWarmup: com.booknext.app.ai.AiWarmup,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) : ViewModel() {
 
@@ -458,6 +459,8 @@ class ReaderViewModel @Inject constructor(
                 val prepared = bookRepository.loadBook(bookId)
                 loadedBook = prepared
                 _book.value = prepared.book
+                // A7 第①项：按当前页面已选的 AI 引擎预热本机模型 / 混元翻译，不等用户真正提问才加载
+                aiWarmup.warmUpForReading()
                 // 从「笔记」页点 PDF 笔记打开：先跳到那一页（电子书形态在 startPdf 里换成对应的一节）
                 val jump = if (prepared.format.equals("pdf", true)) ReaderJump.take(bookId) else null
                 _progress.value = jump?.toString() ?: prepared.book.progress

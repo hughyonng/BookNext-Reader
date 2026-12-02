@@ -45,16 +45,26 @@ class LiteRtRuntime private constructor(
         }
     }
 
-    /** 一次回答：按 [parts] 建一个新对话（带上之前的对话），发出最后一问，流式返回文字 */
-    fun answer(parts: LocalPrompt.Parts, maxOutput: Int): Answer {
+    /**
+     * 一次回答：按 [parts] 建一个新对话（带上之前的对话），发出最后一问，流式返回文字。
+     * 采样参数（A7 第③项，本轮开放成可传参）：默认值就是原来写死的 Gemma 推荐参数
+     * （topK=64、topP=0.95、temperature=0.8），不传就和以前行为完全一样；真正要不要按
+     * 任务调温度留给 B3。
+     */
+    fun answer(
+        parts: LocalPrompt.Parts,
+        maxOutput: Int,
+        temperature: Double = 0.8,
+        topK: Int = 64,
+        topP: Double = 0.95,
+    ): Answer {
         check(!closed) { "本机模型已经释放" }
         val history = parts.history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) }
         val sys = parts.system?.takeIf { it.isNotBlank() }
         val cfg = ConversationConfig(
             systemInstruction = sys?.let { Contents.of(it) },
             initialMessages = history,
-            // Gemma 推荐的采样参数（略降温度，解读更稳）
-            samplerConfig = SamplerConfig(topK = 64, topP = 0.95, temperature = 0.8),
+            samplerConfig = SamplerConfig(topK = topK, topP = topP, temperature = temperature),
             maxOutputToken = maxOutput,
         )
         return Answer(engine.createConversation(cfg), parts.last)

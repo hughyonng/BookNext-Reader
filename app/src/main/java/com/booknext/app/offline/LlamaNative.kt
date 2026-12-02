@@ -14,6 +14,19 @@ sealed class NativeStatus {
 }
 
 /**
+ * 原来写死在 bn_mt.cpp 里的一组采样参数（混元翻译官方推荐值）。A7 第③项把它们开放成可传参，
+ * 这里是显式默认值：混元翻译（[com.booknext.app.offline.OfflineTranslator]）一直传这组值，
+ * 行为位级不变；Qwen 聊天 / 解读 / AI 读书（[com.booknext.app.localai.LocalLlm]）本轮也先传
+ * 同样的值（历史上就是这组值，只是以前没法改），真正要不要按任务调温度留给后面的 B3。
+ */
+object SamplerDefaults {
+    const val TEMPERATURE = 0.7f
+    const val TOP_K = 20
+    const val TOP_P = 0.6f
+    const val REPEAT_PENALTY = 1.05f
+}
+
+/**
  * libbnmt.so 的 JNI 声明（实现在 app/src/main/cpp/bn_mt.cpp）。
  * 只在真正要翻译时才加载原生库；加载前先查 CPU，老手机直接返回「不支持」，不会因为非法指令闪退。
  */
@@ -59,15 +72,43 @@ object LlamaNative {
     /** 加载模型，返回句柄；失败抛 RuntimeException（消息是 load_failed / ctx_failed） */
     external fun nativeLoad(path: String, nThreads: Int, nCtx: Int): Long
 
-    /** 按完整提示词生成，返回 UTF-8 字节；失败抛 RuntimeException（too_long / decode_failed / cancelled） */
+    /** 按完整提示词生成，返回 UTF-8 字节；失败抛 RuntimeException（too_long / decode_failed / cancelled）。现在未使用（保留给以后需要非流式结果的场景），采样参数走编译时默认值。 */
     external fun nativeGenerate(handle: Long, prompt: String, maxTokens: Int): ByteArray?
 
     fun interface TokenSink {
         fun onText(bytes: ByteArray)
     }
 
-    /** 流式生成：每累计少量词元，通过 [sink] 返回新增的完整 UTF-8 文本 */
-    external fun nativeGenerateStream(handle: Long, prompt: String, maxTokens: Int, sink: TokenSink)
+    /**
+     * 流式生成（混元翻译用）：每次独立，开头强制清空上下文；每累计少量词元，通过 [sink] 返回新增的
+     * 完整 UTF-8 文本。采样参数由调用方显式传入——翻译要传 [SamplerDefaults] 这组值，保证行为不变。
+     */
+    external fun nativeGenerateStream(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        repeatPenalty: Float,
+        sink: TokenSink,
+    )
+
+    /**
+     * 流式生成（Qwen 聊天 / AI 读书 / 解读用，A7 第②项）：和上面的区别是**不无条件清空上下文**——
+     * 如果这次的完整提示词恰好是「上一轮驻留在 KV 缓存里的内容」的前缀延伸，就只处理新增部分，
+     * 复用已有缓存；对不上时原生层自己会整体退回清空重来，调用方不需要关心。
+     */
+    external fun nativeGenerateChatStream(
+        handle: Long,
+        prompt: String,
+        maxTokens: Int,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        repeatPenalty: Float,
+        sink: TokenSink,
+    )
 
     /** 让正在进行的生成尽快停下 */
     external fun nativeCancel(handle: Long)

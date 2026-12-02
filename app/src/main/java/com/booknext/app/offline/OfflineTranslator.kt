@@ -6,6 +6,8 @@ import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.Prompts
+import com.booknext.app.localai.IdleRelease
+import com.booknext.app.localai.LocalModels
 import com.booknext.app.localai.LocalRuntimeCoordinator
 import com.booknext.app.localai.LocalRuntimeOwner
 import kotlinx.coroutines.CancellationException
@@ -26,8 +28,11 @@ data class OfflineAvailability(val ready: Boolean, val reason: String? = null)
 
 /**
  * 离线翻译引擎：腾讯混元 Hy-MT3 + llama.cpp（libbnmt.so）。
- * 第一次翻译时才加载模型（约几秒），之后常驻，删除模型时释放。长文自动分段，一段一段翻。
+ * 第一次翻译时才加载模型（约几秒），之后常驻；删除模型时释放；空闲一段时间没人用也会自动释放
+ * （A7 第①项，见 [IdleRelease]）。长文自动分段，一段一段翻。
  * 在后台线程跑，协程取消时让原生代码尽快停下；任何错误都转成中文提示，不让 App 闪退。
+ * 每次翻译都独立、互不相关（场景本身要求如此，和 Qwen 聊天场景不一样，见 A7 第②项的设计说明），
+ * 原生层每次都会清空上下文，这里不做改动。
  */
 @Singleton
 class OfflineTranslator @Inject constructor(
@@ -41,6 +46,7 @@ class OfflineTranslator @Inject constructor(
     @Volatile private var handle = 0L
     @Volatile private var loadedId: String? = null
     @Volatile private var activeJob: Job? = null
+    private val idleRelease = IdleRelease(scope) { release() }
 
     init {
         runtimes.register(
@@ -62,6 +68,28 @@ class OfflineTranslator @Inject constructor(
     }
 
     /**
+     * 预热（A7 第①项）：进入阅读页时，如果翻译 / 双语当前选的是混元翻译，提前把模型加载到内存。
+     * 失败只记日志，不提示用户——真正翻译时 [translate] 还会再走一遍正常的加载流程。
+     */
+    fun warmUp() {
+        scope.launch {
+            idleRelease.touch()
+            runtimes.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
+            val av = availability()
+            if (!av.ready) { idleRelease.idle(); return@launch }
+            try {
+                lock.withLock { ensureLoaded() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("BookNext", "混元翻译预热失败（不影响正常使用，真正翻译时还会再试一次）", e)
+            } finally {
+                idleRelease.idle()
+            }
+        }
+    }
+
+    /**
      * 翻译；[onPartial] 不为空时，生成过程中持续回调当前累计译文。
      * 失败返回带中文原因的 Result.failure（取消照常抛 CancellationException）。
      */
@@ -75,33 +103,38 @@ class OfflineTranslator @Inject constructor(
         generationJob?.invokeOnCompletion {
             if (activeJob === generationJob) activeJob = null
         }
-        val av = availability()
-        if (!av.ready) return@withContext Result.failure(IllegalStateException(av.reason))
-        if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("混元翻译不支持译成「${Prompts.langName(target)}」"))
-        val chunks = HyMtPrompt.split(text)
-        if (chunks.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有文字可翻译"))
-        runtimes.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
-        lock.withLock {
-            try {
-                val h = ensureLoaded()
-                val zh = Prompts.isMostlyChinese(text)
-                val parts = ArrayList<String>(chunks.size)
-                for (c in chunks) {
-                    coroutineContext.ensureActiveOrCancel(h)
-                    val done = generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)) { partial ->
-                        onPartial?.invoke(HyMtPrompt.combine(parts, partial))
+        idleRelease.touch()
+        try {
+            val av = availability()
+            if (!av.ready) return@withContext Result.failure(IllegalStateException(av.reason))
+            if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("混元翻译不支持译成「${Prompts.langName(target)}」"))
+            val chunks = HyMtPrompt.split(text)
+            if (chunks.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有文字可翻译"))
+            runtimes.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
+            lock.withLock {
+                try {
+                    val h = ensureLoaded()
+                    val zh = Prompts.isMostlyChinese(text)
+                    val parts = ArrayList<String>(chunks.size)
+                    for (c in chunks) {
+                        coroutineContext.ensureActiveOrCancel(h)
+                        val done = generate(h, HyMtPrompt.fullPrompt(c, target, zh), HyMtPrompt.maxTokensFor(c)) { partial ->
+                            onPartial?.invoke(HyMtPrompt.combine(parts, partial))
+                        }
+                        parts.add(done)
+                        onPartial?.invoke(HyMtPrompt.combine(parts, ""))
                     }
-                    parts.add(done)
-                    onPartial?.invoke(HyMtPrompt.combine(parts, ""))
+                    Result.success(parts.joinToString("\n").trim())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w("BookNext", "离线翻译失败", e)
+                    if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") releaseNow()
+                    Result.failure(IllegalStateException(friendly(e)))
                 }
-                Result.success(parts.joinToString("\n").trim())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.w("BookNext", "离线翻译失败", e)
-                if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") releaseNow()
-                Result.failure(IllegalStateException(friendly(e)))
             }
+        } finally {
+            idleRelease.idle()
         }
     }
 
@@ -119,6 +152,10 @@ class OfflineTranslator @Inject constructor(
                 h,
                 prompt,
                 maxTokens,
+                SamplerDefaults.TEMPERATURE,
+                SamplerDefaults.TOP_K,
+                SamplerDefaults.TOP_P,
+                SamplerDefaults.REPEAT_PENALTY,
                 LlamaNative.TokenSink { bytes ->
                     raw.append(String(bytes, Charsets.UTF_8))
                     val visible = HyMtPrompt.clean(raw.toString())
@@ -139,7 +176,8 @@ class OfflineTranslator @Inject constructor(
         // 内存只做友好提示、不拦截：低于建议值也照样加载，失败时 friendly() 再说明是内存的原因
         lastAvail = availableMemory()
         if (!OfflineModels.memoryEnough(lastAvail, m)) Log.w("BookNext", "离线翻译：可用内存 ${OfflineModel.gbText(lastAvail)} 低于建议值，照样尝试加载")
-        val threads = Runtime.getRuntime().availableProcessors().let { (it / 2).coerceIn(2, 4) }
+        // 线程数策略和本机 AI（Qwen）统一用同一处逻辑（A7 第④项），不再各写各的
+        val threads = LocalModels.llamaThreads(Runtime.getRuntime().availableProcessors())
         handle = LlamaNative.nativeLoad(models.modelFile(m).absolutePath, threads, m.contextTokens)
         loadedId = m.id
         return handle
@@ -157,6 +195,7 @@ class OfflineTranslator @Inject constructor(
 
     /** 释放模型（删除模型、加载失败、内存不够时） */
     fun release() {
+        idleRelease.cancelPending()
         activeJob?.cancel()
         scope.launch { releaseAndWait() }
     }
@@ -172,6 +211,7 @@ class OfflineTranslator @Inject constructor(
     }
 
     private suspend fun releaseAndWait() {
+        idleRelease.cancelPending()
         val job = activeJob
         job?.cancel()
         if (job != null && job !== coroutineContext[Job]) job.join()

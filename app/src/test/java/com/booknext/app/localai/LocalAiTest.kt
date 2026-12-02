@@ -1,5 +1,8 @@
 package com.booknext.app.localai
 
+import com.booknext.app.offline.SamplerDefaults
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.EngineMigration
@@ -228,5 +231,54 @@ class LocalAiTest {
         assertEquals("已经是新值就不动", "local", m("local"))
         assertEquals("local", EngineMigration.aiSource(true))
         assertEquals("cloud", EngineMigration.aiSource(false))
+    }
+
+    // ── A7 第①项：预热之后，空闲自动释放 ──
+    @Test fun idleReleaseShouldReleaseLogic() {
+        assertFalse(IdleRelease.shouldRelease(elapsedMillis = 0))
+        assertFalse(IdleRelease.shouldRelease(elapsedMillis = IdleRelease.DEFAULT_IDLE_MILLIS - 1))
+        assertTrue(IdleRelease.shouldRelease(elapsedMillis = IdleRelease.DEFAULT_IDLE_MILLIS))
+        assertTrue(IdleRelease.shouldRelease(elapsedMillis = IdleRelease.DEFAULT_IDLE_MILLIS + 1000))
+        // 自定义时长
+        assertFalse(IdleRelease.shouldRelease(elapsedMillis = 40, idleMillis = 50))
+        assertTrue(IdleRelease.shouldRelease(elapsedMillis = 50, idleMillis = 50))
+    }
+
+    @Test fun idleReleaseFiresAfterIdleWithoutTouch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        var released = 0
+        val idle = IdleRelease(scope, idleMillis = 30) { released++ }
+        idle.idle()
+        kotlinx.coroutines.delay(100)
+        assertEquals(1, released)
+    }
+
+    @Test fun idleReleaseTouchCancelsPendingRelease() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        var released = 0
+        val idle = IdleRelease(scope, idleMillis = 30) { released++ }
+        idle.idle()
+        kotlinx.coroutines.delay(10)
+        idle.touch()  // 在倒计时触发前「又有新请求进来」，应该取消掉这次倒计时
+        kotlinx.coroutines.delay(60)
+        assertEquals("touch 之后不该再触发释放", 0, released)
+    }
+
+    @Test fun idleReleaseCancelPendingStopsIt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        var released = 0
+        val idle = IdleRelease(scope, idleMillis = 20) { released++ }
+        idle.idle()
+        idle.cancelPending()
+        kotlinx.coroutines.delay(60)
+        assertEquals(0, released)
+    }
+
+    // ── A7 第③项：采样参数从硬编码改成可传参，默认值必须和原来写死的完全一样（行为不变） ──
+    @Test fun samplerDefaultsMatchOriginalHardcodedValues() {
+        assertEquals(0.7f, SamplerDefaults.TEMPERATURE)
+        assertEquals(20, SamplerDefaults.TOP_K)
+        assertEquals(0.6f, SamplerDefaults.TOP_P)
+        assertEquals(1.05f, SamplerDefaults.REPEAT_PENALTY)
     }
 }

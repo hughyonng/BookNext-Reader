@@ -11,6 +11,7 @@ import com.booknext.app.ai.TextGenerator
 import com.booknext.app.offline.LlamaNative
 import com.booknext.app.offline.ModelSizes
 import com.booknext.app.offline.NativeStatus
+import com.booknext.app.offline.SamplerDefaults
 import com.booknext.app.offline.runNativeCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,10 +53,12 @@ data class LocalStatus(
 
 /**
  * 本机 AI（第 3 轮第 8 项）：Gemma 4 走 LiteRT-LM，Qwen3.5 走已有的 llama.cpp，在手机上离线跑。
- * - 第一次用时在后台加载模型（几秒到几十秒），之后常驻；删模型、换模型时释放；
+ * - 第一次用时在后台加载模型（几秒到几十秒），之后常驻；删模型、换模型时释放；空闲一段时间没人用也会自动释放（A7 第①项，见 [IdleRelease]）；
  * - 默认用显卡算；显卡加载失败、或第一次回答还没出字就出错（例如缺 OpenCL 驱动），自动改用处理器重来，并记住，之后直接用处理器；
  * - 内存不够只提示、不拦着；任何错误都转成中文提示，不让 App 闪退；
- * - 所有 LiteRT-LM 调用都在一个专用后台线程上（官方要求）。
+ * - 所有 LiteRT-LM 调用都在一个专用后台线程上（官方要求）；
+ * - Qwen3.5 的多轮对话走 [LlamaNative.nativeGenerateChatStream]，复用上一轮的上下文，不用每轮都重新
+ *   prefill 全部历史（A7 第②项）；采样参数（温度等）本轮开放成可传参，默认值和以前一样（A7 第③项）。
  */
 @Singleton
 class LocalLlm @Inject constructor(
@@ -71,6 +76,7 @@ class LocalLlm @Inject constructor(
     @Volatile private var llamaPath: String? = null
     @Volatile private var activeGenerationJob: Job? = null
     @Volatile private var lastAvail = Long.MAX_VALUE
+    private val idleRelease = IdleRelease(scope) { release() }
 
     private val _status = MutableStateFlow(LocalStatus())
     val status: StateFlow<LocalStatus> = _status
@@ -129,13 +135,46 @@ class LocalLlm @Inject constructor(
         return LocalGenerator(this, label = "本机模型 · ${m.label}", cacheTag = "local/" + m.id)
     }
 
+    /**
+     * 预热（A7 第①项）：进入阅读页时，如果当前页面选的是离线 AI，提前把模型加载到内存，
+     * 不等用户真正提问才加载。失败只记日志，不打断、不提示用户——预热本来就是「做了更好，
+     * 不做也不影响正常使用」，真正提问时 [stream] 还会再走一遍正常的加载流程。
+     */
+    fun warmUp() {
+        scope.launch {
+            idleRelease.touch()
+            runtimes.acquire(LocalRuntimeOwner.LOCAL_AI)
+            val av = availability()
+            if (!av.ready) return@launch
+            val m = model
+            try {
+                lock.withLock {
+                    if (m.backend == LocalBackend.LLAMA_CPP) {
+                        ensureLlamaLoaded(m)
+                    } else {
+                        val preferGpu = settings.localComputeMode.useGpu(m) && !settings.localGpuBroken
+                        ensureLoaded(m, preferGpu = preferGpu)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("BookNext", "本机模型预热失败（不影响正常使用，真正提问时还会再试一次）", e)
+            } finally {
+                idleRelease.idle()
+            }
+        }
+    }
+
     /** 释放模型（删除、换模型、用户关掉本机模型时）；正在生成的回答会先停下 */
     fun release() {
+        idleRelease.cancelPending()
         cancelActiveImmediately()
         scope.launch { closeNow() }
     }
 
     private suspend fun releaseAndWait() {
+        idleRelease.cancelPending()
         val job = activeGenerationJob
         cancelActiveImmediately()
         if (job != null && job !== coroutineContext[Job]) job.join()
@@ -260,7 +299,7 @@ class LocalLlm @Inject constructor(
                 return@withLock
             }
         }
-    }.flowOn(dispatcher)
+    }.onStart { idleRelease.touch() }.onCompletion { idleRelease.idle() }.flowOn(dispatcher)
 
     private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int): Flow<AiChunk> = channelFlow {
         val requestStart = SystemClock.elapsedRealtime()
@@ -291,10 +330,14 @@ class LocalLlm @Inject constructor(
                 lock.withLock {
                     val h = ensureLlamaLoaded(m)
                     runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
-                        LlamaNative.nativeGenerateStream(
+                        LlamaNative.nativeGenerateChatStream(
                             h,
                             QwenChatPrompt.fullPrompt(parts),
                             maxOut,
+                            SamplerDefaults.TEMPERATURE,
+                            SamplerDefaults.TOP_K,
+                            SamplerDefaults.TOP_P,
+                            SamplerDefaults.REPEAT_PENALTY,
                             LlamaNative.TokenSink { bytes ->
                                 raw.append(String(bytes, Charsets.UTF_8))
                                 emitStable()

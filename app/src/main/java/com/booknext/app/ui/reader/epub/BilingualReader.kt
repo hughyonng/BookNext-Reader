@@ -1298,6 +1298,7 @@ class BilingualViewModel @Inject constructor(
             when (c) {
                 is AiChunk.Text -> sb.append(c.text)
                 is AiChunk.Failed -> failure = c.message
+                is AiChunk.Stalled -> Unit
                 AiChunk.Done -> Unit
             }
         }
@@ -1465,6 +1466,7 @@ class BilingualViewModel @Inject constructor(
                             onPartial?.invoke(sb.toString().trim())
                         }
                         is AiChunk.Failed -> failure = c.message
+                        is AiChunk.Stalled -> Unit
                         AiChunk.Done -> Unit
                     }
                 }

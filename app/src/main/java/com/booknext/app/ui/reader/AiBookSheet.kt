@@ -190,6 +190,8 @@ class AiBookViewModel @Inject constructor(
                 when (c) {
                     is AiChunk.Text -> { sb.append(c.text); update(idx) { copy(answer = sb.toString()) } }
                     is AiChunk.Failed -> failed = c
+                    // A1 新增：首字慢的信号，这两处只是跟着滚动条等结果，不需要特别处理
+                    is AiChunk.Stalled -> {}
                     AiChunk.Done -> {}
                 }
             }
@@ -260,6 +262,7 @@ class AiBookViewModel @Inject constructor(
                 when (c) {
                     is AiChunk.Text -> { sb.append(c.text); setTool(tool) { copy(text = sb.toString()) } }
                     is AiChunk.Failed -> failed = c
+                    is AiChunk.Stalled -> {}
                     AiChunk.Done -> {}
                 }
             }

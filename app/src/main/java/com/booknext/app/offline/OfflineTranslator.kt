@@ -8,6 +8,7 @@ import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.Prompts
 import com.booknext.app.localai.IdleRelease
 import com.booknext.app.localai.LocalModels
+import com.booknext.app.ai.RequestLog
 import com.booknext.app.localai.LocalRuntimeCoordinator
 import com.booknext.app.localai.LocalRuntimeOwner
 import kotlinx.coroutines.CancellationException

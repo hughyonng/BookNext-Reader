@@ -280,6 +280,7 @@ class AssistantViewModel @Inject constructor(
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
                 is AiChunk.Failed -> failed = c
+                is AiChunk.Stalled -> {}
                 AiChunk.Done -> {}
             }
         }
@@ -418,6 +419,7 @@ class AssistantViewModel @Inject constructor(
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); upd { copy(answer = sb.toString()) } }
                 is AiChunk.Failed -> failed = c
+                is AiChunk.Stalled -> {}
                 AiChunk.Done -> {}
             }
         }

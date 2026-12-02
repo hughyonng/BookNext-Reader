@@ -28,9 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   发出的 Stalled 信号）整批丢弃，不留痕迹。
  *
  * [AiChunk.Stalled] 是新增的变体：现有三处 `when (c) { is Text ->; is Failed ->; Done -> }`
- * （AiBookSheet/AssistantSheet/BilingualReader 共 6 处）都是语句形式、结果未被使用，Kotlin 对这种形式的
- * sealed when 不要求穷尽，所以老代码不会因为多一种 case 编译失败——它们会安静忽略 Stalled，继续按原样工作；
- * 要不要在界面上显示"还在生成，可以重试或换引擎"是后面的 UI 工作，这一步只负责把信号打出来。
+ * （AiBookSheet/AssistantSheet/BilingualReader 共 6 处）。**自检时的一个错误假设**：最初以为语句形式的
+ * sealed when 不要求穷尽，所以老代码不用改——这是记忆错误，实际编译器在 CI 上直接报错「'when' expression
+ * must be exhaustive」。正确做法（已照做）：6 处都显式加了 `is AiChunk.Stalled -> {}`（或 `Unit`），行为
+ * 是安静忽略，不影响原有逻辑；以后要不要显示"还在生成"提示是另一件事，不在这一步做。
  */
 object RequestGateway
 

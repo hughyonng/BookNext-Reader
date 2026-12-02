@@ -10,7 +10,10 @@ import org.junit.Test
 class AiProvidersTest {
     @Test fun presetsComplete() {
         val ids = AiProviders.ALL.map { it.id }
-        assertEquals(listOf("siliconflow", "deepseek", "zhipu", "qwen", "kimi", "doubao", "ollama", "custom"), ids)
+        assertEquals(listOf(
+            "siliconflow", "deepseek", "zhipu", "qwen", "kimi", "doubao", "ollama",
+            "hunyuan", "stepfun", "mimo", "sensenova", "custom",
+        ), ids)
         assertEquals(ids.size, ids.toSet().size)
         for (p in AiProviders.ALL) {
             if (p.id == "custom") continue
@@ -28,6 +31,16 @@ class AiProvidersTest {
         assertEquals("deepseek-flash", AiProviders.DEEPSEEK.defaultModel)
         assertEquals(AiProviders.KIMI, AiProviders.byId("kimi"))
         assertNull(AiProviders.byId("nope"))
+    }
+
+    // ── 2026-12-02 新增四家（混元/阶跃星辰/小米 MiMo/商汤日日新），核对记录见 AiProvider.kt 头部注释 ──
+    @Test fun newPresetsFieldsCorrect() {
+        assertEquals("https://api.hunyuan.cloud.tencent.com/v1", AiProviders.HUNYUAN.baseUrl)
+        assertEquals("hy4-flash", AiProviders.HUNYUAN.defaultModel)
+        assertEquals("https://api.stepfun.com/v1", AiProviders.STEPFUN.baseUrl)
+        assertEquals("https://api.xiaomimimo.com/v1", AiProviders.MIMO.baseUrl)
+        assertEquals("https://token.sensenova.cn/v1", AiProviders.SENSENOVA.baseUrl)
+        assertEquals("sensenova-6.8-flash-lite", AiProviders.SENSENOVA.defaultModel)
     }
 }
 

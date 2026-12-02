@@ -77,6 +77,17 @@ class AiAssistantViewModel @Inject constructor(
 
     fun keyOf(p: AiProvider): String = settings.key(p.id)
 
+    /** 新增的自定义服务卡片（原来「自定义」只有一个槛位，现在能一直加） */
+    val customProviders: StateFlow<List<AiProvider>> = settings.customProviders
+
+    /** 新增一个自定义服务：填好的数据先存起来并自动选中它，Key 单独存一次 */
+    fun addCustom(name: String, base: String, model: String, key: String): AiProvider {
+        val p = settings.addCustomProvider(name, base, model)
+        if (key.isNotBlank()) settings.saveKey(key)
+        return p
+    }
+    fun removeCustom(id: String) = settings.removeCustomProvider(id)
+
     fun select(p: AiProvider) { settings.selectProvider(p); _status.value = null; _models.value = emptyList() }
     fun saveFields(base: String, model: String, tmodel: String) = settings.save(base, model, tmodel)
     fun saveKey(k: String) = settings.saveKey(k)
@@ -121,6 +132,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     val cacheCount by vm.cacheCount.collectAsState()
     val instructions by vm.instructions.collectAsState()
     val depth by vm.depth.collectAsState()
+    val customProviders by vm.customProviders.collectAsState()
     // 正在编辑的指令：null = 没在编辑；id 为 null = 新建
     var editing by remember { mutableStateOf<Pair<String?, Pair<String, String>>?>(null) }
     val ctx = LocalContext.current
@@ -134,6 +146,8 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     var showKey by remember { mutableStateOf(false) }
     var advanced by remember { mutableStateOf(false) }
     var modelMenu by remember { mutableStateOf(false) }
+    // 新增自定义服务的对话框（点「自定义服务」卡片打开，和「正在选中哪个服务」完全分开）
+    var addingCustom by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(cfg.customPrompt) }
     val p = cfg.provider
 
@@ -151,7 +165,10 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("选择服务（点一张卡片）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AiProviders.ALL.forEach { pr ->
+                // 「自定义服务」这张模板卡片本身不再出现（点一下改成开新增对话框，见下面的「+ 自定义服务」）；
+                // 唯一例外：如果当前选中的正好是这个模板 id（比如从阅读页的快速三步配置那边选了「自定义服务」
+                // 填过一次，走的是旧的单槛位），还是要显示出来，不然没有一张卡片是选中状态，显得像没选
+                (AiProviders.ALL.filter { it.id != AiProviders.CUSTOM.id || it.id == p.id } + customProviders).forEach { pr ->
                     val sel = pr.id == p.id
                     OutlinedCard(
                         onClick = { vm.saveFields(base, model, tmodel); vm.select(pr) },
@@ -164,8 +181,22 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                         }
                     }
                 }
+                // 新增自定义服务的入口：永远排在最后，点一下是打开新增对话框，不是选中它
+                OutlinedCard(
+                    onClick = { addingCustom = true },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.semantics { contentDescription = "新增自定义服务" },
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("自定义服务", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
             if (p.hint.isNotBlank()) Text(p.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (customProviders.any { it.id == p.id })
+                TextButton(onClick = { vm.removeCustom(p.id) }) { Text("删除这个自定义服务", color = MaterialTheme.colorScheme.error) }
 
             if (p.needsKey) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -278,6 +309,15 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             err
         }
     }
+    if (addingCustom) {
+        AddCustomProviderDialog(onDismiss = { addingCustom = false }) { name, base2, model2, key2 ->
+            vm.saveFields(base, model, tmodel) // 先把当前这个服务未保存的改动存好，再切去新的
+            vm.addCustom(name, base2, model2, key2)
+            addingCustom = false
+            advanced = false
+            null
+        }
+    }
 }
 
 /** 新建 / 修改一条指令；[onSave] 返回错误说明（成功返回 null） */
@@ -300,6 +340,45 @@ private fun InstructionDialog(isNew: Boolean, name0: String, prompt0: String, on
             }
         },
         confirmButton = { TextButton(onClick = { error = onSave(name, prompt) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+/**
+ * 新增一个自定义服务（取代原来「自定义」只有一个槛位的问题）：填好名称/地址/模型/Key，
+ * 点「添加」就存成一张新卡片并自动选中；对话框关闭后还能再点「自定义服务」接着加下一个。
+ */
+@Composable
+private fun AddCustomProviderDialog(onDismiss: () -> Unit, onAdd: (String, String, String, String) -> String?) {
+    var name by remember { mutableStateOf("") }
+    var base by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新增自定义服务") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("任何兼容 OpenAI 格式的接口都能加；加完自动选中它，还能再点「自定义服务」接着加下一个。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(value = name, onValueChange = { name = it; error = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("名称（显示在卡片上）") }, placeholder = { Text("例如：混元、阶跃星辰") })
+                OutlinedTextField(value = base, onValueChange = { base = it.trim(); error = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("接口地址") }, placeholder = { Text("到 /v1 为止") })
+                OutlinedTextField(value = model, onValueChange = { model = it.trim(); error = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("模型名") })
+                OutlinedTextField(value = key, onValueChange = { key = it.trim(); error = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API Key") }, visualTransformation = PasswordVisualTransformation())
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (base.isBlank() || model.isBlank()) { error = "接口地址和模型名不能留空"; return@TextButton }
+                error = onAdd(name, base, model, key)
+            }) { Text("添加") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

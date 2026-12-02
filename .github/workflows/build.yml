@@ -47,16 +47,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 安装 JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: 安装 Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
 
@@ -73,7 +73,7 @@ jobs:
 
       - name: 缓存 llama.cpp 源码
         id: llama-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/llama.cpp
           key: llama-src-${{ hashFiles('.github/llama-cpp.ref') }}
@@ -140,7 +140,7 @@ jobs:
 
       - name: 保存测试报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-test-report
           path: app/build/reports/tests/
@@ -173,7 +173,7 @@ jobs:
 
       - name: 上传正式版 APK
         if: env.RELEASE == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: BookNext-apk
           path: out/
@@ -195,7 +195,7 @@ jobs:
           test "$code" = "201"
 
       - name: 上传测试版 APK（虚拟手机用）
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: debug-apk
           path: debug/
@@ -210,17 +210,17 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 下载正式版 APK
         if: env.RELEASE == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: BookNext-apk
           path: out
 
       - name: 下载测试版 APK
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: debug-apk
           path: debug
@@ -249,7 +249,7 @@ jobs:
 
       - name: 保存截图和日志
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: emulator-screens
           path: smoke-out/

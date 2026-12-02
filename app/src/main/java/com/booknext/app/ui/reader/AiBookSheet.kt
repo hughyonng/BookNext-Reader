@@ -53,6 +53,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 
@@ -182,18 +183,25 @@ class AiBookViewModel @Inject constructor(
         val snap = corpus.value
         if (snap == null) { _toast.value = "全文还在准备，请稍等几秒再问"; return }
         val history = _turns.value.filter { !it.loading && it.error == null && it.answer.isNotBlank() }.map { it.question to it.answer }
-        val pool = if (_guard.value) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
-        var excerpts = BookCorpus.search(q, pool, 6)
-        // 追问常常省略主语：搜不到时带上上一个问题再搜一次
-        if (excerpts.isEmpty() && history.isNotEmpty()) excerpts = BookCorpus.search(history.last().first + " " + q, pool, 6)
-        // 还是搜不到（笼统的问题，比如「到目前为止讲了什么？」）：用读到的位置附近、最近读过的几段，回答才有出处可跳
-        if (excerpts.isEmpty()) excerpts = BookCorpus.nearPosition(snap.passages, if (_guard.value) snap.pos else null, 6)
-        val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, _guard.value)
+        val guard = _guard.value
         val idx = _turns.value.size
         val src = _source.value
         val gen = engine.chat(src, feature = "ask_book", bookKey = bookKey())
         _turns.value = _turns.value + AskTurn(q, engine = "${src.label}（${gen.label}）")
         askJob = viewModelScope.launch {
+            // 超长篇问这本书要重新给全书分词打分，放主线程会卡住界面甚至触发系统 ANR
+            // （2026-12-03 真机复现：凡人修仙传读到第1999章时，问这本书点发送后主线程卡在
+            //  BookCorpus.search 里的 ArrayList.contains，5 秒无响应被系统判定 ANR 强制关闭）
+            val excerpts = withContext(Dispatchers.Default) {
+                val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
+                var e = BookCorpus.search(q, pool, 6)
+                // 追问常常省略主语：搜不到时带上上一个问题再搜一次
+                if (e.isEmpty() && history.isNotEmpty()) e = BookCorpus.search(history.last().first + " " + q, pool, 6)
+                // 还是搜不到（笼统的问题，比如「到目前为止讲了什么？」）：用读到的位置附近、最近读过的几段，回答才有出处可跳
+                if (e.isEmpty()) e = BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6)
+                e
+            }
+            val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, guard)
             val sb = StringBuilder()
             var failed: AiChunk.Failed? = null
             gen.stream(msgs).collect { c ->
@@ -242,28 +250,33 @@ class AiBookViewModel @Inject constructor(
         if (snap == null) { _toast.value = "全文还在准备，请稍等几秒"; return }
         val pos = snap.pos
         val guard = _guard.value
-        val read = BookCorpus.readOnly(snap.passages, pos)
-        val material = when (tool) {
-            ReadPrompts.Tool.POINTS -> BookCorpus.chapterMaterial(snap.passages, pos.chapter, if (guard) pos else null, 6000)
-            ReadPrompts.Tool.RECAP -> BookCorpus.recapMaterial(read, 7000)
-            ReadPrompts.Tool.PEOPLE -> BookCorpus.sampleEvenly(if (guard) read else snap.passages, 7000)
-        }
         val chapterTitle = snap.chapterTitle(pos.chapter)
         val scope = when (tool) {
             ReadPrompts.Tool.POINTS -> chapterTitle.ifBlank { "本节" }
             else -> if (tool == ReadPrompts.Tool.PEOPLE && !guard) "全书" else "读到「${chapterTitle.ifBlank { "第 ${pos.chapter + 1} 节" }}」为止"
         }
-        if (material.isEmpty()) {
-            setTool(tool) { ToolUi(error = if (tool == ReadPrompts.Tool.POINTS) "这一节还没有可用的文字" else "还没读到内容，读一会儿再来", scope = scope) }
-            return
-        }
-        val gen = engine.chat(_source.value, feature = "tool_" + tool.key, bookKey = bookKey())
-        // 位置按 10% 一档：读了一点点不必重新生成
-        val bucket = (pos.progression * 10).toInt()
-        val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag, PromptVersions.TOOL)
+        val src = _source.value
         toolJobs[tool.key]?.cancel()
         setTool(tool) { ToolUi(loading = true, scope = scope) }
         toolJobs[tool.key] = viewModelScope.launch {
+            // 超长篇取材料（尤其前情提要/人物关系要在全书段落里抽样）放主线程同样会卡界面触发 ANR，
+            // 和问这本书是同一类问题，挪到后台线程；参见上面 ask() 的说明
+            val material = withContext(Dispatchers.Default) {
+                val read = BookCorpus.readOnly(snap.passages, pos)
+                when (tool) {
+                    ReadPrompts.Tool.POINTS -> BookCorpus.chapterMaterial(snap.passages, pos.chapter, if (guard) pos else null, 6000)
+                    ReadPrompts.Tool.RECAP -> BookCorpus.recapMaterial(read, 7000)
+                    ReadPrompts.Tool.PEOPLE -> BookCorpus.sampleEvenly(if (guard) read else snap.passages, 7000)
+                }
+            }
+            if (material.isEmpty()) {
+                setTool(tool) { ToolUi(error = if (tool == ReadPrompts.Tool.POINTS) "这一节还没有可用的文字" else "还没读到内容，读一会儿再来", scope = scope) }
+                return@launch
+            }
+            val gen = engine.chat(src, feature = "tool_" + tool.key, bookKey = bookKey())
+            // 位置按 10% 一档：读了一点点不必重新生成
+            val bucket = (pos.progression * 10).toInt()
+            val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag, PromptVersions.TOOL)
             if (!force) cache.get(key)?.let { setTool(tool) { ToolUi(text = it, fromCache = true, scope = scope) }; return@launch }
             val msgs = ReadPrompts.toolMessages(tool, title, author, chapterTitle, material)
             val sb = StringBuilder()

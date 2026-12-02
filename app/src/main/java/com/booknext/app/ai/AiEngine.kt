@@ -55,10 +55,23 @@ class AiEngine @Inject constructor(
      * 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器。
      * [feature]（A1 统一请求网关用）标识这次是哪个场景，例如 "explain"/"ask_book"/"tool_points"；
      * 不关心网关记录的调用点可以不传，默认空字符串，网关仍会记录但 feature 列是空的。
+     * A2/A3：先过"这本书"的 AI 策略闸门（只管 AI 读书/解读这两类调用——翻译/双语对照走 translator()，不经过这里，
+     * 不受这本书策略影响）。被挡住时和"没配置好"走同一条路径（UnavailableGenerator，仍会被网关记录），
+     * 不自动换成另一个来源。
      */
     fun chat(src: AiSource, feature: String = "", bookKey: String = ""): TextGenerator {
+        val policy = settings.bookPolicy(bookKey)
+        val inner = if (policy.blocks(src)) UnavailableGenerator(bookPolicyBlockedReason(policy, src)) else chatInner(src)
+        return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
+    }
+
+    /**
+     * 按来源选生成器的原始逻辑（不带本书策略闸门、不接网关）。[chat] 和 [translator] 的离线/未配置回退
+     * 都基于它——[translator] 不该受本书策略影响（范围只管 AI 读书/解读），所以它绕过 [chat] 直接用这个。
+     */
+    private fun chatInner(src: AiSource): TextGenerator {
         val cfg = settings.config.value
-        val inner = if (src == AiSource.LOCAL) {
+        return if (src == AiSource.LOCAL) {
             val av = local.availability()
             if (av.ready) local.generator() else UnavailableGenerator(av.reason ?: "离线 AI 还不能用")
         } else if (!cfg.cloudUsable) {
@@ -71,13 +84,22 @@ class AiEngine @Inject constructor(
                 cacheTag = cfg.provider.id + "/" + cfg.model,
             )
         }
-        return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
+    }
+
+    /** A3：这本书的策略挡住这个来源时给的原因文案，和 UI 上"去修改本书策略"的入口对应 */
+    private fun bookPolicyBlockedReason(policy: BookAiPolicy, src: AiSource): String = when (policy) {
+        BookAiPolicy.LOCAL_ONLY -> "这本书已设置为「仅本机」，不能用在线 AI；可以在上面换成离线 AI，或把本书 AI 策略改回「跟随全局」"
+        BookAiPolicy.OFF -> "这本书已关闭 AI；可以在上面把本书 AI 策略改回「跟随全局」或「仅本机」"
+        BookAiPolicy.FOLLOW_GLOBAL -> "" // 不会走到这里：FOLLOW_GLOBAL.blocks() 总是 false
     }
 
     /** AI 翻译 / 查词用的生成器：在线 AI 可以单独选一个翻译模型；离线 AI 和解读用同一个本机模型 */
     fun translator(src: AiSource, feature: String = "", bookKey: String = ""): TextGenerator {
         val cfg = settings.config.value
-        if (src == AiSource.LOCAL || !cfg.cloudUsable) return chat(src, feature, bookKey)
+        if (src == AiSource.LOCAL || !cfg.cloudUsable) {
+            val inner = chatInner(src)
+            return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
+        }
         val m = cfg.effectiveTranslateModel
         val inner = CloudGenerator(
             client,

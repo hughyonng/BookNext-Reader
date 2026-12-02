@@ -277,3 +277,27 @@ class AiNetTest {
         assertTrue(runCatching { AiNet.normalizeBase("  ") }.exceptionOrNull() is AiException)
     }
 }
+
+/** A3：每本书的 AI 策略——纯逻辑，不依赖 Context/SharedPreferences（存取部分在 AiSettings，走设备真机验证） */
+class BookAiPolicyTest {
+    @Test fun followGlobalNeverBlocks() {
+        assertFalse(BookAiPolicy.FOLLOW_GLOBAL.blocks(AiSource.CLOUD))
+        assertFalse(BookAiPolicy.FOLLOW_GLOBAL.blocks(AiSource.LOCAL))
+    }
+
+    @Test fun localOnlyBlocksCloudOnly() {
+        assertTrue(BookAiPolicy.LOCAL_ONLY.blocks(AiSource.CLOUD))
+        assertFalse(BookAiPolicy.LOCAL_ONLY.blocks(AiSource.LOCAL))
+    }
+
+    @Test fun offBlocksEverything() {
+        assertTrue(BookAiPolicy.OFF.blocks(AiSource.CLOUD))
+        assertTrue(BookAiPolicy.OFF.blocks(AiSource.LOCAL))
+    }
+
+    @Test fun ofRoundTripsAndFallsBackToFollowGlobal() {
+        for (p in BookAiPolicy.entries) assertEquals(p, BookAiPolicy.of(p.key))
+        assertEquals(BookAiPolicy.FOLLOW_GLOBAL, BookAiPolicy.of(null))
+        assertEquals(BookAiPolicy.FOLLOW_GLOBAL, BookAiPolicy.of("garbage"))
+    }
+}

@@ -35,6 +35,7 @@ import com.booknext.app.ai.AiEngine
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.BookCorpus
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.CiteRef
@@ -116,6 +117,14 @@ class AiBookViewModel @Inject constructor(
     /** AI 读书选的 AI 引擎（在线 AI / 离线 AI，记住上次的） */
     private val _source = MutableStateFlow(AiSource.of(settings.bookSource))
     val source: StateFlow<AiSource> = _source
+    /** A3：这本书的 AI 策略（跟随全局 / 仅本机 / 关闭 AI），和解读页各记各的全局引擎不同，这个是按书记的 */
+    private val _bookPolicy = MutableStateFlow(BookAiPolicy.FOLLOW_GLOBAL)
+    val bookPolicy: StateFlow<BookAiPolicy> = _bookPolicy
+
+    fun setBookPolicy(p: BookAiPolicy) {
+        settings.setBookPolicy(bookKey(), p)
+        _bookPolicy.value = p
+    }
 
     /** 换 AI 引擎：记住选择；章节工具的结果清掉，按新的引擎重新生成（换回来时上次的结果从本机缓存里直接出来） */
     fun setSource(s: AiSource) {
@@ -140,6 +149,7 @@ class AiBookViewModel @Inject constructor(
         }
         this.bookId = bookId; this.title = title; this.author = author
         _source.value = AiSource.of(settings.bookSource)
+        _bookPolicy.value = settings.bookPolicy(bookKey())
         viewModelScope.launch { _saved.value = chats.load(bookKey()) }
     }
 
@@ -387,6 +397,7 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
     val toast by vm.toast.collectAsState()
     val src by vm.source.collectAsState()
     val cfg by vm.config.collectAsState()
+    val bookPolicy by vm.bookPolicy.collectAsState()
     val usable = cfg.usable(src)
     LaunchedEffect(toast) { toast?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.consumeToast() } }
     // 和阅读助手一样：卡片一打开就是固定高度（内容占满卡片，在里面滚动），先停在半屏，随时能拖到全屏，
@@ -418,8 +429,18 @@ fun AiBookSheet(vm: AiBookViewModel, onDismiss: () -> Unit, onOpenAiSettings: ()
             // AI 引擎：页签下面、开关上面（第八批草图 ③），四个页签共用
             Spacer(Modifier.height(6.dp))
             AiSourceRow(src, cfg, "AI 读书用的 AI 引擎") { vm.setSource(it) }
+            BookAiPolicyRow(bookPolicy) { vm.setBookPolicy(it) }
             Spacer(Modifier.height(4.dp))
             when {
+                bookPolicy.blocks(src) -> {
+                    // A3：这本书的策略挡住了，和"没配置好"分开提示；没有可点的按钮——改策略的入口就在上面那一行
+                    val title = if (bookPolicy == BookAiPolicy.OFF) "这本书已关闭 AI" else "这本书已设置为「仅本机」"
+                    val body = if (bookPolicy == BookAiPolicy.OFF) "问这本书、章节工具都不可用；可以在上面把本书 AI 策略改回「跟随全局」或「仅本机」。"
+                        else "不能用在线 AI；可以在上面换成离线 AI，或把本书 AI 策略改回「跟随全局」。"
+                    EngineNotReadyCard(title, body)
+                    Spacer(Modifier.height(24.dp))
+                    return@Column
+                }
                 !usable && src == AiSource.CLOUD -> {
                     Text("在线 AI 还没连接：连接你自己的在线 AI 服务后，就能问这本书、看本章要点和前情提要；也可以在上面换成离线 AI。",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

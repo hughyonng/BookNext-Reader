@@ -44,6 +44,7 @@ import com.booknext.app.ai.AiInstruction
 import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
+import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.ChatMessage
@@ -165,6 +166,14 @@ class AssistantViewModel @Inject constructor(
     /** 解读页选的 AI 引擎（在线 AI / 离线 AI，记住上次的） */
     private val _exSource = MutableStateFlow(AiSource.of(settings.explainSource))
     val exSource: StateFlow<AiSource> = _exSource
+    /** A3：这本书的 AI 策略（跟随全局 / 仅本机 / 关闭 AI）；AI 读书页也有同一个值（按书记，不按功能记） */
+    private val _bookPolicy = MutableStateFlow(BookAiPolicy.FOLLOW_GLOBAL)
+    val bookPolicy: StateFlow<BookAiPolicy> = _bookPolicy
+
+    fun setBookPolicy(p: BookAiPolicy) {
+        settings.setBookPolicy(bookId, p)
+        _bookPolicy.value = p
+    }
 
     private var bookId = ""
     private var bookTitle = ""
@@ -185,6 +194,7 @@ class AssistantViewModel @Inject constructor(
         _depth.value = ExplainDepth.of(settings.explainDepth)
         _trEngine.value = TrEngine.of(settings.engine)
         _exSource.value = AiSource.of(settings.explainSource)
+        _bookPolicy.value = settings.bookPolicy(bookId)
         _payload.value = p
         _tab.value = startTab
         val c0 = config.value
@@ -313,7 +323,7 @@ class AssistantViewModel @Inject constructor(
      */
     private suspend fun onlineTranslate(text: String, target: String, force: Boolean): String? {
         val pref = online.preferred
-        val key = AiCacheKeys.of("translate", text, target, "online/" + pref.key)
+        val key = AiCacheKeys.of("translate", text, target, "online/" + pref.key, PromptVersions.TRANSLATE)
         if (!force) cache.get(key)?.let {
             _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true, service = pref.label)
             return null
@@ -321,7 +331,7 @@ class AssistantViewModel @Inject constructor(
         val r = online.translate(text, target)
         if (!r.success) return r.error
         _tr.value = _tr.value.copy(text = r.text, loading = false, service = r.service.label, note = r.note)
-        cache.put(AiCacheKeys.of("translate", text, target, "online/" + r.service.key), "translate", r.text)
+        cache.put(AiCacheKeys.of("translate", text, target, "online/" + r.service.key, PromptVersions.TRANSLATE), "translate", r.text)
         android.util.Log.i("BookNext", "阅读助手：通用翻译用了${r.service.label}" + (r.note?.let { "（$it）" } ?: ""))
         return null
     }
@@ -592,7 +602,9 @@ fun AssistantSheet(
             Spacer(Modifier.height(10.dp))
             // 解读页：先选好用谁（在线 AI / 离线 AI），再生成；放在最上面（第八批草图 ②）
             if (tab == "explain") {
+                val bookPolicy by vm.bookPolicy.collectAsState()
                 AiSourceRow(exSource, cfg, "解读用的 AI 引擎") { vm.setExplainSource(it) }
+                BookAiPolicyRow(bookPolicy) { vm.setBookPolicy(it) }
                 Spacer(Modifier.height(8.dp))
             }
             QuoteBlock(p.text)
@@ -801,15 +813,39 @@ fun AiSourceRow(selected: AiSource, cfg: AiConfig, desc: String, onSelect: (AiSo
     }
 }
 
+/**
+ * A3：这本书的 AI 策略（跟随全局 / 仅本机 / 关闭 AI）。只在 AI 读书、解读两处显示——范围见 [BookAiPolicy] 的注释。
+ * 和 [AiSourceRow] 放在一起但各自独立：换这本书的策略不会改全局的「AI 引擎」选择，反过来也一样。
+ */
+@Composable
+fun BookAiPolicyRow(policy: BookAiPolicy, onSelect: (BookAiPolicy) -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("这本书的 AI：", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            TextButton(onClick = { menuOpen = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.semantics { contentDescription = "这本书的 AI 策略：${policy.label}" }) {
+                Text(policy.label, style = MaterialTheme.typography.labelSmall)
+                Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                BookAiPolicy.entries.forEach { opt ->
+                    DropdownMenuItem(text = { Text(opt.label) }, onClick = { menuOpen = false; onSelect(opt) })
+                }
+            }
+        }
+    }
+}
+
 /** 选中的引擎还没配好（离线 AI / 混元翻译的模型没下载）时的引导卡片 */
 @Composable
-fun EngineNotReadyCard(title: String, body: String, button: String, onClick: () -> Unit) {
+fun EngineNotReadyCard(title: String, body: String, button: String? = null, onClick: (() -> Unit)? = null) {
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics { contentDescription = title }) {
         Column(Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(body, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onClick) { Text(button) }
+            if (button != null && onClick != null) TextButton(onClick = onClick) { Text(button) }
         }
     }
 }
@@ -834,8 +870,17 @@ private fun ExplainPage(
     val kind by vm.kind.collectAsState()
     val instructions by vm.instructions.collectAsState()
     val src by vm.exSource.collectAsState()
+    val bookPolicy by vm.bookPolicy.collectAsState()
     val ctx = LocalContext.current
     // 选中的那一类还没配好：在线 AI 显示三步配置，离线 AI 显示去下载（不自动换成另一类）
+    if (bookPolicy.blocks(src)) {
+        // A3：这本书的策略挡住了，和"没配置好"分开提示；没有可点的按钮——改策略的入口就在上面那一行
+        val title = if (bookPolicy == BookAiPolicy.OFF) "这本书已关闭 AI" else "这本书已设置为「仅本机」"
+        val body = if (bookPolicy == BookAiPolicy.OFF) "解读不可用；可以在上面把本书 AI 策略改回「跟随全局」或「仅本机」。"
+            else "不能用在线 AI；可以在上面换成离线 AI，或把本书 AI 策略改回「跟随全局」。"
+        EngineNotReadyCard(title, body)
+        return
+    }
     if (!cfg.usable(src)) {
         if (src == AiSource.CLOUD) QuickSetup(vm, onOpenAiSettings)
         else EngineNotReadyCard("离线 AI 还没准备好",

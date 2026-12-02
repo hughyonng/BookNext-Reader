@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -310,6 +311,19 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("depth", null)
             ?: if (prefs.getString("detail", "medium") == "detailed") "detailed" else "brief"
         set(v) { prefs.edit().putString("depth", v).apply() }
+
+    // ── A3：每本书的 AI 策略（只管 AI 读书 / 解读，范围见 BookAiPolicy 注释）──
+    /** 按书的键做 SHA-1 哈希存键名，和 AiChatStore 存对话记录的方式一致，不需要新建数据库表 */
+    private fun bookPolicyPrefKey(bookKey: String): String =
+        "book_policy." + MessageDigest.getInstance("SHA-1").digest(bookKey.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    fun bookPolicy(bookKey: String): BookAiPolicy =
+        if (bookKey.isBlank()) BookAiPolicy.FOLLOW_GLOBAL else BookAiPolicy.of(prefs.getString(bookPolicyPrefKey(bookKey), null))
+
+    fun setBookPolicy(bookKey: String, policy: BookAiPolicy) {
+        if (bookKey.isBlank()) return
+        prefs.edit().putString(bookPolicyPrefKey(bookKey), policy.key).apply()
+    }
 
     companion object {
         const val PREFS = "ai_assistant"

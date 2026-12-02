@@ -51,32 +51,40 @@ class AiEngine @Inject constructor(
     /** 这一类现在能不能用（在线看配置是否齐全，离线看模型是否下载好；都不保证一定成功） */
     fun usable(src: AiSource): Boolean = settings.config.value.usable(src)
 
-    /** 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器 */
-    fun chat(src: AiSource): TextGenerator {
+    /**
+     * 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器。
+     * [feature]（A1 统一请求网关用）标识这次是哪个场景，例如 "explain"/"ask_book"/"tool_points"；
+     * 不关心网关记录的调用点可以不传，默认空字符串，网关仍会记录但 feature 列是空的。
+     */
+    fun chat(src: AiSource, feature: String = "", bookKey: String = ""): TextGenerator {
         val cfg = settings.config.value
-        if (src == AiSource.LOCAL) {
+        val inner = if (src == AiSource.LOCAL) {
             val av = local.availability()
-            return if (av.ready) local.generator() else UnavailableGenerator(av.reason ?: "离线 AI 还不能用")
+            if (av.ready) local.generator() else UnavailableGenerator(av.reason ?: "离线 AI 还不能用")
+        } else if (!cfg.cloudUsable) {
+            UnavailableGenerator("在线 AI 还没连接：请在「我的 → 设置 → AI 助手」里连接你自己的 AI 服务，或改用离线 AI")
+        } else {
+            CloudGenerator(
+                client,
+                AiClient.Target(cfg.baseUrl, settings.key(), cfg.model),
+                label = "${cfg.provider.name} · ${cfg.model}",
+                cacheTag = cfg.provider.id + "/" + cfg.model,
+            )
         }
-        if (!cfg.cloudUsable) return UnavailableGenerator("在线 AI 还没连接：请在「我的 → 设置 → AI 助手」里连接你自己的 AI 服务，或改用离线 AI")
-        return CloudGenerator(
-            client,
-            AiClient.Target(cfg.baseUrl, settings.key(), cfg.model),
-            label = "${cfg.provider.name} · ${cfg.model}",
-            cacheTag = cfg.provider.id + "/" + cfg.model,
-        )
+        return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
     }
 
     /** AI 翻译 / 查词用的生成器：在线 AI 可以单独选一个翻译模型；离线 AI 和解读用同一个本机模型 */
-    fun translator(src: AiSource): TextGenerator {
+    fun translator(src: AiSource, feature: String = "", bookKey: String = ""): TextGenerator {
         val cfg = settings.config.value
-        if (src == AiSource.LOCAL || !cfg.cloudUsable) return chat(src)
+        if (src == AiSource.LOCAL || !cfg.cloudUsable) return chat(src, feature, bookKey)
         val m = cfg.effectiveTranslateModel
-        return CloudGenerator(
+        val inner = CloudGenerator(
             client,
             AiClient.Target(cfg.baseUrl, settings.key(), m),
             label = "${cfg.provider.name} · $m",
             cacheTag = cfg.provider.id + "/" + m,
         )
+        return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
     }
 }

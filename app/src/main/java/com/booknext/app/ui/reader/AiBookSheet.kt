@@ -41,6 +41,7 @@ import com.booknext.app.ai.CiteRef
 import com.booknext.app.ai.MiniJson
 import com.booknext.app.ai.Passage
 import com.booknext.app.ai.ReadPrompts
+import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.repository.AnnotationRepository
@@ -180,7 +181,7 @@ class AiBookViewModel @Inject constructor(
         val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, _guard.value)
         val idx = _turns.value.size
         val src = _source.value
-        val gen = engine.chat(src)
+        val gen = engine.chat(src, feature = "ask_book", bookKey = bookKey())
         _turns.value = _turns.value + AskTurn(q, engine = "${src.label}（${gen.label}）")
         askJob = viewModelScope.launch {
             val sb = StringBuilder()
@@ -244,10 +245,10 @@ class AiBookViewModel @Inject constructor(
             setTool(tool) { ToolUi(error = if (tool == ReadPrompts.Tool.POINTS) "这一节还没有可用的文字" else "还没读到内容，读一会儿再来", scope = scope) }
             return
         }
-        val gen = engine.chat(_source.value)
+        val gen = engine.chat(_source.value, feature = "tool_" + tool.key, bookKey = bookKey())
         // 位置按 10% 一档：读了一点点不必重新生成
         val bucket = (pos.progression * 10).toInt()
-        val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag)
+        val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag, PromptVersions.TOOL)
         toolJobs[tool.key]?.cancel()
         setTool(tool) { ToolUi(loading = true, scope = scope) }
         toolJobs[tool.key] = viewModelScope.launch {

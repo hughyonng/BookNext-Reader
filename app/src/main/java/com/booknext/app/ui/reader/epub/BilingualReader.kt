@@ -8,6 +8,7 @@ import com.booknext.app.ai.AiCache
 import com.booknext.app.ai.AiCacheKeys
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.MiniJson
@@ -1290,7 +1291,7 @@ class BilingualViewModel @Inject constructor(
     ): String {
         notReady(engine)?.let { throw IllegalStateException(it) }
         val source = if (engine == TrEngine.LOCAL) AiSource.LOCAL else AiSource.CLOUD
-        val gen = aiEngine.translator(source)
+        val gen = aiEngine.translator(source, feature = "bilingual", bookKey = bookId)
         val sb = StringBuilder()
         var failure: String? = null
         gen.stream(messages).collect { c ->
@@ -1351,6 +1352,7 @@ class BilingualViewModel @Inject constructor(
             prepared.paragraph.text,
             prepared.target,
             engine.key + "/" + prepared.tag,
+            PromptVersions.BILINGUAL,
         )
         return cache.get(key)
     }
@@ -1362,6 +1364,7 @@ class BilingualViewModel @Inject constructor(
             prepared.paragraph.text,
             prepared.target,
             engine.key + "/" + prepared.tag,
+            PromptVersions.BILINGUAL,
         )
         cache.put(key, "bilingual", out)
         if (bookId.isBlank()) return
@@ -1446,13 +1449,13 @@ class BilingualViewModel @Inject constructor(
                 )
             }.getOrNull()?.translation?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        val key = AiCacheKeys.of("bilingual", text, target, engine.key + "/" + tag)
+        val key = AiCacheKeys.of("bilingual", text, target, engine.key + "/" + tag, PromptVersions.BILINGUAL)
         if (!force) cache.get(key)?.let { return it }
         notReady(engine)?.let { throw IllegalStateException(it) }
         val out = when (engine) {
             TrEngine.CLOUD, TrEngine.LOCAL -> {
                 val source = if (engine == TrEngine.LOCAL) AiSource.LOCAL else AiSource.CLOUD
-                val gen = aiEngine.translator(source)
+                val gen = aiEngine.translator(source, feature = "bilingual", bookKey = bookId)
                 val sb = StringBuilder()
                 var failure: String? = null
                 gen.stream(Prompts.translateMessages(text, target)).collect { c ->
@@ -1468,7 +1471,9 @@ class BilingualViewModel @Inject constructor(
                 failure?.takeIf { sb.isEmpty() }?.let { throw IllegalStateException(it) }
                 sb.toString().trim()
             }
-            TrEngine.HUNYUAN -> offline.translate(text, target, onPartial).getOrThrow()
+            TrEngine.HUNYUAN -> offline.translate(
+                text, target, feature = "bilingual", bookKey = bookId, onPartial = onPartial,
+            ).getOrThrow()
             TrEngine.GENERAL -> online.translate(text, target).let {
                 if (!it.success) throw IllegalStateException(it.error)
                 it.text

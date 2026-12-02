@@ -50,6 +50,7 @@ import com.booknext.app.ai.ChatMessage
 import com.booknext.app.ai.ContentKind
 import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.Prompts
+import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.remote.OnlineTranslator
@@ -269,8 +270,8 @@ class AssistantViewModel @Inject constructor(
     private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, src: AiSource, force: Boolean): String? {
         val kind = if (lookup) "lookup" else "translate"
         // 在线 AI 可以单独选翻译模型；离线 AI 用设置里选好的本机模型
-        val gen = aiEngine.translator(src)
-        val key = AiCacheKeys.of(kind, text, target, gen.cacheTag)
+        val gen = aiEngine.translator(src, feature = kind, bookKey = bookId)
+        val key = AiCacheKeys.of(kind, text, target, gen.cacheTag, if (lookup) PromptVersions.LOOKUP else PromptVersions.TRANSLATE)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
         val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
         val sb = StringBuilder()
@@ -293,9 +294,9 @@ class AssistantViewModel @Inject constructor(
 
     /** 混元翻译（离线）；成功返回 null，失败返回原因 */
     private suspend fun offlineTranslate(text: String, target: String, force: Boolean): String? {
-        val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id)
+        val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id, PromptVersions.TRANSLATE)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
-        return offline.translate(text, target) { partial ->
+        return offline.translate(text, target, feature = "translate", bookKey = bookId) { partial ->
             _tr.value = _tr.value.copy(text = partial, loading = true)
         }.fold(
             onSuccess = { out ->
@@ -328,7 +329,7 @@ class AssistantViewModel @Inject constructor(
     private fun bookCtx(p: SelectionPayload) = Prompts.BookCtx(bookTitle, bookAuthor, p.chapter, p.before, p.paragraph)
 
     private fun explainKey(p: SelectionPayload, cfg: AiConfig, kind: ContentKind, depth: ExplainDepth, tag: String) =
-        AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag)
+        AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag, PromptVersions.EXPLAIN)
 
     /** 解读页换 AI 引擎：记住选择；这一段马上用新的引擎重新解读（换回来时上次的结果从本机缓存里直接出来） */
     fun setExplainSource(s: AiSource) {
@@ -363,7 +364,7 @@ class AssistantViewModel @Inject constructor(
         val msgs = ReadPrompts.explainMessages(p.text, bookCtx(p), kind, depth, cfg.customPrompt)
         _turns.value = listOf(ExplainTurn("解读"))
         turnInputs.clear(); turnInputs.add(msgs)
-        val gen = aiEngine.chat(_exSource.value)
+        val gen = aiEngine.chat(_exSource.value, feature = "explain", bookKey = bookId)
         exJob = viewModelScope.launch {
             val key = explainKey(p, cfg, kind, depth, gen.cacheTag)
             if (!regenerate) cache.get(key)?.let {
@@ -408,7 +409,7 @@ class AssistantViewModel @Inject constructor(
     }
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
-        val gen = aiEngine.chat(_exSource.value)
+        val gen = aiEngine.chat(_exSource.value, feature = "explain", bookKey = bookId)
         android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，${gen.label}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null

@@ -92,10 +92,14 @@ class OfflineTranslator @Inject constructor(
     /**
      * 翻译；[onPartial] 不为空时，生成过程中持续回调当前累计译文。
      * 失败返回带中文原因的 Result.failure（取消照常抛 CancellationException）。
+     * [feature]/[bookKey]（A1 统一请求网关用）：标识这次是翻译页还是双语对照；不传时网关记录里这两列是空的，
+     * 不影响翻译本身的行为。
      */
     suspend fun translate(
         text: String,
         target: String,
+        feature: String = "",
+        bookKey: String = "",
         onPartial: ((String) -> Unit)? = null,
     ): Result<String> = withContext(Dispatchers.Default) {
         val generationJob = coroutineContext[Job]
@@ -104,12 +108,20 @@ class OfflineTranslator @Inject constructor(
             if (activeJob === generationJob) activeJob = null
         }
         idleRelease.touch()
+        val record = if (feature.isNotBlank()) RequestLog.start(feature, bookKey, "混元翻译 · " + model.label, "hunyuan/" + model.id) else null
+        // 三处提前返回也要把记录收尾，不然这条记录会一直停在"进行中"，留在环形缓冲里一直占位。
+        fun failEarly(msg: String): Result<String> {
+            record?.let { RequestLog.finish(it, "failed", msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
         try {
             val av = availability()
-            if (!av.ready) return@withContext Result.failure(IllegalStateException(av.reason))
-            if (!HyMtPrompt.supports(target)) return@withContext Result.failure(IllegalArgumentException("混元翻译不支持译成「${Prompts.langName(target)}」"))
+            if (!av.ready) return@withContext failEarly(av.reason ?: "混元翻译还不能用")
+            if (!HyMtPrompt.supports(target)) {
+                return@withContext failEarly("混元翻译不支持译成「${Prompts.langName(target)}」")
+            }
             val chunks = HyMtPrompt.split(text)
-            if (chunks.isEmpty()) return@withContext Result.failure(IllegalArgumentException("没有文字可翻译"))
+            if (chunks.isEmpty()) return@withContext failEarly("没有文字可翻译")
             runtimes.acquire(LocalRuntimeOwner.OFFLINE_TRANSLATION)
             lock.withLock {
                 try {
@@ -124,13 +136,18 @@ class OfflineTranslator @Inject constructor(
                         parts.add(done)
                         onPartial?.invoke(HyMtPrompt.combine(parts, ""))
                     }
-                    Result.success(parts.joinToString("\n").trim())
+                    val joined = parts.joinToString("\n").trim()
+                    record?.let { RequestLog.finish(it, "done", gotText = joined.isNotEmpty()) }
+                    Result.success(joined)
                 } catch (e: CancellationException) {
+                    record?.let { RequestLog.finish(it, "cancelled") }
                     throw e
                 } catch (e: Throwable) {
                     Log.w("BookNext", "离线翻译失败", e)
                     if (e is OutOfMemoryError || e.message == "load_failed" || e.message == "ctx_failed") releaseNow()
-                    Result.failure(IllegalStateException(friendly(e)))
+                    val msg = friendly(e)
+                    record?.let { RequestLog.finish(it, "failed", msg) }
+                    Result.failure(IllegalStateException(msg))
                 }
             }
         } finally {

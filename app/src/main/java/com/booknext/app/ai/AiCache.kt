@@ -46,12 +46,13 @@ interface AiCacheDao {
 
 object AiCacheKeys {
     /**
-     * 缓存键 = 「选中文字 + 模式 + 目标语言 + 模型（或引擎）」的 SHA-256。
+     * 缓存键 = 「选中文字 + 模式 + 目标语言 + 模型（或引擎）+ 提示词版本」的 SHA-256（A6：加了提示词版本，
+     * 以后改提示词措辞就在 [PromptVersions] 里自增对应版本号，旧缓存自动不命中，不用再靠改 kind 字符串）。
      * 文字先去掉首尾空白、把连续空白合成一个，避免多选一个空格就算不同内容。
      */
-    fun of(kind: String, text: String, target: String, model: String): String {
+    fun of(kind: String, text: String, target: String, model: String, promptVersion: Int = 1): String {
         val norm = text.trim().replace(Regex("\\s+"), " ")
-        val raw = listOf(kind, target, model.trim(), norm).joinToString("\u0001")
+        val raw = listOf(kind, target, model.trim(), promptVersion.toString(), norm).joinToString("\u0001")
         val d = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return d.joinToString("") { "%02x".format(it) }
     }

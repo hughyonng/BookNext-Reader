@@ -32,6 +32,10 @@ sealed class AiChunk {
     data object Done : AiChunk()
     /** 中途出错：[partial] = 已经收到了一部分 */
     data class Failed(val message: String, val partial: Boolean) : AiChunk()
+    /** A1：首块文字等了 [elapsedMs] 还没到，不是失败，只是"还在等"的信号；旧的 `when` 语句块会安静
+     *  忽略这个新 case（Kotlin 对语句形式的 sealed when 不要求穷尽），需要显示"重试/换引擎"提示的
+     *  页面可以在之后接入它。 */
+    data class Stalled(val elapsedMs: Long) : AiChunk()
 }
 
 /** 中文错误信息：Key 不对、额度用完、地址打不开、模型名不对、超时、被限流 */

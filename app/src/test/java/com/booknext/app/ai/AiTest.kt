@@ -220,6 +220,9 @@ class AiCacheKeysTest {
         assertNotEquals(a, AiCacheKeys.of("translate", "Hello world", "zh-CN", "m2"))
         assertNotEquals(a, AiCacheKeys.of("lookup", "Hello world", "zh-CN", "m1"))
         assertEquals(64, a.length)
+        // A6：不传提示词版本时默认 1，和显式传 1 结果完全一样（老缓存不会无故失效）；换个版本号就不命中
+        assertEquals(a, AiCacheKeys.of("translate", "Hello  world", "zh-CN", "m1", 1))
+        assertNotEquals(a, AiCacheKeys.of("translate", "Hello  world", "zh-CN", "m1", 2))
     }
 }
 

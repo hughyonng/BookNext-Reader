@@ -281,4 +281,48 @@ class LocalAiTest {
         assertEquals(0.6f, SamplerDefaults.TOP_P)
         assertEquals(1.05f, SamplerDefaults.REPEAT_PENALTY)
     }
+
+    // ── A0：诊断日志用的材料量读数（纯函数，不碰数据库/网络） ──
+    @Test fun materialTokensMatchesFitBudget() {
+        val p = LocalPrompt.Parts("系统", listOf(LocalPrompt.Turn(true, "问")), "最后一问")
+        // 和 estimateTokens 的口径一致：系统 + 历史（每轮+4）+ 最后一问
+        val expected = LocalPrompt.estimateTokens("系统") + LocalPrompt.estimateTokens("问") + 4 + LocalPrompt.estimateTokens("最后一问")
+        assertEquals(expected, LocalPrompt.materialTokens(p))
+    }
+
+    // ── Gemma 采样参数的命名常量：和 answer() 签名原来写死的匿名默认值完全一致（A0 加日志前先核对不变）──
+    @Test fun liteRtDefaultsMatchOriginalHardcodedValues() {
+        assertEquals(0.8, LiteRtRuntime.DEFAULT_TEMPERATURE, 0.0)
+        assertEquals(64, LiteRtRuntime.DEFAULT_TOP_K)
+        assertEquals(0.95, LiteRtRuntime.DEFAULT_TOP_P, 0.0)
+    }
+
+    // ── A0：轻量复读检测（只扫文字、不碰生成逻辑） ──
+    @Test fun repeatDetectorFindsSameCharRun() {
+        val hits = RepeatDetector.scan("前情提要。。。。。。后面还有")
+        assertEquals(1, hits.size)
+        assertEquals("same_char", hits[0].kind)
+        assertEquals("。", hits[0].snippet)
+        assertEquals(6, hits[0].repeats)
+    }
+
+    @Test fun repeatDetectorFindsRepeatedPhrase() {
+        val hits = RepeatDetector.scan("开头说的话说的话说的话说的话结尾")
+        assertTrue(hits.any { it.kind == "phrase" && it.snippet == "说的话" && it.repeats == 4 })
+    }
+
+    @Test fun repeatDetectorIgnoresNormalText() {
+        assertTrue(RepeatDetector.scan("这是一段正常的文字，没有任何复读现象。").isEmpty())
+        assertTrue(RepeatDetector.scan("").isEmpty())
+    }
+
+    @Test fun repeatDetectorBelowThresholdDoesNotHit() {
+        // 同字符只有 5 次，差一次不到阈值 6
+        assertTrue(RepeatDetector.scan("正常文字。。。。。继续").isEmpty())
+    }
+
+    @Test fun repeatDetectorSummarizeReturnsNullWhenClean() {
+        assertNull(RepeatDetector.summarize("一切正常，没有问题"))
+        assertTrue(RepeatDetector.summarize("啊啊啊啊啊啊啊")!!.contains("same_char"))
+    }
 }

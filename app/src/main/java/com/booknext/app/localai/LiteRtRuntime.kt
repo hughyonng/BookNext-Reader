@@ -31,6 +31,14 @@ class LiteRtRuntime private constructor(
     @Volatile private var closed = false
 
     companion object {
+        /**
+         * Gemma 的默认采样参数（官方推荐值，A7 第③项开放成可传参之前就是这组硬编码值）。
+         * A0：诊断日志要打印实际用的采样参数，所以这里给个名字，不再是 answer() 签名里的匿名默认值。
+         */
+        const val DEFAULT_TEMPERATURE = 0.8
+        const val DEFAULT_TOP_K = 64
+        const val DEFAULT_TOP_P = 0.95
+
         /** 加载模型（阻塞几秒）；失败直接抛出，调用方负责改用处理器或给提示 */
         fun load(modelPath: String, gpu: Boolean, maxTokens: Int, cacheDir: String): LiteRtRuntime {
             val config = EngineConfig(
@@ -54,9 +62,9 @@ class LiteRtRuntime private constructor(
     fun answer(
         parts: LocalPrompt.Parts,
         maxOutput: Int,
-        temperature: Double = 0.8,
-        topK: Int = 64,
-        topP: Double = 0.95,
+        temperature: Double = DEFAULT_TEMPERATURE,
+        topK: Int = DEFAULT_TOP_K,
+        topP: Double = DEFAULT_TOP_P,
     ): Answer {
         check(!closed) { "本机模型已经释放" }
         val history = parts.history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) }

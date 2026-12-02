@@ -223,6 +223,15 @@ class LocalLlm @Inject constructor(
         Log.i("BookNext", "本机生成：开始，模型=${m.label}，复用=${isModelLoaded(m)}")
         val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, m.contextTokens / 2)
         val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
+        // A0：诊断日志——这次实际送进模型的材料量和采样参数，摸底阶段用来核对"材料量/温度是否合适"
+        Log.i(
+            "BookNext",
+            "本机生成：材料约 ${LocalPrompt.materialTokens(parts)} 词元，最多输出 $maxOut 词元，采样 " +
+                if (m.backend == LocalBackend.LLAMA_CPP)
+                    "温度=${SamplerDefaults.TEMPERATURE} topK=${SamplerDefaults.TOP_K} topP=${SamplerDefaults.TOP_P}"
+                else
+                    "温度=${LiteRtRuntime.DEFAULT_TEMPERATURE} topK=${LiteRtRuntime.DEFAULT_TOP_K} topP=${LiteRtRuntime.DEFAULT_TOP_P}",
+        )
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
         if (m.backend == LocalBackend.LLAMA_CPP) {
             emitAll(llamaStream(m, parts, maxOut))
@@ -252,7 +261,15 @@ class LocalLlm @Inject constructor(
                 var gotText = false
                 var firstTextAt: Long? = null
                 var error: Throwable? = null
-                val answer = try { rt.answer(parts, maxOut) } catch (e: Throwable) { error = e; null }
+                val full = StringBuilder()
+                val answer = try {
+                    rt.answer(
+                        parts, maxOut,
+                        temperature = LiteRtRuntime.DEFAULT_TEMPERATURE,
+                        topK = LiteRtRuntime.DEFAULT_TOP_K,
+                        topP = LiteRtRuntime.DEFAULT_TOP_P,
+                    )
+                } catch (e: Throwable) { error = e; null }
                 if (answer != null) {
                     try {
                         answer.stream().collect { s ->
@@ -266,6 +283,7 @@ class LocalLlm @Inject constructor(
                                 )
                             }
                             gotText = true
+                            full.append(s)
                             emit(AiChunk.Text(s))
                         }
                     } catch (e: CancellationException) {
@@ -284,6 +302,8 @@ class LocalLlm @Inject constructor(
                         "本机生成：Gemma 完成，首字=${firstTextAt?.minus(requestStart) ?: -1} ms，" +
                             "总计=${SystemClock.elapsedRealtime() - requestStart} ms",
                     )
+                    // A0：轻量复读检测，只记日志不改行为（见 RepeatDetector 注释）
+                    RepeatDetector.summarize(full.toString())?.let { Log.w("BookNext", "本机生成：疑似复读 $it") }
                     emit(AiChunk.Done)
                     return@withLock
                 }
@@ -362,6 +382,8 @@ class LocalLlm @Inject constructor(
                 "本机生成：Qwen 完成，首字=${firstTextAt?.minus(requestStart) ?: -1} ms，" +
                     "总计=${SystemClock.elapsedRealtime() - requestStart} ms",
             )
+            // A0：轻量复读检测，只记日志不改行为（见 RepeatDetector 注释）
+            RepeatDetector.summarize(out)?.let { Log.w("BookNext", "本机生成：疑似复读 $it") }
             send(AiChunk.Done)
         }
     }

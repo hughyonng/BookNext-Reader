@@ -1,0 +1,263 @@
+package com.booknext.app.ai
+
+import com.booknext.app.data.local.db.ChapterCharacterDao
+import com.booknext.app.data.local.db.ChapterCharacterEntity
+import com.booknext.app.data.local.db.ChapterLayerSummaryDao
+import com.booknext.app.data.local.db.ChapterLayerSummaryEntity
+import com.booknext.app.data.local.db.ChapterSummaryDao
+import com.booknext.app.data.local.db.ChapterSummaryEntity
+import com.booknext.app.data.repository.ChapterKnowledgeRepository
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// ── B6 测试专用的内存假 DAO：Room DAO 就是纯 Kotlin interface，手写实现即可，不用起真数据库 ──
+
+private class FakeChapterSummaryDao : ChapterSummaryDao {
+    val rows = LinkedHashMap<Pair<String, Int>, ChapterSummaryEntity>()
+    override suspend fun upsertAll(rows: List<ChapterSummaryEntity>) {
+        rows.forEach { this.rows[it.bookId to it.chapterIndex] = it }
+    }
+    override suspend fun forBook(bookId: String) = rows.values.filter { it.bookId == bookId }.sortedBy { it.chapterIndex }
+    override suspend fun forBookUpTo(bookId: String, uptoChapter: Int) = forBook(bookId).filter { it.chapterIndex <= uptoChapter }
+    override suspend fun countForBook(bookId: String) = forBook(bookId).size
+    override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
+}
+
+private class FakeChapterCharacterDao : ChapterCharacterDao {
+    val rows = LinkedHashMap<Triple<String, Int, String>, ChapterCharacterEntity>()
+    override suspend fun clearChapter(bookId: String, chapterIndex: Int) {
+        rows.keys.filter { it.first == bookId && it.second == chapterIndex }.toList().forEach { rows.remove(it) }
+    }
+    override suspend fun upsertAll(rows: List<ChapterCharacterEntity>) {
+        rows.forEach { this.rows[Triple(it.bookId, it.chapterIndex, it.name)] = it }
+    }
+    override suspend fun forBook(bookId: String) = rows.values.filter { it.bookId == bookId }.sortedBy { it.chapterIndex }
+    override suspend fun forBookUpTo(bookId: String, uptoChapter: Int) = forBook(bookId).filter { it.chapterIndex <= uptoChapter }
+    override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
+}
+
+private class FakeChapterLayerSummaryDao : ChapterLayerSummaryDao {
+    val rows = LinkedHashMap<Pair<String, Int>, ChapterLayerSummaryEntity>()
+    override suspend fun upsertAll(rows: List<ChapterLayerSummaryEntity>) {
+        rows.forEach { this.rows[it.bookId to it.layerIndex] = it }
+    }
+    override suspend fun forBook(bookId: String) = rows.values.filter { it.bookId == bookId }.sortedBy { it.layerIndex }
+    override suspend fun forBookUpTo(bookId: String, uptoChapter: Int) = forBook(bookId).filter { it.endChapter <= uptoChapter }
+    override suspend fun layerIndicesFor(bookId: String) = forBook(bookId).map { it.layerIndex }
+    override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
+}
+
+/** 按内容生成回答的假生成器——从提示词里的"章节：xxx"或"范围：xxx"行取出标记塞进摘要，方便断言
+ * "存下来的到底是哪一章/哪一层的结果"，不只是断言"有没有存"。[failOnCall] 可以让第几次调用失败，
+ * 用来测试 B6 遇到失败要停下来、不继续往下跑。 */
+private class ScriptedGenerator(
+    override val label: String,
+    private val summaryPrefix: String,
+    private val failOnCall: Int = -1,
+) : TextGenerator {
+    override val cacheTag: String = "fake/$label"
+    var callCount = 0
+
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+        callCount++
+        if (callCount == failOnCall) { emit(AiChunk.Failed("模拟失败", false)); return@flow }
+        val content = messages.last().content
+        val marker = content.lineSequence().firstOrNull { it.startsWith("章节：") || it.startsWith("范围：") }
+            ?.substringAfter("：") ?: "?"
+        emit(AiChunk.Text("SUMMARY: $summaryPrefix-$marker"))
+        emit(AiChunk.Done)
+    }
+}
+
+/** B6：整本书知识库后台调度——顺序跑完逐章抽取（B2/B4）和分层摘要（B5），进度可查、失败即停。 */
+class BookKnowledgeSchedulerTest {
+
+    private fun newRepository(): Triple<ChapterKnowledgeRepository, FakeChapterSummaryDao, FakeChapterLayerSummaryDao> {
+        val summaryDao = FakeChapterSummaryDao()
+        val characterDao = FakeChapterCharacterDao()
+        val layerDao = FakeChapterLayerSummaryDao()
+        return Triple(ChapterKnowledgeRepository(summaryDao, characterDao, layerDao), summaryDao, layerDao)
+    }
+
+    private fun chapters(count: Int): List<BookChapter> =
+        (0 until count).map { BookChapter(it, "第${it + 1}章", "这一章随便写点正文内容用来测试。") }
+
+    /** 等到任务跑完（DONE 或 FAILED）；逐章/分层阶段跑在调度器自己的 Dispatchers.Default 协程上，
+     * 测试线程只能轮询查看进度，不能直接 join 到内部的 Job（故意不暴露内部状态）。 */
+    private fun awaitFinished(scheduler: BookKnowledgeScheduler, bookId: String, timeoutMs: Long = 5000): KnowledgeBuildProgress =
+        runBlocking {
+            withTimeout(timeoutMs) {
+                var current = scheduler.progressFor(bookId)
+                while (current == null || current.phase == KnowledgeBuildPhase.CHAPTERS || current.phase == KnowledgeBuildPhase.LAYERS) {
+                    delay(5)
+                    current = scheduler.progressFor(bookId)
+                }
+                current
+            }
+        }
+
+    @Test fun regularBookRunsAllChaptersAndSkipsLayering() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "摘要")
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { chapterGen }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        assertEquals(5, finished.doneChapters)
+        assertEquals(0, finished.totalLayers) // 常规书不分层
+
+        val saved = runBlocking { repo.summariesFor("book1") }
+        assertEquals(5, saved.size)
+        assertEquals("摘要-第1章", saved[0].summary)
+        assertEquals("摘要-第5章", saved[4].summary)
+        assertEquals(5, chapterGen.callCount)
+    }
+
+    @Test fun skipsChaptersAlreadySummarized() {
+        val (repo, _, _) = newRepository()
+        runBlocking {
+            repo.saveExtraction("book1", 0, ExtractPrompts.ChapterExtraction(summary = "旧摘要"), "旧模型")
+        }
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "新摘要")
+        scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { chapterGen }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        assertEquals(3, finished.doneChapters)
+        assertEquals(2, chapterGen.callCount) // 第0章跳过，只打了第1、2章两次
+
+        val saved = runBlocking { repo.summariesFor("book1") }
+        assertEquals("旧摘要", saved.first { it.chapterIndex == 0 }.summary) // 没被新结果覆盖
+    }
+
+    @Test fun epicScaleBuildsLayersAfterAllChaptersSummarized() {
+        val (repo, _, layerDao) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "摘要")
+        val layerGen = ScriptedGenerator("本机", "综合")
+        // 35 章，超长篇每 30 章一层 → 两层：0..29、30..34
+        scheduler.start("book1", "凡人修仙传", "忘语", chapters(35), BookScale.EPIC) { feature ->
+            if (feature == LayerSummarizer.FEATURE) layerGen else chapterGen
+        }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        assertEquals(35, finished.doneChapters)
+        assertEquals(2, finished.totalLayers)
+        assertEquals(2, finished.doneLayers)
+
+        val layers = runBlocking { layerDao.forBook("book1") }
+        assertEquals(2, layers.size)
+        assertEquals(0, layers[0].startChapter); assertEquals(29, layers[0].endChapter)
+        assertEquals(30, layers[1].startChapter); assertEquals(34, layers[1].endChapter)
+        assertEquals("综合-第1~30章", layers[0].summary)
+        assertEquals("综合-第31~35章", layers[1].summary)
+    }
+
+    @Test fun chapterExtractionFailureStopsBeforeLayering() {
+        val (repo, _, layerDao) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "摘要", failOnCall = 2) // 第2次调用（第2章）失败
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { chapterGen }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.FAILED, finished.phase)
+        assertEquals("模拟失败", finished.errorMessage)
+        assertEquals(0, finished.totalLayers) // 根本没跑到分层阶段
+
+        val saved = runBlocking { repo.summariesFor("book1") }
+        assertEquals(1, saved.size) // 只有第1章在失败之前存成功了
+        assertTrue(runBlocking { layerDao.forBook("book1") }.isEmpty())
+    }
+
+    @Test fun layerSummarizationFailureStopsWithoutSavingThatLayer() {
+        val (repo, _, layerDao) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "摘要")
+        val layerGen = ScriptedGenerator("本机", "综合", failOnCall = 1)
+        scheduler.start("book1", "测试书", "作者", chapters(35), BookScale.EPIC) { feature ->
+            if (feature == LayerSummarizer.FEATURE) layerGen else chapterGen
+        }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.FAILED, finished.phase)
+        assertEquals("模拟失败", finished.errorMessage)
+        assertEquals(0, finished.doneLayers)
+        assertTrue(runBlocking { layerDao.forBook("book1") }.isEmpty())
+        // 逐章抽取阶段本身是完整成功的，分层失败不应该抹掉已经存好的逐章摘要
+        assertEquals(35, runBlocking { repo.summariesFor("book1") }.size)
+    }
+
+    @Test fun pendingChapterCountReflectsAlreadySummarizedChapters() {
+        val (repo, _, _) = newRepository()
+        runBlocking {
+            repo.saveExtraction("book1", 0, ExtractPrompts.ChapterExtraction(summary = "摘要"), "m")
+            repo.saveExtraction("book1", 1, ExtractPrompts.ChapterExtraction(summary = "摘要"), "m")
+        }
+        val scheduler = BookKnowledgeScheduler(repo)
+        val pending = runBlocking { scheduler.pendingChapterCount("book1", 5) }
+        assertEquals(3, pending)
+    }
+
+    @Test fun pendingChapterCountForNewBookIsFullChapterCount() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        assertEquals(5, runBlocking { scheduler.pendingChapterCount("newbook", 5) })
+    }
+
+    @Test fun cancelStopsJobImmediatelyAndClearsProgress() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        // 故意让每次调用都挂起一会儿，确保取消发生时任务确实还在跑
+        val slowGen = object : TextGenerator {
+            override val label = "慢"
+            override val cacheTag = "fake/slow"
+            override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+                delay(200)
+                emit(AiChunk.Text("SUMMARY: 摘要"))
+                emit(AiChunk.Done)
+            }
+        }
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { slowGen }
+        assertTrue(scheduler.isRunning("book1"))
+
+        scheduler.cancel("book1")
+        assertFalse(scheduler.isRunning("book1"))
+        assertNull(scheduler.progressFor("book1"))
+    }
+
+    @Test fun startingTwiceForSameBookCancelsThePreviousRun() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val slowGen = object : TextGenerator {
+            override val label = "慢"
+            override val cacheTag = "fake/slow"
+            override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+                delay(500)
+                emit(AiChunk.Text("SUMMARY: 不该被用到"))
+                emit(AiChunk.Done)
+            }
+        }
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { slowGen }
+        val fastGen = ScriptedGenerator("本机", "新一轮")
+        // 立刻重新开工——应该顶掉上一次还没跑完的任务，不会两份同时写库
+        scheduler.start("book1", "测试书", "作者", chapters(2), BookScale.REGULAR) { fastGen }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        assertEquals(2, finished.totalChapters)
+        val saved = runBlocking { repo.summariesFor("book1") }
+        assertEquals(2, saved.size)
+        assertTrue(saved.all { it.summary.startsWith("新一轮-") })
+    }
+}

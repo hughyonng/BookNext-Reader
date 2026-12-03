@@ -20,9 +20,11 @@ private class FakeGenerator(
     private val attempts: List<Pair<Long, List<AiChunk>>>,
 ) : TextGenerator {
     var callCount = 0
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flow {
+    val temperaturesSeen = ArrayList<Double?>()
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
         val idx = callCount.coerceAtMost(attempts.size - 1)
         callCount++
+        temperaturesSeen.add(temperature)
         val (delayMs, chunks) = attempts[idx]
         if (delayMs > 0) delay(delayMs)
         for (c in chunks) emit(c)
@@ -157,5 +159,15 @@ class RequestGatewayTest {
         val rec = RequestLog.recent(1).first()
         assertEquals("failed", rec.outcome)
         assertTrue(rec.gotText)
+    }
+
+    // ── B3：网关原样透传 temperature，不吞也不替换 ──
+    @Test fun gatewayPassesThroughTemperatureUnchanged() = runBlocking {
+        val fake = FakeGenerator(attempts = listOf(0L to listOf(AiChunk.Text("好"), AiChunk.Done)))
+        val gw = GatewayGenerator(fake, feature = "chapter_extract", bookKey = "book1", firstChunkTimeoutMs = 1000)
+        gw.stream(listOf(ChatMessage("user", "问")), temperature = 0.2).toList()
+        assertEquals(listOf(0.2), fake.temperaturesSeen)
+        gw.stream(listOf(ChatMessage("user", "问"))).toList()
+        assertEquals(listOf(0.2, null), fake.temperaturesSeen) // 不传就是 null，不会被网关偷偷填一个值
     }
 }

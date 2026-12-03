@@ -194,10 +194,10 @@ class AiClient @Inject constructor(base: OkHttpClient) {
     }
 
     /** 流式对话：边生成边返回；最后一定以 Done 或 Failed 结束 */
-    fun stream(t: Target, messages: List<ChatMessage>, maxTokens: Int? = null): Flow<AiChunk> = callbackFlow {
+    fun stream(t: Target, messages: List<ChatMessage>, maxTokens: Int? = null, temperature: Double? = null): Flow<AiChunk> = callbackFlow {
         val call: Call? = try {
             if (t.model.isBlank()) throw AiException("还没有填模型名")
-            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl))))
+            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens, temperature = temperature ?: 0.4, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl))))
         } catch (e: Throwable) {
             trySend(AiChunk.Failed(AiErrors.fromException(e), false))
             null

@@ -109,7 +109,7 @@ class GatewayGenerator(
     override val label: String get() = inner.label
     override val cacheTag: String get() = inner.cacheTag
 
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = channelFlow {
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = channelFlow {
         var retried = false
         while (true) {
             val record = RequestLog.start(feature, bookKey, inner.label, inner.cacheTag)
@@ -123,7 +123,7 @@ class GatewayGenerator(
                 if (firstArrived.compareAndSet(false, true)) didStall.set(true)
             }
             try {
-                inner.stream(messages, maxTokens).collect { c ->
+                inner.stream(messages, maxTokens, temperature).collect { c ->
                     firstArrived.set(true)
                     when (c) {
                         is AiChunk.Text -> gotText = true

@@ -9,15 +9,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 按调用次数（第几次调用）取对应的「失败与否 + 要发的文字」；文字非空时先发 Text 再发 Done/Failed */
-private class FakeGenerator(
+// 名字特意和 RequestGatewayTest.kt 里的假生成器区分开：Kotlin 顶层类即使标了 private，
+// JVM 上仍按包名生成类文件，同包两个文件各写一个同名 FakeGenerator 会被编译器判定重名冲突。
+private class FakeChapterGenerator(
     override val label: String = "fake",
     override val cacheTag: String = "fake/1",
     private val responses: List<Pair<Boolean, String>>,
 ) : TextGenerator {
     var callCount = 0
     val materialsSeen = ArrayList<String>()
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flow {
+    val temperaturesSeen = ArrayList<Double?>()
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
         materialsSeen.add(messages.last().content)
+        temperaturesSeen.add(temperature)
         val idx = callCount.coerceAtMost(responses.size - 1)
         callCount++
         val (failed, text) = responses[idx]
@@ -31,7 +35,7 @@ class ChapterExtractorTest {
     private val wellFormed = "SUMMARY: 摘要\nEVENT: 事件一\nCHARS: 韩立｜主角"
 
     @Test fun successfulFirstCallNeedsNoRetry() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(false to wellFormed))
+        val gen = FakeChapterGenerator(responses = listOf(false to wellFormed))
         val r = ChapterExtractor.extract(gen, "书名", "作者", "第一章", "随便一段原文")
         assertFalse(r.retried)
         assertFalse(r.failed)
@@ -40,7 +44,7 @@ class ChapterExtractorTest {
     }
 
     @Test fun emptyExtractionOnLongChapterTriggersRetryWithHalvedMaterial() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(false to "模型瞎说了一堆没有格式的话", false to wellFormed))
+        val gen = FakeChapterGenerator(responses = listOf(false to "模型瞎说了一堆没有格式的话", false to wellFormed))
         val longText = "字".repeat(5000)
         val r = ChapterExtractor.extract(gen, "书名", "作者", "第一章", longText, budget = 4000)
         assertTrue(r.retried)
@@ -53,7 +57,7 @@ class ChapterExtractorTest {
     }
 
     @Test fun bothCallsEmptyStillReportsNotFailed() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(false to "瞎说一", false to "瞎说二"))
+        val gen = FakeChapterGenerator(responses = listOf(false to "瞎说一", false to "瞎说二"))
         val r = ChapterExtractor.extract(gen, "", "", "", "字".repeat(5000), budget = 4000)
         assertTrue(r.retried)
         assertFalse(r.failed) // 两次都「调用成功」，只是没抽到东西——不算 failed
@@ -62,7 +66,7 @@ class ChapterExtractorTest {
     }
 
     @Test fun callFailureDoesNotRetryHere() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(true to ""))
+        val gen = FakeChapterGenerator(responses = listOf(true to ""))
         val r = ChapterExtractor.extract(gen, "", "", "", "随便一段原文")
         assertTrue(r.failed)
         assertFalse(r.retried)
@@ -70,7 +74,7 @@ class ChapterExtractorTest {
     }
 
     @Test fun shortChapterSkipsRetryEvenWhenEmpty() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(false to "瞎说"))
+        val gen = FakeChapterGenerator(responses = listOf(false to "瞎说"))
         val shortText = "字".repeat(800) // 小于 MIN_RETRY_BUDGET(1500)，减半没意义
         val r = ChapterExtractor.extract(gen, "", "", "", shortText)
         assertFalse(r.retried)
@@ -79,7 +83,7 @@ class ChapterExtractorTest {
     }
 
     @Test fun blankChapterSkipsCallEntirely() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(false to wellFormed))
+        val gen = FakeChapterGenerator(responses = listOf(false to wellFormed))
         val r = ChapterExtractor.extract(gen, "", "", "", "   ")
         assertEquals(0, gen.callCount)
         assertFalse(r.failed)
@@ -89,7 +93,7 @@ class ChapterExtractorTest {
     }
 
     @Test fun secondCallFailureKeepsFirstExtractionButReportsFailed() = runBlocking {
-        val gen = FakeGenerator(responses = listOf(false to "瞎说", true to ""))
+        val gen = FakeChapterGenerator(responses = listOf(false to "瞎说", true to ""))
         val r = ChapterExtractor.extract(gen, "", "", "", "字".repeat(5000), budget = 4000)
         assertTrue(r.retried)
         assertTrue(r.failed)
@@ -99,5 +103,12 @@ class ChapterExtractorTest {
 
     @Test fun featureConstantMatchesPlanName() {
         assertEquals("chapter_extract", ChapterExtractor.FEATURE)
+    }
+
+    @Test fun usesLowerTemperatureForStructuredExtraction() = runBlocking {
+        val gen = FakeChapterGenerator(responses = listOf(false to wellFormed))
+        ChapterExtractor.extract(gen, "", "", "", "随便一段原文")
+        assertEquals(listOf(ChapterExtractor.TEMPERATURE), gen.temperaturesSeen)
+        assertEquals(0.2, ChapterExtractor.TEMPERATURE, 1e-9)
     }
 }

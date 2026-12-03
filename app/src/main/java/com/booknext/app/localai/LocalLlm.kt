@@ -57,8 +57,10 @@ data class LocalStatus(
  * - 默认用显卡算；显卡加载失败、或第一次回答还没出字就出错（例如缺 OpenCL 驱动），自动改用处理器重来，并记住，之后直接用处理器；
  * - 内存不够只提示、不拦着；任何错误都转成中文提示，不让 App 闪退；
  * - 所有 LiteRT-LM 调用都在一个专用后台线程上（官方要求）；
- * - Qwen3.5 的多轮对话走 [LlamaNative.nativeGenerateChatStream]，复用上一轮的上下文，不用每轮都重新
- *   prefill 全部历史（A7 第②项）；采样参数（温度等）本轮开放成可传参，默认值和以前一样（A7 第③项）。
+ * - Qwen3.5 的多轮对话走 [LlamaNative.nativeGenerateChatStream]；2026-12-03 起已改为和混元翻译一样
+ *   每次无条件清空上下文、整段重新 prefill（原来"复用上一轮上下文"的设计因为前缀对不上在"问这本书"
+ *   这个场景形同虚设，详见该函数注释）；采样参数（温度等）A7 第③项开放成可传参，B3 起聊天/解读/
+ *   章节提取等任务可以各自传不同的温度（不传就用各自后端原来的默认值）。
  */
 @Singleton
 class LocalLlm @Inject constructor(
@@ -209,7 +211,12 @@ class LocalLlm @Inject constructor(
         release()
     }
 
-    internal fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flow {
+    /**
+     * [temperature]（B3 新增）：不传就用各自后端原来的默认值（Gemma 0.8 / Qwen 0.7，和以前完全一样）；
+     * 像章节提取这种结构化任务需要更低的温度时，[com.booknext.app.ai.AiEngine.chat] 会把调用方传来的值
+     * 一路带到这里。只打通这一个参数——topK/topP 这轮不动，真正要不要按任务也调它们，留给以后再看。
+     */
+    internal fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double? = null): Flow<AiChunk> = flow {
         val requestStart = SystemClock.elapsedRealtime()
         val generationJob = coroutineContext[Job]
         activeGenerationJob = generationJob
@@ -223,18 +230,19 @@ class LocalLlm @Inject constructor(
         Log.i("BookNext", "本机生成：开始，模型=${m.label}，复用=${isModelLoaded(m)}")
         val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, m.contextTokens / 2)
         val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
+        val temp = temperature ?: (if (m.backend == LocalBackend.LLAMA_CPP) SamplerDefaults.TEMPERATURE.toDouble() else LiteRtRuntime.DEFAULT_TEMPERATURE)
         // A0：诊断日志——这次实际送进模型的材料量和采样参数，摸底阶段用来核对"材料量/温度是否合适"
         Log.i(
             "BookNext",
             "本机生成：材料约 ${LocalPrompt.materialTokens(parts)} 词元，最多输出 $maxOut 词元，采样 " +
                 if (m.backend == LocalBackend.LLAMA_CPP)
-                    "温度=${SamplerDefaults.TEMPERATURE} topK=${SamplerDefaults.TOP_K} topP=${SamplerDefaults.TOP_P}"
+                    "温度=$temp topK=${SamplerDefaults.TOP_K} topP=${SamplerDefaults.TOP_P}"
                 else
-                    "温度=${LiteRtRuntime.DEFAULT_TEMPERATURE} topK=${LiteRtRuntime.DEFAULT_TOP_K} topP=${LiteRtRuntime.DEFAULT_TOP_P}",
+                    "温度=$temp topK=${LiteRtRuntime.DEFAULT_TOP_K} topP=${LiteRtRuntime.DEFAULT_TOP_P}",
         )
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
         if (m.backend == LocalBackend.LLAMA_CPP) {
-            emitAll(llamaStream(m, parts, maxOut))
+            emitAll(llamaStream(m, parts, maxOut, temp.toFloat()))
             return@flow
         }
         lock.withLock {
@@ -265,7 +273,7 @@ class LocalLlm @Inject constructor(
                 val answer = try {
                     rt.answer(
                         parts, maxOut,
-                        temperature = LiteRtRuntime.DEFAULT_TEMPERATURE,
+                        temperature = temp,
                         topK = LiteRtRuntime.DEFAULT_TOP_K,
                         topP = LiteRtRuntime.DEFAULT_TOP_P,
                     )
@@ -321,7 +329,7 @@ class LocalLlm @Inject constructor(
         }
     }.onStart { idleRelease.touch() }.onCompletion { idleRelease.idle() }.flowOn(dispatcher)
 
-    private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int): Flow<AiChunk> = channelFlow {
+    private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int, temperature: Float): Flow<AiChunk> = channelFlow {
         val requestStart = SystemClock.elapsedRealtime()
         val raw = StringBuilder()
         var emitted = 0
@@ -354,7 +362,7 @@ class LocalLlm @Inject constructor(
                             h,
                             QwenChatPrompt.fullPrompt(parts),
                             maxOut,
-                            SamplerDefaults.TEMPERATURE,
+                            temperature,
                             SamplerDefaults.TOP_K,
                             SamplerDefaults.TOP_P,
                             SamplerDefaults.REPEAT_PENALTY,
@@ -482,5 +490,6 @@ class LocalGenerator(
     override val label: String,
     override val cacheTag: String,
 ) : TextGenerator {
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = llm.stream(messages, maxTokens)
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
+        llm.stream(messages, maxTokens, temperature)
 }

@@ -17,6 +17,14 @@ object ChapterExtractor {
     /** 调用 AiEngine.chat() 时用这个当 feature 参数，A1 网关据此记录（B6 接线时直接用这个常量，不要手写字符串） */
     const val FEATURE = "chapter_extract"
 
+    /**
+     * 结构化提取用的采样温度（B3 新增，比聊天/解读的 0.7~0.8 低很多）：这类任务要求严格按
+     * SUMMARY:/EVENT:/... 行格式输出、不编造，业界常见做法是用更低的温度提升格式遵守率。
+     * 这是打通参数通道后的保守默认值，本机 Gemma/Qwen 和在线云端都认这个值；具体数值要不要再调，
+     * 等真机测试收集到"低温度下格式遵守率/内容质量"的数据后再定，不是现在就锁死。
+     */
+    const val TEMPERATURE = 0.2
+
     /** 单章材料预算（字），和其他章节工具同量级（本章要点 6000、前情提要/人物关系 7000）；
      * B3 要按 A0 真机日志重新定这个数，这里先给个落地能跑的默认值 */
     const val DEFAULT_BUDGET = 6000
@@ -70,7 +78,7 @@ object ChapterExtractor {
         val sb = StringBuilder()
         var failed = false
         var err: String? = null
-        generator.stream(messages).collect { c ->
+        generator.stream(messages, temperature = TEMPERATURE).collect { c ->
             when (c) {
                 is AiChunk.Text -> sb.append(c.text)
                 is AiChunk.Done -> {}

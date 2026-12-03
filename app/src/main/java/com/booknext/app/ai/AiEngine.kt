@@ -17,8 +17,12 @@ interface TextGenerator {
     /** 缓存键里区分引擎和模型用 */
     val cacheTag: String
 
-    /** 边生成边返回；最后一定以 Done 或 Failed 结束 */
-    fun stream(messages: List<ChatMessage>, maxTokens: Int? = null): Flow<AiChunk>
+    /**
+     * 边生成边返回；最后一定以 Done 或 Failed 结束。
+     * [temperature]（B3 新增）：不传就用这个来源原来的默认值（聊天/解读/翻译都不变）；
+     * 像章节提取这种结构化任务需要更低的温度时才显式传，本机和在线都认这个参数。
+     */
+    fun stream(messages: List<ChatMessage>, maxTokens: Int? = null, temperature: Double? = null): Flow<AiChunk>
 }
 
 /** 云端 AI：AiClient + 当前 AiSettings 里选的服务、地址、模型和 Key */
@@ -28,14 +32,15 @@ class CloudGenerator(
     override val label: String,
     override val cacheTag: String,
 ) : TextGenerator {
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = client.stream(target, messages, maxTokens)
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
+        client.stream(target, messages, maxTokens, temperature)
 }
 
 /** 什么都做不了时的占位：直接返回失败（例如没配置 AI 时被误调用） */
 class UnavailableGenerator(private val reason: String) : TextGenerator {
     override val label: String = "未连接"
     override val cacheTag: String = "none"
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flowOf(AiChunk.Failed(reason, false))
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flowOf(AiChunk.Failed(reason, false))
 }
 
 /**

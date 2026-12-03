@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
-import androidx.compose.material.icons.automirrored.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
@@ -288,7 +287,7 @@ fun ReaderToolbarOverlay(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("跳转到章节") },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.FormatListNumbered, null) },
+                                        leadingIcon = { Icon(Icons.Filled.FormatListNumbered, null) },
                                         onClick = { showMore = false; showJumpDialog = true },
                                     )
                                 }

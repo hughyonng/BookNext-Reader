@@ -265,4 +265,34 @@ class BookKnowledgeSchedulerTest {
         assertEquals(2, saved.size)
         assertTrue(saved.all { it.summary.startsWith("新一轮-") })
     }
+
+    @Test fun staleGenerationFromConcurrentRestartDoesNotOverwriteNewData() {
+        // 复现 review 里指出的那个窗口：Job.cancel() 是协作式的，只在下一个挂起点才真正停下来——
+        // 旧任务如果刚好卡在"AI 调用已经返回、还没跑到下一个 yield"这个窗口里，光取消协程挡不住它
+        // 把旧结果写进库。这里让旧生成器在它自己的调用过程中（还没把结果吐给调用方之前）就抢跑一次
+        // scheduler.start()，模拟"调用期间被重新开工"——之后世代号检查应该识别出自己已经过期，放弃落库。
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        var triggered = false
+        val staleGen = object : TextGenerator {
+            override val label = "旧引擎"
+            override val cacheTag = "fake/stale"
+            override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+                if (!triggered) {
+                    triggered = true
+                    // 还没 emit 任何结果，调用方（旧的 run()）还卡在这次 extract 里——此刻抢先重新开工
+                    scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { ScriptedGenerator("新引擎", "新摘要") }
+                }
+                emit(AiChunk.Text("SUMMARY: 旧摘要-第1章"))
+                emit(AiChunk.Done)
+            }
+        }
+        scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { staleGen }
+
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        val saved = runBlocking { repo.summariesFor("book1") }
+        assertEquals(3, saved.size)
+        assertTrue(saved.all { it.summary.startsWith("新摘要-") }) // 旧引擎那一条没能写进去
+    }
 }

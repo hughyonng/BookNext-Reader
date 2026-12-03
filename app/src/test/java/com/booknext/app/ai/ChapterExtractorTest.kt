@@ -111,4 +111,37 @@ class ChapterExtractorTest {
         assertEquals(listOf(ChapterExtractor.TEMPERATURE), gen.temperaturesSeen)
         assertEquals(0.2, ChapterExtractor.TEMPERATURE, 1e-9)
     }
+
+    // ── B3：按量级细化材料量/重试次数 ──
+
+    @Test fun budgetForEpicIsSmallerThanRegularAndMedium() {
+        assertEquals(ChapterExtractor.EPIC_BUDGET, ChapterExtractor.budgetFor(BookScale.EPIC))
+        assertEquals(ChapterExtractor.DEFAULT_BUDGET, ChapterExtractor.budgetFor(BookScale.REGULAR))
+        assertEquals(ChapterExtractor.DEFAULT_BUDGET, ChapterExtractor.budgetFor(BookScale.MEDIUM))
+        assertTrue(ChapterExtractor.EPIC_BUDGET < ChapterExtractor.DEFAULT_BUDGET)
+    }
+
+    @Test fun retryAllowedOnlyFalseForEpic() {
+        assertFalse(ChapterExtractor.retryAllowed(BookScale.EPIC))
+        assertTrue(ChapterExtractor.retryAllowed(BookScale.REGULAR))
+        assertTrue(ChapterExtractor.retryAllowed(BookScale.MEDIUM))
+    }
+
+    @Test fun epicScaleSkipsRetryEvenWhenEmptyAndBudgetAboveThreshold() = runBlocking {
+        // 用超长篇默认预算（4000，减半后 2000，仍然 >= MIN_RETRY_BUDGET），
+        // 若是常规/中篇这组条件本该触发重试；超长篇要直接跳过，不打第二次调用
+        val gen = FakeChapterGenerator(responses = listOf(false to "瞎说", false to wellFormed))
+        val r = ChapterExtractor.extract(gen, "", "", "", "字".repeat(5000), scale = BookScale.EPIC)
+        assertFalse(r.retried)
+        assertFalse(r.failed)
+        assertTrue(r.extraction.isEmpty)
+        assertEquals(1, gen.callCount)
+        assertEquals(ChapterExtractor.EPIC_BUDGET, r.materialChars)
+    }
+
+    @Test fun scaleDefaultsBudgetWhenNotExplicitlyPassed() = runBlocking {
+        val gen = FakeChapterGenerator(responses = listOf(false to wellFormed))
+        val r = ChapterExtractor.extract(gen, "", "", "", "字".repeat(10000), scale = BookScale.EPIC)
+        assertEquals(ChapterExtractor.EPIC_BUDGET, r.materialChars)
+    }
 }

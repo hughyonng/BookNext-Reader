@@ -11,6 +11,11 @@ package com.booknext.app.ai
  * 这里再重试换不了结果，只会浪费一次调用。
  * 材料已经很短、减半没意义时就不重试，直接把第一次（哪怕是空的）结果报回去。
  *
+ * B3（按量级细化材料量/重试次数）：[budgetFor]/[retryAllowed] 按 [BookScale] 给默认值——超长篇
+ * （B6 要顺序跑几千次调用）缩小单次预算、不重试，换总耗时和电量；常规/中篇章节数不多，维持原预算、
+ * 保留重试换质量。这仍然是打通参数通道后的保守起点（和 [TEMPERATURE] 一样），具体数值要不要再调，
+ * 等 A0 真机日志和 B10 按量级分组验收的数据出来后再定，不是现在锁死。
+ *
  * 不碰持久化（B4 的事）、不碰后台调度「跟 AI 读书页已选引擎、离线后台低优先级跑」（B6 的事）。
  */
 object ChapterExtractor {
@@ -29,6 +34,18 @@ object ChapterExtractor {
      * B3 要按 A0 真机日志重新定这个数，这里先给个落地能跑的默认值 */
     const val DEFAULT_BUDGET = 6000
 
+    /** 超长篇单章预算比常规/中篇小（B3 新增）：超长篇 B6 要顺序跑几千次调用，缩小单次预算换更快、更省电；
+     * 常规/中篇章节数不多，维持 [DEFAULT_BUDGET] 不变 */
+    const val EPIC_BUDGET = 4000
+
+    /** 按量级给单章材料预算默认值；调用方仍可用 [extract] 的 budget 参数整体覆盖 */
+    fun budgetFor(scale: BookScale): Int = if (scale == BookScale.EPIC) EPIC_BUDGET else DEFAULT_BUDGET
+
+    /** 按量级判断失败重试要不要做：超长篇几千章顺序跑，一章失败重试一次就是总耗时翻倍，代价在后台调度里
+     * 太大，直接报空结果就好（B4/B9 的程序逻辑本来就容得下某几章没抽到东西）；常规/中篇章节少，重试换
+     * 质量更值得 */
+    fun retryAllowed(scale: BookScale): Boolean = scale != BookScale.EPIC
+
     /** 材料减到这个数以下，再减就没意义了，不重试 */
     const val MIN_RETRY_BUDGET = 1500
 
@@ -43,13 +60,16 @@ object ChapterExtractor {
         val errorMessage: String? = null,
     )
 
+    /** [scale]（B3 新增）：不传就按常规书的默认值（和以前完全一样）；传了就决定 [budget] 的默认值和是否允许重试，
+     * 调用方仍可以显式传 [budget] 整体覆盖——两者独立，互不强制。 */
     suspend fun extract(
         generator: TextGenerator,
         title: String,
         author: String,
         chapterTitle: String,
         chapterText: String,
-        budget: Int = DEFAULT_BUDGET,
+        scale: BookScale = BookScale.REGULAR,
+        budget: Int = budgetFor(scale),
     ): Result {
         if (chapterText.isBlank()) return Result(ExtractPrompts.ChapterExtraction(), retried = false, materialChars = 0, failed = false)
 
@@ -60,8 +80,9 @@ object ChapterExtractor {
         if (!e1.isEmpty) return Result(e1, retried = false, materialChars = material1.length, failed = false)
 
         val halved = budget / 2
-        if (halved < MIN_RETRY_BUDGET || material1.length <= MIN_RETRY_BUDGET) {
-            // 材料本来就不大，减半没意义；直接报回第一次（空）的结果，让上层决定要不要之后用别的方式重排
+        if (!retryAllowed(scale) || halved < MIN_RETRY_BUDGET || material1.length <= MIN_RETRY_BUDGET) {
+            // 不允许重试（超长篇），或材料本来就不大减半没意义；直接报回第一次（空）的结果，
+            // 让上层决定要不要之后用别的方式重排
             return Result(e1, retried = false, materialChars = material1.length, failed = false)
         }
         val material2 = chapterText.take(halved)

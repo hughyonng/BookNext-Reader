@@ -12,8 +12,10 @@ import androidx.room.RoomDatabase
         BilingualTranslationEntity::class,
         BilingualSentenceTranslationEntity::class,
         ChapterEntity::class,
+        ChapterSummaryEntity::class,
+        ChapterCharacterEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -24,6 +26,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun bilingualTranslationDao(): BilingualTranslationDao
     abstract fun bilingualSentenceTranslationDao(): BilingualSentenceTranslationDao
     abstract fun chapterDao(): ChapterDao
+    abstract fun chapterSummaryDao(): ChapterSummaryDao
+    abstract fun chapterCharacterDao(): ChapterCharacterDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -112,6 +116,18 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(ChapterSchema.CREATE_TABLE)
                 db.execSQL(ChapterSchema.CREATE_INDEX)
+            }
+        }
+
+        /** v10：B4 新增逐章摘要表 `chapter_summaries`（见 [ChapterSummaryEntity]）和逐章人物记录表
+         * `chapter_characters`（见 [ChapterCharacterEntity]）。只新增表，不动其他数据。 */
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterSummarySchema.CREATE_TABLE)
+                db.execSQL(ChapterSummarySchema.CREATE_INDEX)
+                db.execSQL(ChapterCharacterSchema.CREATE_TABLE)
+                db.execSQL(ChapterCharacterSchema.CREATE_INDEX_BOOK)
+                db.execSQL(ChapterCharacterSchema.CREATE_INDEX_BOOK_NAME)
             }
         }
     }

@@ -399,3 +399,81 @@ class MdBlocksTest {
         assertEquals(listOf(MdBlock.Para("普通 | 竖线")), MdBlocks.parse("普通 | 竖线"))
     }
 }
+
+/** B2：逐章提取的提示词和容错解析——不碰协程/网络，纯函数测试 */
+class ExtractPromptsTest {
+    private val sample = """
+        SUMMARY: 韩立在七玄门拜入墨大夫门下，开始学习炼药。
+        EVENT: 韩立通过考核进入七玄门
+        EVENT: 墨大夫收韩立为徒
+        CHARS: 韩立｜本书主角，七玄门新弟子
+        CHARS: 墨大夫 | 韩立的师傅，炼药师
+        PLACES: 七玄门
+        PLACES: 落云山
+        FACTIONS: 七玄门
+        ITEMS: 青元丹｜疗伤用的丹药
+    """.trimIndent()
+
+    @Test fun parsesAllCategories() {
+        val e = ExtractPrompts.parse(sample)
+        assertEquals("韩立在七玄门拜入墨大夫门下，开始学习炼药。", e.summary)
+        assertEquals(listOf("韩立通过考核进入七玄门", "墨大夫收韩立为徒"), e.events)
+        assertEquals(
+            listOf(ExtractPrompts.NamedNote("韩立", "本书主角，七玄门新弟子"), ExtractPrompts.NamedNote("墨大夫", "韩立的师傅，炼药师")),
+            e.characters,
+        )
+        assertEquals(listOf("七玄门", "落云山"), e.places)
+        assertEquals(listOf("七玄门"), e.factions)
+        assertEquals(listOf(ExtractPrompts.NamedNote("青元丹", "疗伤用的丹药")), e.items)
+        assertEquals(0, e.droppedLines)
+        assertFalse(e.isEmpty)
+    }
+
+    @Test fun badLineOnlyDropsItself() {
+        val raw = "SUMMARY: 正常摘要\nEVENT: \nCHARS: 韩立｜主角\nPLACES:\n乱七八糟的一行不该被认出来\n"
+        val e = ExtractPrompts.parse(raw)
+        assertEquals("正常摘要", e.summary)
+        assertTrue(e.events.isEmpty())
+        assertEquals(1, e.characters.size)
+        assertTrue(e.places.isEmpty())
+        assertEquals(2, e.droppedLines) // EVENT: 和 PLACES: 两行冒号后面是空的，各丢一行
+    }
+
+    @Test fun ignoresUnrecognizedLinesWithoutCountingAsDropped() {
+        val raw = "好的，以下是整理结果：\n\nSUMMARY: 摘要\n（完）"
+        val e = ExtractPrompts.parse(raw)
+        assertEquals("摘要", e.summary)
+        assertEquals(0, e.droppedLines)
+    }
+
+    @Test fun toleratesFullwidthPunctuationBulletsAndCase() {
+        val raw = "- summary：小写加全角冒号\n**EVENT：** 加粗加全角\n1. chars：张三｜全角竖线"
+        val e = ExtractPrompts.parse(raw)
+        assertEquals("小写加全角冒号", e.summary)
+        assertEquals(listOf("加粗加全角"), e.events)
+        assertEquals(listOf(ExtractPrompts.NamedNote("张三", "全角竖线")), e.characters)
+    }
+
+    @Test fun charsWithoutSeparatorKeepsWholeAsName() {
+        val e = ExtractPrompts.parse("CHARS: 韩立")
+        assertEquals(listOf(ExtractPrompts.NamedNote("韩立", "")), e.characters)
+    }
+
+    @Test fun emptyInputIsEmptyExtraction() {
+        val e = ExtractPrompts.parse("")
+        assertEquals(ExtractPrompts.ChapterExtraction(), e)
+        assertTrue(e.isEmpty)
+    }
+
+    @Test fun messagesIncludeHeaderAndMaterial() {
+        val msgs = ExtractPrompts.messages("凡人修仙传", "忘语", "第一章 山边小村", "韩立七岁那年...")
+        assertEquals(2, msgs.size)
+        assertTrue(msgs[0].content.contains("不要"))
+        val user = msgs[1].content
+        assertTrue(user.contains("《凡人修仙传》"))
+        assertTrue(user.contains("忘语"))
+        assertTrue(user.contains("第一章 山边小村"))
+        assertTrue(user.contains("SUMMARY:"))
+        assertTrue(user.contains("韩立七岁那年..."))
+    }
+}

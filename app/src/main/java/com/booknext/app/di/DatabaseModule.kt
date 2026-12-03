@@ -8,6 +8,7 @@ import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.ChapterDao
 import com.booknext.app.data.local.db.ChapterSummaryDao
 import com.booknext.app.data.local.db.ChapterCharacterDao
+import com.booknext.app.data.local.db.ChapterLayerSummaryDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
@@ -45,6 +46,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
                 AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
@@ -62,6 +64,7 @@ object DatabaseModule {
     @Provides fun provideChapterDao(db: AppDatabase): ChapterDao = db.chapterDao()
     @Provides fun provideChapterSummaryDao(db: AppDatabase): ChapterSummaryDao = db.chapterSummaryDao()
     @Provides fun provideChapterCharacterDao(db: AppDatabase): ChapterCharacterDao = db.chapterCharacterDao()
+    @Provides fun provideChapterLayerSummaryDao(db: AppDatabase): ChapterLayerSummaryDao = db.chapterLayerSummaryDao()
 
     // ── Prefs ─────────────────────────────────────────────
 
@@ -90,8 +93,8 @@ object DatabaseModule {
         ChapterRepository(dao)
 
     @Provides @Singleton
-    fun provideChapterKnowledgeRepository(summaryDao: ChapterSummaryDao, characterDao: ChapterCharacterDao): ChapterKnowledgeRepository =
-        ChapterKnowledgeRepository(summaryDao, characterDao)
+    fun provideChapterKnowledgeRepository(summaryDao: ChapterSummaryDao, characterDao: ChapterCharacterDao, layerDao: ChapterLayerSummaryDao): ChapterKnowledgeRepository =
+        ChapterKnowledgeRepository(summaryDao, characterDao, layerDao)
 
     @Provides @Singleton
     fun provideReadingSessionRepository(dao: ReadingSessionDao): ReadingSessionRepository =

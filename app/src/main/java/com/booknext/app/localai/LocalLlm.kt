@@ -76,6 +76,7 @@ class LocalLlm @Inject constructor(
     @Volatile private var runtime: LiteRtRuntime? = null
     @Volatile private var llamaHandle: Long = 0L
     @Volatile private var llamaPath: String? = null
+    @Volatile private var llamaContextTokens: Int = 0
     @Volatile private var activeGenerationJob: Job? = null
     @Volatile private var lastAvail = Long.MAX_VALUE
     private val idleRelease = IdleRelease(scope) { release() }
@@ -198,6 +199,7 @@ class LocalLlm @Inject constructor(
                 if (llamaHandle != 0L) LlamaNative.nativeFree(llamaHandle)
                 llamaHandle = 0L
                 llamaPath = null
+                llamaContextTokens = 0
                 _status.value = LocalStatus(note = _status.value.note)
             }
         }
@@ -227,9 +229,12 @@ class LocalLlm @Inject constructor(
         val av = availability()
         if (!av.ready) { emit(AiChunk.Failed(av.reason ?: "本机模型还不能用", false)); return@flow }
         val m = model
-        Log.i("BookNext", "本机生成：开始，模型=${m.label}，复用=${isModelLoaded(m)}")
-        val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, m.contextTokens / 2)
-        val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
+        // A0 第②步：Qwen（llama.cpp）按设置里选的上下文大小覆盖（默认标准 4096，可选大上下文 8192）；
+        // Gemma（LiteRT-LM）固定用模型自带的 8192，不受这个设置影响。
+        val effectiveContext = LocalModels.effectiveContextTokens(m, settings.qwenContextMode)
+        Log.i("BookNext", "本机生成：开始，模型=${m.label}，上下文=$effectiveContext，复用=${isModelLoaded(m, effectiveContext)}")
+        val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, effectiveContext / 2)
+        val parts = LocalPrompt.fit(LocalPrompt.split(messages), effectiveContext, maxOut)
         val temp = temperature ?: (if (m.backend == LocalBackend.LLAMA_CPP) SamplerDefaults.TEMPERATURE.toDouble() else LiteRtRuntime.DEFAULT_TEMPERATURE)
         // A0：诊断日志——这次实际送进模型的材料量和采样参数，摸底阶段用来核对"材料量/温度是否合适"
         Log.i(
@@ -432,10 +437,11 @@ class LocalLlm @Inject constructor(
 
     private fun ensureLlamaLoaded(m: LocalModel): Long {
         val path = models.modelFile(m).absolutePath
+        val tokens = LocalModels.effectiveContextTokens(m, settings.qwenContextMode)
         if (!path.endsWith(m.format.ext, ignoreCase = true)) {
             throw IllegalStateException("模型格式与 llama.cpp 后端不匹配：${m.fileName}")
         }
-        if (llamaHandle != 0L && llamaPath == path) {
+        if (llamaHandle != 0L && llamaPath == path && llamaContextTokens == tokens) {
             Log.i("BookNext", "本机 GGUF 复用：${m.fileName}")
             return llamaHandle
         }
@@ -447,6 +453,7 @@ class LocalLlm @Inject constructor(
         }
         llamaHandle = 0L
         llamaPath = null
+        llamaContextTokens = 0
         lastAvail = availableMemory()
         if (!LocalModels.memoryEnough(lastAvail, m)) {
             Log.w("BookNext", "本机 GGUF：可用内存 ${ModelSizes.gbText(lastAvail)} 低于建议值，照样尝试加载")
@@ -455,9 +462,10 @@ class LocalLlm @Inject constructor(
         val threads = LocalModels.llamaThreads(Runtime.getRuntime().availableProcessors())
         val t0 = System.currentTimeMillis()
         try {
-            llamaHandle = LlamaNative.nativeLoad(path, threads, m.contextTokens)
+            llamaHandle = LlamaNative.nativeLoad(path, threads, tokens)
             llamaPath = path
-            Log.i("BookNext", "本机 GGUF 已加载：${m.fileName}，线程 $threads，用时 ${System.currentTimeMillis() - t0} ms")
+            llamaContextTokens = tokens
+            Log.i("BookNext", "本机 GGUF 已加载：${m.fileName}，线程 $threads，上下文 $tokens，用时 ${System.currentTimeMillis() - t0} ms")
             _status.value = LocalStatus(loadedId = m.id, onGpu = false, note = "llama.cpp · 处理器")
             return llamaHandle
         } catch (e: Throwable) {
@@ -478,9 +486,9 @@ class LocalLlm @Inject constructor(
         mi.totalMem
     }.getOrDefault(Long.MAX_VALUE)
 
-    private fun isModelLoaded(m: LocalModel): Boolean = when (m.backend) {
+    private fun isModelLoaded(m: LocalModel, contextTokens: Int): Boolean = when (m.backend) {
         LocalBackend.LITERT_LM -> runtime?.modelPath == models.modelFile(m).absolutePath
-        LocalBackend.LLAMA_CPP -> llamaHandle != 0L && llamaPath == models.modelFile(m).absolutePath
+        LocalBackend.LLAMA_CPP -> llamaHandle != 0L && llamaPath == models.modelFile(m).absolutePath && llamaContextTokens == contextTokens
     }
 }
 

@@ -342,6 +342,11 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = com.booknext.app.localai.LocalComputeMode.of(prefs.getString("local.compute", null))
         set(v) { prefs.edit().putString("local.compute", v.key).apply() }
 
+    /** Qwen3.5 的上下文大小：默认标准 4096，在设置里可主动切换到大上下文 8192（A0 第②步摸底新增）。 */
+    var qwenContextMode: com.booknext.app.localai.QwenContextMode
+        get() = com.booknext.app.localai.QwenContextMode.of(prefs.getString("local.qwen_ctx", null))
+        set(v) { prefs.edit().putString("local.qwen_ctx", v.key).apply() }
+
     /** 「用其他应用」里固定到前面的 App（组件名） */
     var pinnedApps: List<String>
         get() = (prefs.getString("pinned", "") ?: "").split('|').filter { it.isNotBlank() }

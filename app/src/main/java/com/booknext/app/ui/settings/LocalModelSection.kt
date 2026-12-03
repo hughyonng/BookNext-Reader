@@ -23,6 +23,7 @@ import com.booknext.app.localai.LocalModels
 import com.booknext.app.localai.LocalBackend
 import com.booknext.app.localai.LocalComputeMode
 import com.booknext.app.localai.LocalStatus
+import com.booknext.app.localai.QwenContextMode
 import com.booknext.app.offline.ModelFormat
 import com.booknext.app.offline.ModelState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -48,6 +49,8 @@ class LocalModelViewModel @Inject constructor(
     val chosenId: StateFlow<String> = _chosenId
     private val _computeMode = MutableStateFlow(settings.localComputeMode)
     val computeMode: StateFlow<LocalComputeMode> = _computeMode
+    private val _qwenContextMode = MutableStateFlow(settings.qwenContextMode)
+    val qwenContextMode: StateFlow<QwenContextMode> = _qwenContextMode
 
     fun state(m: LocalModel): StateFlow<ModelState> = manager.state(m)
     fun start(m: LocalModel) = manager.start(m)
@@ -69,6 +72,14 @@ class LocalModelViewModel @Inject constructor(
         settings.localComputeMode = mode
         if (mode == LocalComputeMode.FAST) settings.localGpuBroken = false
         _computeMode.value = mode
+        llm.release()
+    }
+
+    /** 切换 Qwen 的上下文大小（A0 第②步摸底新增）；切换后释放旧的加载，下次用时按新大小重新加载。 */
+    fun setQwenContextMode(mode: QwenContextMode) {
+        if (mode == _qwenContextMode.value) return
+        settings.qwenContextMode = mode
+        _qwenContextMode.value = mode
         llm.release()
     }
 
@@ -104,6 +115,7 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     val metered by vm.metered.collectAsState()
     val chosenId by vm.chosenId.collectAsState()
     val computeMode by vm.computeMode.collectAsState()
+    val qwenContextMode by vm.qwenContextMode.collectAsState()
     val chosenModel = LocalModels.chosen(chosenId)
     var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
     var gpuTick by remember { mutableIntStateOf(0) }
@@ -140,6 +152,24 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
         }
         Text(
             computeMode.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    if (chosenModel.backend == LocalBackend.LLAMA_CPP) {
+        Text("Qwen 上下文大小", style = MaterialTheme.typography.titleSmall)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            QwenContextMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = qwenContextMode == mode,
+                    onClick = { vm.setQwenContextMode(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(index, QwenContextMode.entries.size),
+                ) { Text(mode.label) }
+            }
+        }
+        Text(
+            qwenContextMode.description,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

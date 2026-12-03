@@ -130,6 +130,25 @@ class LocalAiTest {
         assertFalse(LocalComputeMode.FAST.useGpu(LocalModels.QWEN4))
     }
 
+    // ── A0 第②步：Qwen 上下文大小开关 ──
+    @Test fun qwenContextModeDefaultsToStandard() {
+        assertEquals(QwenContextMode.STANDARD, QwenContextMode.of(null))
+        assertEquals(QwenContextMode.STANDARD, QwenContextMode.of("unknown"))
+        assertEquals(QwenContextMode.LARGE, QwenContextMode.of("large"))
+        assertEquals(4096, QwenContextMode.STANDARD.tokens)
+        assertEquals(8192, QwenContextMode.LARGE.tokens)
+    }
+
+    @Test fun effectiveContextTokensOnlyOverridesLlamaCppModels() {
+        // Qwen（llama.cpp）按设置覆盖
+        assertEquals(4096, LocalModels.effectiveContextTokens(LocalModels.QWEN4, QwenContextMode.STANDARD))
+        assertEquals(8192, LocalModels.effectiveContextTokens(LocalModels.QWEN4, QwenContextMode.LARGE))
+        assertEquals(8192, LocalModels.effectiveContextTokens(LocalModels.QWEN9, QwenContextMode.LARGE))
+        // Gemma（LiteRT-LM）固定用模型自带的值，不受这个设置影响
+        assertEquals(LocalModels.E4B.contextTokens, LocalModels.effectiveContextTokens(LocalModels.E4B, QwenContextMode.STANDARD))
+        assertEquals(LocalModels.E4B.contextTokens, LocalModels.effectiveContextTokens(LocalModels.E4B, QwenContextMode.LARGE))
+    }
+
     // ── 消息拆分 ──
     @Test fun splitSystemHistoryLast() {
         val p = LocalPrompt.split(listOf(

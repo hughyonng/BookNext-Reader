@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
@@ -184,9 +185,12 @@ fun ReaderToolbarOverlay(
     var showSearch by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var showTtsSettings by remember { mutableStateOf(false) }
-    BackHandler(enabled = panel != null || showSearch || showMore) {
+    // 第四轮新增：顶栏「更多工具」里的「跳转到章节」，弹小对话框输入章节号
+    var showJumpDialog by remember { mutableStateOf(false) }
+    BackHandler(enabled = panel != null || showSearch || showMore || showJumpDialog) {
         panel = null
         showSearch = false
+        showJumpDialog = false
         showMore = false
     }
     BackHandler(enabled = panel == null && !showSearch && !showMore && visible) { onVisibleChange(false) }
@@ -281,6 +285,11 @@ fun ReaderToolbarOverlay(
                                         text = { Text("笔记") },
                                         leadingIcon = { Icon(Icons.Default.EditNote, null) },
                                         onClick = { showMore = false; panel = "notes" },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("跳转到章节") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.FormatListNumbered, null) },
+                                        onClick = { showMore = false; showJumpDialog = true },
                                     )
                                 }
                             }
@@ -403,8 +412,56 @@ fun ReaderToolbarOverlay(
                     onDismiss = { showSearch = false },
                 )
             }
+            if (showJumpDialog) {
+                JumpToChapterDialog(
+                    tocEntries = state.tocEntries,
+                    onJump = { idx -> onTocJump(idx); showJumpDialog = false },
+                    onDismiss = { showJumpDialog = false },
+                )
+            }
         }
     }
+}
+
+/**
+ * 跳转到章节（第四轮新增）：输入章节号直接跳，不用在目录里一条条找。
+ * [tocEntries] 的顺序就是章节顺序，输入框显示给用户的是「第几章」（从 1 开始），
+ * 内部转换成 [TocEntry.index] 交给已有的 [onJump]（就是顶栏的 onTocJump）。
+ */
+@Composable
+private fun JumpToChapterDialog(
+    tocEntries: List<TocEntry>,
+    onJump: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    val total = tocEntries.size
+    val n = text.trim().toIntOrNull()
+    val valid = total > 0 && n != null && n in 1..total
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("跳转到章节") },
+        text = {
+            Column {
+                Text(if (total > 0) "共 $total 章，输入要跳到第几章" else "这本书还没有章节目录")
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter { c -> c.isDigit() } },
+                    label = { Text("章节号") },
+                    singleLine = true,
+                    enabled = total > 0,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { tocEntries.getOrNull(n!! - 1)?.let { onJump(it.index) } }, enabled = valid) {
+                Text("跳转")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable

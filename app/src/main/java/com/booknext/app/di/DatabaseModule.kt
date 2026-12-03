@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
 import com.booknext.app.data.local.db.BookDao
+import com.booknext.app.data.local.db.ChapterDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
@@ -12,6 +13,7 @@ import com.booknext.app.data.local.prefs.ReaderPrefs
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
+import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
@@ -38,6 +40,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
@@ -52,6 +55,7 @@ object DatabaseModule {
     @Provides fun provideAiCacheDao(db: AppDatabase): com.booknext.app.ai.AiCacheDao = db.aiCacheDao()
     @Provides fun provideBilingualTranslationDao(db: AppDatabase): BilingualTranslationDao = db.bilingualTranslationDao()
     @Provides fun provideBilingualSentenceTranslationDao(db: AppDatabase): BilingualSentenceTranslationDao = db.bilingualSentenceTranslationDao()
+    @Provides fun provideChapterDao(db: AppDatabase): ChapterDao = db.chapterDao()
 
     // ── Prefs ─────────────────────────────────────────────
 
@@ -74,6 +78,10 @@ object DatabaseModule {
     @Provides @Singleton
     fun provideAnnotationRepository(dao: AnnotationDao): AnnotationRepository =
         AnnotationRepository(dao)
+
+    @Provides @Singleton
+    fun provideChapterRepository(dao: ChapterDao): ChapterRepository =
+        ChapterRepository(dao)
 
     @Provides @Singleton
     fun provideReadingSessionRepository(dao: ReadingSessionDao): ReadingSessionRepository =

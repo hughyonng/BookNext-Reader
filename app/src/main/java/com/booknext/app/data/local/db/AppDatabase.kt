@@ -11,8 +11,9 @@ import androidx.room.RoomDatabase
         com.booknext.app.ai.AiCacheEntity::class,
         BilingualTranslationEntity::class,
         BilingualSentenceTranslationEntity::class,
+        ChapterEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun aiCacheDao(): com.booknext.app.ai.AiCacheDao
     abstract fun bilingualTranslationDao(): BilingualTranslationDao
     abstract fun bilingualSentenceTranslationDao(): BilingualSentenceTranslationDao
+    abstract fun chapterDao(): ChapterDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -102,6 +104,14 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("DELETE FROM bilingual_translations")
                 db.execSQL(BilingualSentenceSchema.CREATE_TABLE)
                 BilingualSentenceSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v9：B1 新增持久化章节表 `chapters`（见 [ChapterEntity]）。只新增表，不动其他数据。 */
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterSchema.CREATE_TABLE)
+                db.execSQL(ChapterSchema.CREATE_INDEX)
             }
         }
     }

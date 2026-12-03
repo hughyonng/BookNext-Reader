@@ -42,6 +42,28 @@ object BookCorpus {
 
     private val SENTENCE_END = "。！？!?；;…\n"
 
+    /**
+     * B1 新增：统一的「这一行是不是章节标题」判断，来源是原来 [com.booknext.app.util.TxtToEpubConverter]
+     * 里单独写的那套正则（覆盖「第X章/节/卷/回/篇/集/部」中文数字和阿拉伯数字、Chapter N、CHAPTER N、
+     * Part N、单独的「卷X」、序章/终章/尾声/楔子/番外）；之前 [com.booknext.app.ui.reader.txt.TxtReaderScreen]
+     * 的目录面板另外写了一套更糙的规则（只覆盖「第」「Chapter」开头、纯数字编号、中文数字编号），
+     * 两套规则不一致，识别结果可能对不上。现在统一只留这一套，两处都改调这个函数。
+     */
+    private val CHAPTER_TITLE_REGEX = Regex(
+        """^[\s　]*""" +
+            """(第\s*[〇一二三四五六七八九十百千万零0-9０-９]+\s*[章节卷回篇集部]""" +
+            """|Chapter\s+\d+""" +
+            """|CHAPTER\s+\d+""" +
+            """|Part\s+\d+""" +
+            """|卷\s*[〇一二三四五六七八九十百千万零0-9]+""" +
+            """|序章|终章|尾声|楔子|番外.*""" +
+            """).*$""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+    )
+
+    /** [line] 去掉首尾空白后是否像一行章节标题；外层自己再按长度等场景需要加别的过滤 */
+    fun isChapterTitleLine(line: String): Boolean = CHAPTER_TITLE_REGEX.matches(line.trim())
+
     private val ENTITIES = mapOf(
         "&nbsp;" to " ", "&amp;" to "&", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&apos;" to "'",
         "&mdash;" to "—", "&ndash;" to "–", "&hellip;" to "…", "&ldquo;" to "“", "&rdquo;" to "”", "&lsquo;" to "‘", "&rsquo;" to "’",

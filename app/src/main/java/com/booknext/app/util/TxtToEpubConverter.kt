@@ -16,18 +16,9 @@ import java.util.zip.ZipOutputStream
  */
 object TxtToEpubConverter {
 
-    // 匹配章节标题：第X章/节、Chapter N、CHAPTER N、卷X、Part N 等
-    private val CHAPTER_REGEX = Regex(
-        """^[\s　]*""" +
-        """(第\s*[〇一二三四五六七八九十百千万零0-9０-９]+\s*[章节卷回篇集部]""" +
-        """|Chapter\s+\d+""" +
-        """|CHAPTER\s+\d+""" +
-        """|Part\s+\d+""" +
-        """|卷\s*[〇一二三四五六七八九十百千万零0-9]+""" +
-        """|序章|终章|尾声|楔子|番外.*""" +
-        """).*$""",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
-    )
+    // B1 起：章节标题识别统一改调 com.booknext.app.ai.BookCorpus.isChapterTitleLine()，
+    // 不再在这里单独维护一套正则——原来这里和 TxtReaderScreen.kt 目录面板各写了一套规则，
+    // 两边不一致，识别结果可能对不上，统一只留一套。
 
     data class Chapter(val title: String, val lines: List<String>)
 
@@ -71,7 +62,7 @@ object TxtToEpubConverter {
 
         for (line in lines) {
             val trimmed = line.trim()
-            if (CHAPTER_REGEX.matches(trimmed) && trimmed.length <= 60) {
+            if (trimmed.length <= 60 && com.booknext.app.ai.BookCorpus.isChapterTitleLine(trimmed)) {
                 // 保存上一章
                 if (currentLines.any { it.isNotBlank() }) {
                     chapters.add(Chapter(currentTitle, currentLines.toList()))

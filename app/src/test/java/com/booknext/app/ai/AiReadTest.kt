@@ -133,6 +133,27 @@ class BookCorpusTest {
         assertEquals(0, BookCorpus.txtLine(0, 0.0, 0, 120))
         assertEquals("开头", BookCorpus.txtChapters(listOf("a"), emptyList()).first().title)
     }
+
+    // B1 新增：统一的章节标题识别——和 TxtToEpubConverter 原来那套正则覆盖的样式保持一致
+    @Test fun isChapterTitleLineMatchesKnownStyles() {
+        assertTrue(BookCorpus.isChapterTitleLine("第一章 雾茫茫"))
+        assertTrue(BookCorpus.isChapterTitleLine("第 123 章"))
+        assertTrue(BookCorpus.isChapterTitleLine("第一回"))
+        assertTrue(BookCorpus.isChapterTitleLine("Chapter 5"))
+        assertTrue(BookCorpus.isChapterTitleLine("CHAPTER 12"))
+        assertTrue(BookCorpus.isChapterTitleLine("Part 2"))
+        assertTrue(BookCorpus.isChapterTitleLine("卷三"))
+        assertTrue(BookCorpus.isChapterTitleLine("序章"))
+        assertTrue(BookCorpus.isChapterTitleLine("终章"))
+        assertTrue(BookCorpus.isChapterTitleLine("尾声"))
+        assertTrue(BookCorpus.isChapterTitleLine("楔子"))
+        assertTrue(BookCorpus.isChapterTitleLine("番外一"))
+        // 不该命中的普通正文行、纯数字编号（这两种 TxtToEpubConverter 原来的正则也不认，统一后行为不变）
+        assertFalse(BookCorpus.isChapterTitleLine("他走进了房间，心里有些紧张。"))
+        assertFalse(BookCorpus.isChapterTitleLine("1. 开篇"))
+        assertFalse(BookCorpus.isChapterTitleLine("一、开篇"))
+        assertFalse(BookCorpus.isChapterTitleLine(""))
+    }
 }
 
 class AiCorpusTest {

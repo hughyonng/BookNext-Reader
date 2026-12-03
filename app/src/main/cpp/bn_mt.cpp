@@ -35,10 +35,9 @@ struct Engine {
     const llama_vocab * vocab = nullptr;
     std::atomic<bool> cancel{false};
     std::mutex busy;  // 同一时间只翻一段 / 只聊一轮
-    // 「聊天流式」通道（nativeGenerateChatStream）专用：这个 Engine 的 KV 缓存里目前实际驻留的完整词元序列
-    // （上一轮的提示词 + 生成结果）。普通的 nativeGenerate / nativeGenerateStream（混元翻译）每次都会清空
-    // 上下文，不会用到这个字段。
-    std::vector<llama_token> chat_tokens;
+    // 2026-12-03 起：聊天流式通道（nativeGenerateChatStream）原来尝试判断能否复用上一轮的 KV 缓存，
+    // 但判断条件和「问这本书」每轮都重新检索新摘录的实际用法不匹配，前缀几乎从未对上，形同虚设
+    // （详见 commit 说明）。改为和混元翻译一样，每次都清空重来，不再维护驻留词元序列这个字段。
 };
 
 std::once_flag g_backend_once;
@@ -83,14 +82,6 @@ std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string &
     if (got < 0) return {};
     toks.resize(got);
     return toks;
-}
-
-// 两个词元序列从头开始相同的长度（用于「聊天流式」判断能不能复用上一轮的 KV 缓存）
-size_t common_prefix_len(const std::vector<llama_token> & a, const std::vector<llama_token> & b) {
-    const size_t n = std::min(a.size(), b.size());
-    size_t i = 0;
-    while (i < n && a[i] == b[i]) i++;
-    return i;
 }
 
 void append_piece(const llama_vocab * vocab, llama_token tok, std::string & out) {
@@ -189,7 +180,6 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerate(JNIEnv * env, jobject, 
 
     // 每次翻译前清空上一次留下的上下文
     llama_memory_clear(llama_get_memory(e->ctx), true);
-    e->chat_tokens.clear();
 
     const std::string prompt = to_std(env, jprompt);
     std::vector<llama_token> toks = tokenize(e->vocab, prompt);
@@ -245,7 +235,6 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateStream(
     std::lock_guard<std::mutex> lock(e->busy);
     e->cancel.store(false);
     llama_memory_clear(llama_get_memory(e->ctx), true);
-    e->chat_tokens.clear();
 
     jclass sink_class = sink ? env->GetObjectClass(sink) : nullptr;
     jmethodID on_text = sink_class ? env->GetMethodID(sink_class, "onText", "([B)V") : nullptr;
@@ -312,10 +301,10 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateStream(
 }
 
 // Qwen 聊天 / AI 读书 / 解读用：多轮对话场景，和混元翻译分开一条通道（A7 第②项）。
-// 和 nativeGenerateStream 的关键区别：不无条件清空上下文——如果这次的完整提示词词元序列
-// 恰好以上一轮驻留在 KV 缓存里的词元序列为前缀（也就是「上次的内容 + 这次新增的部分」），
-// 就只 decode 新增的那一段，复用已有的 KV 缓存，省掉重新 prefill 全部历史的时间。
-// 任何对不上的情况（编辑了问题、换了书、历史被裁剪等）都整体退回「清空重来」，正确性优先于速度。
+// 2026-12-03 起：和 nativeGenerateStream 行为一致，每次都无条件清空上下文、整段重新 prefill。
+// 原本这里尝试判断能否复用上一轮 KV 缓存，但本通道唯一的多轮场景「问这本书」每轮都会为新问题
+// 重新检索一批不同的原文摘录塞进提示词，上一轮驻留的内容基本不可能是这一轮的前缀，判断条件
+// 几乎从未成立——不是偶发没生效，是设计和实际用法从一开始就不匹配，形同虚设，故去掉。
 extern "C" JNIEXPORT void JNICALL
 Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
     JNIEnv * env, jobject, jlong handle, jstring jprompt, jint max_tokens,
@@ -342,20 +331,14 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
         return;
     }
 
-    // 判断能不能复用：必须是「上次驻留的整段」正好是这次提示词的前缀，而且这次确实更长（有新内容）。
-    size_t reuse = 0;
-    if (!e->chat_tokens.empty() && e->chat_tokens.size() < toks.size()) {
-        const size_t common = common_prefix_len(e->chat_tokens, toks);
-        if (common == e->chat_tokens.size()) reuse = common;
-    }
-    if (reuse == 0) {
-        llama_memory_clear(llama_get_memory(e->ctx), true);
-    }
+    // 2026-12-03 起：不再尝试判断能否复用上一轮 KV 缓存。「问这本书」这个本通道唯一的多轮场景，
+    // 每轮都会为新问题重新检索一批不同的原文摘录塞进提示词，上一轮驻留的内容基本不可能是这一轮的
+    // 前缀，之前的复用判断条件几乎从未成立，形同虚设。改成和混元翻译一样，每次都清空重来，
+    // 诚实、简单、行为可预期。真正能从多轮复用里拿到收益的场景（章节摘要顺序跑）留给 B 批解决。
+    llama_memory_clear(llama_get_memory(e->ctx), true);
 
     if ((int32_t) toks.size() > n_ctx - 32) {
-        // 放不下：复用也没用，彻底清空，让调用方知道太长（Kotlin 侧已会先裁剪历史，这里是兜底）
-        llama_memory_clear(llama_get_memory(e->ctx), true);
-        e->chat_tokens.clear();
+        // 放不下：让调用方知道太长（Kotlin 侧已会先裁剪历史，这里是兜底）
         env->DeleteLocalRef(sink_class);
         throw_java(env, "too_long");
         return;
@@ -364,10 +347,9 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
     if (budget > n_ctx - (int32_t) toks.size()) budget = n_ctx - (int32_t) toks.size();
 
     const int64_t t0 = now_ms();
-    for (size_t i = reuse; i < toks.size(); i += 512) {
+    for (size_t i = 0; i < toks.size(); i += 512) {
         const int32_t n = (int32_t) std::min<size_t>(512, toks.size() - i);
         if (llama_decode(e->ctx, llama_batch_get_one(toks.data() + i, n)) != 0) {
-            e->chat_tokens.clear();
             env->DeleteLocalRef(sink_class);
             throw_java(env, e->cancel.load() ? "cancelled" : "decode_failed");
             return;
@@ -379,11 +361,9 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
     std::string out;
     size_t sent = 0;
     int32_t n_gen = 0;
-    std::vector<llama_token> all_tokens = toks;  // 聊到这一步为止，物理上会驻留在 KV 缓存里的完整词元序列
     for (int32_t i = 0; i < budget; i++) {
         if (e->cancel.load()) {
             llama_sampler_free(smpl);
-            e->chat_tokens.clear();
             env->DeleteLocalRef(sink_class);
             throw_java(env, "cancelled");
             return;
@@ -391,7 +371,6 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
         llama_token tok = llama_sampler_sample(smpl, e->ctx, -1);
         if (llama_vocab_is_eog(e->vocab, tok)) break;
         append_piece(e->vocab, tok, out);
-        all_tokens.push_back(tok);
         n_gen++;
         if (n_gen == 1 || n_gen % 2 == 0) {
             const size_t end = utf8_complete_end(out);
@@ -400,7 +379,6 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
         }
         if (llama_decode(e->ctx, llama_batch_get_one(&tok, 1)) != 0) {
             llama_sampler_free(smpl);
-            e->chat_tokens.clear();
             env->DeleteLocalRef(sink_class);
             throw_java(env, e->cancel.load() ? "cancelled" : "decode_failed");
             return;
@@ -410,11 +388,8 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
     llama_sampler_free(smpl);
     env->DeleteLocalRef(sink_class);
 
-    // 生成顺利完成：记住这一整轮驻留的词元序列，供下一轮判断能不能复用
-    e->chat_tokens = std::move(all_tokens);
-
-    LOGI("聊天通道：复用 %d / %d 个历史词元，新处理提示词 %d 个用 %lld ms；流式生成 %d 个用 %lld ms",
-         (int) reuse, (int) toks.size(), (int) (toks.size() - reuse), (long long) (t1 - t0), n_gen, (long long) (now_ms() - t1));
+    LOGI("聊天通道：提示词 %d 个词元用 %lld ms；流式生成 %d 个用 %lld ms",
+         (int) toks.size(), (long long) (t1 - t0), n_gen, (long long) (now_ms() - t1));
 }
 
 extern "C" JNIEXPORT void JNICALL

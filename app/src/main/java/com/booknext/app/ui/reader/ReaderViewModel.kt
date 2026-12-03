@@ -10,6 +10,7 @@ import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.data.remote.TranslatorService
 import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
+import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.PreparedBook
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.ui.reader.options.ControlOptions
@@ -41,6 +42,7 @@ class ReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val annotationRepository: AnnotationRepository,
     private val sessionRepository: ReadingSessionRepository,
+    private val chapterRepository: ChapterRepository,
     private val ttsController: TtsController,
     val autoScrollController: AutoScrollController,
     private val readerPrefs: ReaderPrefs,
@@ -479,6 +481,15 @@ class ReaderViewModel @Inject constructor(
                 }
                 // 预先在后台加载繁简词库，搜索时同时匹配简繁写法不用等
                 launch { runCatching { zhLoader(appContext).variants("书") } }
+                // B1 新增：EPUB/TXT 阅读页在后台把 AiCorpus 发布出来的内存章节落进持久化章节表
+                // （供 B4~B9 跨次启动查询）。EPUB 会先发一次空标题版本、目录读完后再补一次标题，
+                // 两次都会收到，按 bookId+chapterIndex upsert，不会重复堆积，以最后一次为准。
+                // 离开阅读页 viewModelScope 取消，这个收集自动停止，不用手动管理。
+                launch {
+                    com.booknext.app.ai.AiCorpus.state.collect { snap ->
+                        if (snap != null && snap.bookKey == bookId) chapterRepository.saveFrom(bookId, snap.chapters)
+                    }
+                }
             } catch (e: Exception) {
                 _state.value = ReaderState.Error(e.message ?: "加载失败")
             }

@@ -3,11 +3,16 @@ package com.booknext.app.data.repository
 import com.booknext.app.ai.BookScale
 import com.booknext.app.ai.CharacterCard
 import com.booknext.app.ai.CharacterMerger
+import com.booknext.app.ai.ChapterExtractor
 import com.booknext.app.ai.ExtractPrompts
 import com.booknext.app.ai.LayerPlan
 import com.booknext.app.ai.SpoilerGuard
+import com.booknext.app.data.local.db.BookKnowledgeRevisionDao
 import com.booknext.app.data.local.db.ChapterCharacterDao
 import com.booknext.app.data.local.db.ChapterCharacterEntity
+import com.booknext.app.data.local.db.ChapterKnowledgeStatus
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusDao
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusEntity
 import com.booknext.app.data.local.db.ChapterLayerSummaryDao
 import com.booknext.app.data.local.db.ChapterLayerSummaryEntity
 import com.booknext.app.data.local.db.ChapterPlaceDao
@@ -30,6 +35,16 @@ import javax.inject.Singleton
  *
  * B8 新增：地点持久化（[saveExtraction] 一并存地点）和「已知实体表」（[knownEntities]）——给
  * [SpoilerGuard] 用的人物+地点首次出场章节列表，判断 AI 回答是否提到了用户还没读到的内容。
+ *
+ * 2026-12-05 A7 复核修复新增：章节知识抽取状态表（[ChapterKnowledgeStatusEntity]，见
+ * [statusFor]/[isChapterComplete]/[recordChapterFailure]）——之前「这一章完成没完成」只看
+ * `chapter_summaries` 有没有一行，没法区分摘要和人物哪个真的成功，没法限制重试次数，重启应用就丢失
+ * 失败记录；[saveExtraction] 现在按 [ExtractPrompts.ChapterExtraction.sawCharsLine]/
+ * [ExtractPrompts.ChapterExtraction.charsExplicitlyEmpty] 区分"模型漏写 CHARS 行"和"模型明确表示
+ * 这一章没有人物"——只有后者才允许真的清空旧的人物记录，前者保留旧数据、标记不完整等重试，避免
+ * "摘要有了、人物却被静默清空"这种数据损坏。知识库修订号（[revisionFor]，见
+ * [BookKnowledgeRevisionDao]）给工具结果缓存键用：知识库内容变了（哪怕章节数没变，比如某一章
+ * 被重新抽取覆盖），修订号就会变，旧缓存自动失效。
  */
 @Singleton
 class ChapterKnowledgeRepository @Inject constructor(
@@ -37,22 +52,94 @@ class ChapterKnowledgeRepository @Inject constructor(
     private val characterDao: ChapterCharacterDao,
     private val layerDao: ChapterLayerSummaryDao,
     private val placeDao: ChapterPlaceDao,
+    private val statusDao: ChapterKnowledgeStatusDao,
+    private val revisionDao: BookKnowledgeRevisionDao,
 ) {
     /**
      * 存一章的抽取结果：摘要覆盖写（同章再存一次就是最新结果，供以后换模型重新抽取）；
-     * 人物整章替换（这一章的旧记录全删，换成这次抽到的——避免模型这次没认到某个人时，
-     * 旧的那条记录一直错误地留着）。[extraction.summary] 为空时不动摘要表那一行（已有数据不清空）。
+     * 人物怎么写要看情况（2026-12-05 修复，见类注释）：
+     * - 这次合并后有抽到人物 → 整章替换（这一章的旧记录全删，换成这次抽到的——避免模型这次没认到
+     *   某个人时，旧的那条记录一直错误地留着）；
+     * - 没抽到人物，但模型明确写了"CHARS: 无"（[ExtractPrompts.ChapterExtraction.charsExplicitlyEmpty]）
+     *   → 才真的清空，标记"确认为空"；
+     * - 没抽到人物，模型也没写"无"（大概率是漏写了整行格式）→ 不动旧记录，标记"失败待重试"。
+     * [extraction.places] 为空时不动旧地点记录，理由和人物一致，但地点目前没有"确认为空"的格式约定，
+     * 统一用"有内容才替换"这条更简单的规则（地点误删的后果远小于人物，暂不单独做三态判断）。
      */
-    suspend fun saveExtraction(bookId: String, chapterIndex: Int, extraction: ExtractPrompts.ChapterExtraction, model: String) {
+    suspend fun saveExtraction(
+        bookId: String,
+        chapterIndex: Int,
+        extraction: ExtractPrompts.ChapterExtraction,
+        model: String,
+        promptVersion: Int = ChapterExtractor.PROMPT_VERSION,
+        schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION,
+    ) {
         if (bookId.isBlank()) return
         if (extraction.summary.isNotBlank()) {
             summaryDao.upsertAll(listOf(ChapterSummaryEntity(bookId, chapterIndex, extraction.summary, model)))
         }
         val merged = CharacterMerger.mergeWithinChapter(extraction.characters)
-        characterDao.replaceChapter(bookId, chapterIndex, merged.map { ChapterCharacterEntity(bookId, chapterIndex, it.name, it.note) })
-        val places = extraction.places.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        placeDao.replaceChapter(bookId, chapterIndex, places.map { ChapterPlaceEntity(bookId, chapterIndex, it) })
+        val characterStatus = when {
+            merged.isNotEmpty() -> {
+                characterDao.replaceChapter(bookId, chapterIndex, merged.map { ChapterCharacterEntity(bookId, chapterIndex, it.name, it.note) })
+                ChapterKnowledgeStatus.DONE
+            }
+            extraction.charsExplicitlyEmpty -> {
+                // 模型明确表示这一章没有人物，才真的清空（如果这一章之前因为别的模型误判留了旧记录，这里纠正）
+                characterDao.replaceChapter(bookId, chapterIndex, emptyList())
+                ChapterKnowledgeStatus.EMPTY_CONFIRMED
+            }
+            else -> ChapterKnowledgeStatus.FAILED // 没抽到也没确认为空：保留旧记录不动，标记待重试
+        }
+        if (extraction.places.isNotEmpty()) {
+            val places = extraction.places.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            placeDao.replaceChapter(bookId, chapterIndex, places.map { ChapterPlaceEntity(bookId, chapterIndex, it) })
+        }
+        val summaryStatus = if (extraction.summary.isNotBlank()) ChapterKnowledgeStatus.DONE else ChapterKnowledgeStatus.FAILED
+        val prevAttempts = statusDao.forChapter(bookId, chapterIndex)?.attemptCount ?: 0
+        statusDao.upsertAll(listOf(ChapterKnowledgeStatusEntity(
+            bookId = bookId, chapterIndex = chapterIndex, promptVersion = promptVersion, schemaVersion = schemaVersion,
+            model = model, summaryStatus = summaryStatus, characterStatus = characterStatus,
+            attemptCount = prevAttempts + 1, lastError = null, updatedAt = System.currentTimeMillis(),
+        )))
+        revisionDao.bump(bookId)
     }
+
+    /**
+     * 调用本身失败（网络/超时/模型未配置）时记一笔——和上面"调用成功但没抽到东西"是两种不同的失败
+     * （见 [ChapterExtractor] 类注释），不动已有的摘要/人物数据，只记尝试次数和错误信息，供调度器
+     * 判断是否到了重试上限、供界面显示"第 N 章失败"。
+     */
+    suspend fun recordChapterFailure(bookId: String, chapterIndex: Int, model: String, errorMessage: String?, promptVersion: Int = ChapterExtractor.PROMPT_VERSION, schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION) {
+        if (bookId.isBlank()) return
+        val prevAttempts = statusDao.forChapter(bookId, chapterIndex)?.attemptCount ?: 0
+        statusDao.upsertAll(listOf(ChapterKnowledgeStatusEntity(
+            bookId = bookId, chapterIndex = chapterIndex, promptVersion = promptVersion, schemaVersion = schemaVersion,
+            model = model, summaryStatus = ChapterKnowledgeStatus.FAILED, characterStatus = ChapterKnowledgeStatus.FAILED,
+            attemptCount = prevAttempts + 1, lastError = errorMessage, updatedAt = System.currentTimeMillis(),
+        )))
+    }
+
+    suspend fun statusFor(bookId: String, chapterIndex: Int) = statusDao.forChapter(bookId, chapterIndex)
+
+    suspend fun statusesFor(bookId: String) = statusDao.forBook(bookId)
+
+    /** 这一章是不是真的完成了（版本号匹配、摘要和人物都不是 pending/failed）——调度器据此判断要不要跳过，
+     * 不再只看 `chapter_summaries` 有没有一行 */
+    suspend fun isChapterComplete(bookId: String, chapterIndex: Int, promptVersion: Int = ChapterExtractor.PROMPT_VERSION, schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION): Boolean {
+        val s = statusDao.forChapter(bookId, chapterIndex) ?: return false
+        if (s.promptVersion != promptVersion || s.schemaVersion != schemaVersion) return false
+        val summaryOk = s.summaryStatus == ChapterKnowledgeStatus.DONE
+        val charOk = s.characterStatus == ChapterKnowledgeStatus.DONE || s.characterStatus == ChapterKnowledgeStatus.EMPTY_CONFIRMED
+        return summaryOk && charOk
+    }
+
+    /** 这本书知识库的当前修订号；没写过任何章节时是 0 */
+    suspend fun revisionFor(bookId: String): Long = revisionDao.revisionFor(bookId) ?: 0L
+
+    /** 用户单独重试某一失败章节时调用——清掉这一章的状态记录（不动已经存在的摘要/人物），
+     * 调度器下次经过这一章会重新抽取并按 [saveExtraction] 的规则覆盖 */
+    suspend fun resetChapterStatus(bookId: String, chapterIndex: Int) = statusDao.clearChapter(bookId, chapterIndex)
 
     suspend fun summariesFor(bookId: String): List<ChapterSummaryEntity> = summaryDao.forBook(bookId)
 
@@ -82,8 +169,9 @@ class ChapterKnowledgeRepository @Inject constructor(
         CharacterMerger.mergeNames(placeDao.forBook(bookId).map { it.chapterIndex to it.name })
 
     /**
-     * B8：人物 + 地点合在一起的「已知实体表」（名字 + 首次出场章节），给 [SpoilerGuard.unreadMentions]
-     * 扫描 AI 回答用。故意用全书范围（不按 uptoChapter 过滤）——要判断「后面才出现」就得知道全书的首次出场章节。
+     * B8：人物 + 地点合在一起的「已知实体表」（名字 + 首次出场章节），给
+     * [SpoilerGuard.unreadMentions] 扫描用。故意用全书范围（不按 uptoChapter 过滤）——要判断「后面才
+     * 出现」就得知道全书的首次出场章节。
      */
     suspend fun knownEntities(bookId: String): List<SpoilerGuard.KnownEntity> =
         combineKnownEntities(mergedCharacters(bookId), mergedPlaces(bookId))
@@ -115,7 +203,7 @@ class ChapterKnowledgeRepository @Inject constructor(
     }
 
     /** 给已读到的章节组装"前情提要"材料：优先用分层摘要，分层摘要没覆盖到的尾部（通常是最新读到、
-     * 还没攒够一层的那几章）用逐章摘要补上。供 B7 全书类工具接线时直接用，不用自己拼。 */
+     * 还没凑够一层的那几章）用逐章摘要补上。供 B7 全书类工具接线时直接用，不用自己拼。 */
     suspend fun recapMaterial(bookId: String, uptoChapter: Int): List<String> =
         assembleRecapMaterial(layerDao.forBookUpTo(bookId, uptoChapter), summaryDao.forBookUpTo(bookId, uptoChapter))
 
@@ -124,6 +212,8 @@ class ChapterKnowledgeRepository @Inject constructor(
         characterDao.clearBook(bookId)
         layerDao.clearBook(bookId)
         placeDao.clearBook(bookId)
+        statusDao.clearBook(bookId)
+        revisionDao.clearBook(bookId)
     }
 
     companion object {

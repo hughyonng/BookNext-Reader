@@ -1,7 +1,10 @@
 package com.booknext.app.ai
 
+import com.booknext.app.data.local.db.BookKnowledgeRevisionDao
 import com.booknext.app.data.local.db.ChapterCharacterDao
 import com.booknext.app.data.local.db.ChapterCharacterEntity
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusDao
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusEntity
 import com.booknext.app.data.local.db.ChapterLayerSummaryDao
 import com.booknext.app.data.local.db.ChapterLayerSummaryEntity
 import com.booknext.app.data.local.db.ChapterPlaceDao
@@ -69,6 +72,26 @@ private class FakeChapterPlaceDao : ChapterPlaceDao {
     override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
 }
 
+/** 2026-12-05 A7 复核修复新增：章节知识抽取状态表的内存假实现 */
+private class FakeChapterKnowledgeStatusDao : ChapterKnowledgeStatusDao {
+    val rows = LinkedHashMap<Pair<String, Int>, ChapterKnowledgeStatusEntity>()
+    override suspend fun upsertAll(rows: List<ChapterKnowledgeStatusEntity>) {
+        rows.forEach { this.rows[it.bookId to it.chapterIndex] = it }
+    }
+    override suspend fun forBook(bookId: String) = rows.values.filter { it.bookId == bookId }.sortedBy { it.chapterIndex }
+    override suspend fun forChapter(bookId: String, chapterIndex: Int) = rows[bookId to chapterIndex]
+    override suspend fun clearChapter(bookId: String, chapterIndex: Int) { rows.remove(bookId to chapterIndex) }
+    override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
+}
+
+/** 知识库修订号表的内存假实现 */
+private class FakeBookKnowledgeRevisionDao : BookKnowledgeRevisionDao {
+    val rows = LinkedHashMap<String, Long>()
+    override suspend fun revisionFor(bookId: String) = rows[bookId]
+    override suspend fun setRevision(bookId: String, revision: Long) { rows[bookId] = revision }
+    override suspend fun clearBook(bookId: String) { rows.remove(bookId) }
+}
+
 /** 按内容生成回答的假生成器——从提示词里的"章节：xxx"或"范围：xxx"行取出标记塞进摘要，方便断言
  * "存下来的到底是哪一章/哪一层的结果"，不只是断言"有没有存"。[failOnCall] 可以让第几次调用失败，
  * 用来测试 B6 遇到失败要停下来、不继续往下跑。[lineFormat] 区分两种下游解析方式：B2 逐章抽取要认
@@ -96,7 +119,7 @@ private class ScriptedGenerator(
     }
 }
 
-/** B6：整本书知识库后台调度——顺序跑完逐章抽取（B2/B4）和分层摘要（B5），进度可查、失败即停。 */
+/** B6：整本书知识库的后台调度——顺序跑完逐章抽取（B2/B4）和分层摘要（B5），进度可查、失败即停。 */
 class BookKnowledgeSchedulerTest {
 
     private fun newRepository(): Triple<ChapterKnowledgeRepository, FakeChapterSummaryDao, FakeChapterLayerSummaryDao> {
@@ -104,7 +127,9 @@ class BookKnowledgeSchedulerTest {
         val characterDao = FakeChapterCharacterDao()
         val layerDao = FakeChapterLayerSummaryDao()
         val placeDao = FakeChapterPlaceDao()
-        return Triple(ChapterKnowledgeRepository(summaryDao, characterDao, layerDao, placeDao), summaryDao, layerDao)
+        val statusDao = FakeChapterKnowledgeStatusDao()
+        val revisionDao = FakeBookKnowledgeRevisionDao()
+        return Triple(ChapterKnowledgeRepository(summaryDao, characterDao, layerDao, placeDao, statusDao, revisionDao), summaryDao, layerDao)
     }
 
     private fun chapters(count: Int): List<BookChapter> =

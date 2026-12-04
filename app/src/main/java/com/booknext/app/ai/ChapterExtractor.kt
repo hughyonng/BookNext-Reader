@@ -14,7 +14,13 @@ package com.booknext.app.ai
  * B3（按量级细化材料量/重试次数）：[budgetFor]/[retryAllowed] 按 [BookScale] 给默认值——超长篇
  * （B6 要顺序跑几千次调用）缩小单次预算、不重试，换总耗时和电量；常规/中篇章节数不多，维持原预算、
  * 保留重试换质量。这仍然是打通参数通道后的保守起点（和 [TEMPERATURE] 一样），具体数值要不要再调，
- * 等 A0 真机日志和 B10 按量级分组验收的数据出来后再定，不是现在锁死。
+ * 等 A0 真机日志和 B10 按量级分组验收的数据出来后再定，不是现在就锁死。
+ *
+ * 2026-12-05 长章节分块修复（A7 复核发现）：原来超预算的章节直接 `chapterText.take(budget)`，
+ * 后半段文字根本不会进入这一章的抽取，哪怕之后整本书"整理完成"，长章节仍然可能信息缺失——
+ * 《许茂和他的女儿们》这类大章套小节的书尤其容易踩到。现在章节原文超过预算时改走 [extractChunked]：
+ * 按句末标点切成多块，每块各自走原来的单次调用（+ 各自的空结果重试），再把所有块的结果合并，
+ * 不再静默丢弃任何内容。预算以内的章节完全走老路径，不受影响（[extractOnce]，和之前行为逐字一致）。
  *
  * 不碰持久化（B4 的事）、不碰后台调度「跟 AI 读书页已选引擎、离线后台低优先级跑」（B6 的事）。
  */
@@ -49,11 +55,24 @@ object ChapterExtractor {
     /** 材料减到这个数以下，再减就没意义了，不重试 */
     const val MIN_RETRY_BUDGET = 1500
 
+    /** 抽取提示词版本号（2026-12-05 A7 复核修复新增）：以后改了 [ExtractPrompts] 的提示词措辞就在这里
+     * 自增——[com.booknext.app.data.repository.ChapterKnowledgeRepository] 按这个号判断一章的知识库
+     * 状态是不是用旧提示词抽的，版本号对不上就不当成"已完成"直接跳过，会重新抽取 */
+    const val PROMPT_VERSION = 1
+
+    /** 抽取结果的行格式/字段版本号：以后改了 CHARS/SUMMARY 等行的解析规则（[ExtractPrompts.parse]）
+     * 就在这里自增，道理和 [PROMPT_VERSION] 一样 */
+    const val SCHEMA_VERSION = 1
+
+    /** 章节分块用的断句字符，和 [BookCorpus] 切段落用的是同一个思路（往后找最近的句末标点断开，
+     * 不从词中间切） */
+    private const val SENTENCE_END = "。！？!?；;…\n"
+
     data class Result(
         val extraction: ExtractPrompts.ChapterExtraction,
         /** 是否真的发生了第二次调用（不管第二次结果如何） */
         val retried: Boolean,
-        /** 最终采用的那次调用实际发出去的材料字数 */
+        /** 最终采用的那次调用实际发出去的材料字数；分块时是所有块实际发出去的材料字数总和 */
         val materialChars: Int,
         /** 调用本身失败（和「调用成功但没抽到内容」是两回事，见类注释） */
         val failed: Boolean,
@@ -61,7 +80,7 @@ object ChapterExtractor {
     )
 
     /** [scale]（B3 新增）：不传就按常规书的默认值（和以前完全一样）；传了就决定 [budget] 的默认值和是否允许重试，
-     * 调用方仍可以显式传 [budget] 整体覆盖——两者独立，互不强制。 */
+     * 调用方仍可显式传 [budget] 整体覆盖——两者独立，互不强制。 */
     suspend fun extract(
         generator: TextGenerator,
         title: String,
@@ -72,7 +91,23 @@ object ChapterExtractor {
         budget: Int = budgetFor(scale),
     ): Result {
         if (chapterText.isBlank()) return Result(ExtractPrompts.ChapterExtraction(), retried = false, materialChars = 0, failed = false)
+        return if (chapterText.length <= budget) {
+            extractOnce(generator, title, author, chapterTitle, chapterText, scale, budget)
+        } else {
+            extractChunked(generator, title, author, chapterTitle, chapterText, scale, budget)
+        }
+    }
 
+    /** 原有的单次调用（+ 空结果时降材料量重试一次）逻辑；字数在预算以内的章节，或者分块后的每一块，走这条路径 */
+    private suspend fun extractOnce(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapterTitle: String,
+        chapterText: String,
+        scale: BookScale,
+        budget: Int,
+    ): Result {
         val material1 = chapterText.take(budget)
         val raw1 = runOnce(generator, title, author, chapterTitle, material1)
         val e1 = ExtractPrompts.parse(raw1.text)
@@ -81,7 +116,7 @@ object ChapterExtractor {
 
         val halved = budget / 2
         if (!retryAllowed(scale) || halved < MIN_RETRY_BUDGET || material1.length <= MIN_RETRY_BUDGET) {
-            // 不允许重试（超长篇），或材料本来就不大减半没意义；直接报回第一次（空）的结果，
+            // 不允许重试（超长篇），或材料本来就不大减半没意义；直接报回第一次（哪怕是空的）的结果，
             // 让上层决定要不要之后用别的方式重排
             return Result(e1, retried = false, materialChars = material1.length, failed = false)
         }
@@ -90,6 +125,86 @@ object ChapterExtractor {
         val e2 = ExtractPrompts.parse(raw2.text)
         return if (raw2.failed) Result(e1, retried = true, materialChars = material2.length, failed = true, errorMessage = raw2.errorMessage)
         else Result(e2, retried = true, materialChars = material2.length, failed = false)
+    }
+
+    /**
+     * 章节原文超过单次预算时走这条路径：先按 [splitIntoChunks] 切成若干块，每块各自走 [extractOnce]
+     * （包括它自己的空结果重试），再把所有块的结果按顺序合并：
+     * - 摘要按顺序拼接，不额外调一次模型做二次汇总——长章节本来就要跑好几次调用，再加一次汇总调用在
+     *   超长篇场景下成本不划算；拼接后的摘要会比单块长一些，但信息不丢，可接受；
+     * - 人物/物品跨块去重合并（直接复用 [CharacterMerger.mergeWithinChapter]，和同一章内多条记录去重是
+     *   同一个函数，不用再写一套）；
+     * - 事件/地点/势力合并后去重，保持先出现的顺序；
+     * - 只要有任意一块的调用本身失败（不是"调用成功但没抽到东西"），整章就标记 failed，调度器据此不会
+     *   把这一章当作完成——但已经成功的那些块的结果仍然按原样合并返回，不因为某一块失败就整章作废。
+     */
+    private suspend fun extractChunked(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapterTitle: String,
+        chapterText: String,
+        scale: BookScale,
+        budget: Int,
+    ): Result {
+        val chunks = splitIntoChunks(chapterText, budget)
+        val results = chunks.map { extractOnce(generator, title, author, chapterTitle, it, scale, budget) }
+        val extractions = results.map { it.extraction }
+
+        val summary = extractions.map { it.summary }.filter { it.isNotBlank() }.joinToString("；")
+        val events = extractions.flatMap { it.events }.distinct()
+        val places = extractions.flatMap { it.places }.distinct()
+        val factions = extractions.flatMap { it.factions }.distinct()
+        val items = extractions.flatMap { it.items }.distinctBy { it.name }
+        val mergedChars = CharacterMerger.mergeWithinChapter(extractions.flatMap { it.characters })
+        val sawCharsLine = extractions.any { it.sawCharsLine }
+        // 只有每一块都"明确表示这一块没有人物，或者这一块确实抽到了人物"，整章合并后才算真的确认为空；
+        // 只要有任何一块既没抽到人物、又没写"CHARS: 无"，就不能确认——宁可保守留着旧数据，标记不完整等重试
+        val charsExplicitlyEmpty = mergedChars.isEmpty() &&
+            extractions.all { it.charsExplicitlyEmpty || it.characters.isNotEmpty() }
+
+        val merged = ExtractPrompts.ChapterExtraction(
+            summary = summary,
+            events = events,
+            characters = mergedChars,
+            places = places,
+            factions = factions,
+            items = items,
+            droppedLines = extractions.sumOf { it.droppedLines },
+            sawCharsLine = sawCharsLine,
+            charsExplicitlyEmpty = charsExplicitlyEmpty,
+        )
+        val failedResult = results.firstOrNull { it.failed }
+        return Result(
+            extraction = merged,
+            retried = results.any { it.retried },
+            materialChars = results.sumOf { it.materialChars },
+            failed = failedResult != null,
+            errorMessage = failedResult?.errorMessage,
+        )
+    }
+
+    /** 按句末标点把 [text] 切成若干块，每块不超过 [chunkSize]（最后一块可能更短）；文本里完全没有句末
+     * 标点时（比如测试里的重复字符）就在 [chunkSize] 处硬切，不会卡死在死循环里。[text] 不超过
+     * [chunkSize] 时原样作为唯一一块返回。 */
+    internal fun splitIntoChunks(text: String, chunkSize: Int): List<String> {
+        if (text.length <= chunkSize) return listOf(text)
+        val out = ArrayList<String>()
+        var start = 0
+        while (start < text.length) {
+            var end = (start + chunkSize).coerceAtMost(text.length)
+            if (end < text.length) {
+                // 往后最多再找半块，找到句末标点就在那里断开；找不到就维持硬切位置
+                val limit = (end + chunkSize / 2).coerceAtMost(text.length)
+                var i = end
+                while (i < limit && text[i] !in SENTENCE_END) i++
+                end = if (i < limit) i + 1 else end
+            }
+            val piece = text.substring(start, end)
+            if (piece.isNotBlank()) out.add(piece)
+            start = end
+        }
+        return out
     }
 
     private data class Raw(val text: String, val failed: Boolean, val errorMessage: String?)

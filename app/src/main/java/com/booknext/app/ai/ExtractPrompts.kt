@@ -27,6 +27,11 @@ object ExtractPrompts {
     private val LEADING_BULLET = Regex("""^[-*•·]\s*""")
     private val LEADING_NUMBER = Regex("""^\d+[.、)]\s*""")
 
+    /** CHARS 行里用来明确表示"这一章真的没有人物"的几种写法——必须是模型主动这样写，
+     * 不是漏输出整行；只有命中这几种才允许 [com.booknext.app.data.repository.ChapterKnowledgeRepository]
+     * 真的清空这一章的旧人物记录，否则宁可保留旧数据、标记"本章人物抽取不完整，等待重试"。 */
+    private val EXPLICIT_EMPTY_TOKENS = setOf("无", "没有", "none", "n/a", "无。")
+
     /** CHARS / ITEMS 行里「名字｜备注」的分隔符，中英文竖线都认；没有分隔符就整段当名字，备注留空 */
     private fun splitNote(content: String): NamedNote {
         val i = content.indexOfFirst { it == '|' || it == '｜' }
@@ -42,8 +47,14 @@ object ExtractPrompts {
         val places: List<String> = emptyList(),
         val factions: List<String> = emptyList(),
         val items: List<NamedNote> = emptyList(),
-        /** 认出前缀但冒号后面是空的行数（这是唯一算「坏行」的情况；模型多余的寒暄、空行不算，直接忽略） */
+        /** 认出前缀但冒号后面是空的行数（这是唯一算"坏行"的情况；模型多余的寒暄、空行不算，直接忽略） */
         val droppedLines: Int = 0,
+        /** A7 复核修复新增：这次输出里有没有出现过「CHARS:」这一行（不管内容是不是"无"）——
+         * 没出现过，说明模型大概率漏写了整行，不能当成"这一章真的没有人物"去清空旧记录，
+         * 只有明确写了 CHARS: 无（见 [charsExplicitlyEmpty]）才算真的确认为空。 */
+        val sawCharsLine: Boolean = false,
+        /** CHARS 行内容命中 [EXPLICIT_EMPTY_TOKENS] 之一——模型主动表示这一章没有人物，不是漏写 */
+        val charsExplicitlyEmpty: Boolean = false,
     ) {
         /** 六类都没抽到任何东西——这才算这次调用「什么都没提取到」，交给 [ChapterExtractor] 判断是否要降材料量重试 */
         val isEmpty: Boolean
@@ -63,6 +74,8 @@ object ExtractPrompts {
         val factions = ArrayList<String>()
         val items = ArrayList<NamedNote>()
         var dropped = 0
+        var sawCharsLine = false
+        var charsExplicitlyEmpty = false
         for (rawLine in raw.replace("\r\n", "\n").split('\n')) {
             val cleaned = rawLine.trim().replace("**", "")
                 .let { LEADING_BULLET.replace(it, "") }
@@ -70,6 +83,10 @@ object ExtractPrompts {
             val m = LINE.find(cleaned.trim()) ?: continue
             val tag = m.groupValues[1].uppercase()
             val content = m.groupValues[2].trim()
+            if (tag == "CHARS") {
+                sawCharsLine = true
+                if (content.lowercase() in EXPLICIT_EMPTY_TOKENS) { charsExplicitlyEmpty = true; continue }
+            }
             if (content.isEmpty()) { dropped++; continue }
             when (tag) {
                 "SUMMARY" -> summaries.add(content)
@@ -80,7 +97,7 @@ object ExtractPrompts {
                 "ITEMS" -> items.add(splitNote(content))
             }
         }
-        return ChapterExtraction(summaries.joinToString(" "), events, chars, places, factions, items, dropped)
+        return ChapterExtraction(summaries.joinToString(" "), events, chars, places, factions, items, dropped, sawCharsLine, charsExplicitlyEmpty)
     }
 
     /** [material] 是已经按预算截断好的这一章原文（截断在 [ChapterExtractor] 里做，这里只管拼提示词） */
@@ -92,7 +109,7 @@ object ExtractPrompts {
             append("\n请按下面的格式整理这一章的内容（每类最多这么多条：事件 8 条、人物 10 个、地点 6 个、势力 4 个、物品 6 个；没有就不写那一行）：\n")
             append("SUMMARY: 这一章讲了什么，100~150字\n")
             append("EVENT: 一件具体发生的事\n")
-            append("CHARS: 人物名｜在这一章里的身份或和其他人的关系，不超过20字\n")
+            append("CHARS: 人物名｜在这一章里的身份或和其他人的关系，不超过20字。如果这一章确实没有任何人物出现或提及，写 CHARS: 无——不要漏写这一行\n")
             append("PLACES: 出现的地点名\n")
             append("FACTIONS: 出现的门派/势力/组织名\n")
             append("ITEMS: 出现的重要物品名｜简要说明，不超过20字\n")

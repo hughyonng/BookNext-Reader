@@ -137,6 +137,12 @@ class GatewayGenerator(
                 stallJob.cancel()
                 RequestLog.finish(record, "cancelled", gotText = gotText)
                 throw e
+            } catch (e: Throwable) {
+                // \u672c\u8f6e\u81ea\u68c0\u6392\u67e5\u65f6\u53d1\u73b0\u7684\u7f3a\u53e3\uff1a\u539f\u6765\u53ea\u6355\u83b7 CancellationException\uff0c\u5e95\u5c42\u751f\u6210\u5668\u82e5\u629b\u51fa\u6ca1\u5305\u6210
+                // AiChunk.Failed \u7684\u539f\u59cb\u5f02\u5e38\uff08\u6bd4\u5982 IOException \u76f4\u51fa\uff09\u4f1a\u4ece\u8fd9\u91cc\u76f4\u63a5\u98de\u51fa\u53bb\uff0c\u8bb0\u5f55\u6c38\u8fdc\u505c\u5728\u8fdb\u884c\u4e2d\uff0c\u6392\u969c\u9762\u677f\u6570\u636e\u88ab\u6c61\u67d3\u3002\u4fdd\u8bc1\u6bcf\u4e00\u6761\u8bb0\u5f55\u65e0\u8bba\u600e\u6837\u90fd\u4f1a\u7ed3\u675f\u3002
+                stallJob.cancel()
+                RequestLog.finish(record, "failed", e.message, gotText = gotText)
+                throw e
             }
             stallJob.cancel()
             val t = terminal

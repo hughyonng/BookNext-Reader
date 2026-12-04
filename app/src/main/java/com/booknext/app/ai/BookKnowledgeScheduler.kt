@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import javax.inject.Inject
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Singleton
 
 /**
@@ -39,8 +40,12 @@ class BookKnowledgeScheduler @Inject constructor(
     private val repository: ChapterKnowledgeRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val jobs = HashMap<String, Job>()
-    private val generations = HashMap<String, Long>()
+ *
+ * \u7ebf\u7a0b\u5b89\u5168\uff1a[start]/[cancel] \u51e0\u4e4e\u80af\u5b9a\u4ece\u8c03\u7528\u65b9\uff08ViewModel\uff09\u7684\u4e3b\u7ebf\u7a0b\u8c03\uff0c\u4f46 [run] \u8dd1\u5728
+ * [Dispatchers.Default]\uff1b\u666e\u901a HashMap \u8de8\u7ebf\u7a0b\u8bfb\u5199\u6ca1\u6709\u5185\u5b58\u53ef\u89c1\u6027\u4fdd\u8bc1\uff0c[generations]/[jobs] \u6539\u7528
+ * [ConcurrentHashMap]\uff0c\u8ba9 [run] \u91cc\u7684 isCurrent() \u80fd\u53ef\u9760\u5730\u8bfb\u5230\u5176\u4ed6\u7ebf\u7a0b\u6700\u8fd1\u4e00\u6b21\u7684\u5199\u5165\u3002
+    private val jobs = ConcurrentHashMap<String, Job>()
+    private val generations = ConcurrentHashMap<String, Long>()
     private val _progress = MutableStateFlow<Map<String, KnowledgeBuildProgress>>(emptyMap())
     val progress: StateFlow<Map<String, KnowledgeBuildProgress>> = _progress
 

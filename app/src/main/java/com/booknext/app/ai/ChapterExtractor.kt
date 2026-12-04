@@ -88,7 +88,7 @@ object ChapterExtractor {
         val material2 = chapterText.take(halved)
         val raw2 = runOnce(generator, title, author, chapterTitle, material2)
         val e2 = ExtractPrompts.parse(raw2.text)
-        return if (raw2.failed) Result(e1, retried = true, materialChars = material1.length, failed = true, errorMessage = raw2.errorMessage)
+        return if (raw2.failed) Result(e1, retried = true, materialChars = material2.length, failed = true, errorMessage = raw2.errorMessage)
         else Result(e2, retried = true, materialChars = material2.length, failed = false)
     }
 

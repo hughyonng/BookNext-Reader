@@ -1,6 +1,7 @@
 package com.booknext.app.data.repository
 
 import com.booknext.app.ai.BookScale
+import com.booknext.app.ai.CharacterCard
 import com.booknext.app.ai.CharacterMerger
 import com.booknext.app.ai.ExtractPrompts
 import com.booknext.app.ai.LayerPlan
@@ -66,6 +67,16 @@ class ChapterKnowledgeRepository @Inject constructor(
     /** 防剧透：只用已读到的章节（<=chapter）算出的人物视图，供 B7/B9"人物关系""人物卡"用 */
     suspend fun mergedCharactersUpTo(bookId: String, chapter: Int): List<CharacterMerger.MergedCharacter> =
         CharacterMerger.merge(characterDao.forBookUpTo(bookId, chapter))
+
+    /**
+     * B9：人物卡——[text] 精确命中某个人物名字或别名时，组好卡片数据（主名字+别名列表）；不命中返回 null，
+     * 交给界面显示"未收录"。[uptoChapter] 非空时按防剧透口径只用已读到的记录（人物卡默认总是这样，
+     * 不像 AI 读书的"只用我读过的部分"是个开关——人物卡是事实性数据展示，不留"可能剧透"的后门）。
+     */
+    suspend fun characterCard(bookId: String, text: String, uptoChapter: Int? = null): CharacterCard.View? {
+        val chars = if (uptoChapter != null) mergedCharactersUpTo(bookId, uptoChapter) else mergedCharacters(bookId)
+        return CharacterCard.findHit(text, chars)
+    }
 
     suspend fun mergedPlaces(bookId: String): List<CharacterMerger.MergedName> =
         CharacterMerger.mergeNames(placeDao.forBook(bookId).map { it.chapterIndex to it.name })

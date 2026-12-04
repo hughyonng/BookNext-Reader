@@ -284,4 +284,22 @@ object ReadPrompts {
         }
         return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
     }
+
+    /**
+     * B9：人物卡底部「让AI总结他到目前为止的经历」按钮——材料是这一个人物自己的出场记录（和
+     * [peopleMessages] 同一份数据，只取这一条），不是原文；AI 只管把它写成一段连贯叙述，
+     * 记录里没有的细节不要编。[card] 里的别名列表一并给出（系统不确定是不是同一人时也原样标注，
+     * 不让模型当成已经确认的事实）。
+     */
+    fun characterSummaryMessages(title: String, author: String, card: CharacterCard.View): List<ChatMessage> {
+        val aliasLine = if (card.aliases.isNotEmpty()) "；别名/曾用名（待确认）：${card.aliases.joinToString("、")}" else ""
+        val material = peopleMaterialLine(card.character) + aliasLine
+        val ask = "下面是《${title.ifBlank { "这本书" }}》里「${card.character.name}」的出场记录（程序按章节统计出来的，不是原文）。" +
+            "请只基于这条记录，写一段他/她到目前为止的经历（150字以内，连贯的叙述，不要列表）；记录里没有的细节不要编。"
+        val user = buildString {
+            bookHeader(title, author, "")
+            append('\n').append(ask).append("\n\n【出场记录】\n").append(material)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
 }

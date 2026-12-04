@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -42,6 +43,7 @@ import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.BookScale
 import com.booknext.app.ai.BookCorpus
 import com.booknext.app.ai.ChatTurn
+import com.booknext.app.ai.CharacterCard
 import com.booknext.app.ai.CiteRef
 import com.booknext.app.ai.MiniJson
 import com.booknext.app.ai.Passage
@@ -138,8 +140,14 @@ class AiBookViewModel @Inject constructor(
     private val _tools = MutableStateFlow<Map<String, ToolUi>>(emptyMap())
     val tools: StateFlow<Map<String, ToolUi>> = _tools
     private val _toast = MutableStateFlow<String?>(null)
+    /** B9：AI 读书里的人物列表——程序直接从知识库拿的（不经过 AI），人物关系工具页跑一次就顺带填好 */
+    private val _peopleList = MutableStateFlow<List<CharacterCard.View>>(emptyList())
+    val peopleList: StateFlow<List<CharacterCard.View>> = _peopleList
+    /** B9：人物卡展开后「让AI总结」的结果，按人物名字分开存，PeopleUi 复用 AssistantSheet 里的同名数据类（同包） */
+    private val _characterSummaries = MutableStateFlow<Map<String, PeopleUi>>(emptyMap())
+    val characterSummaries: StateFlow<Map<String, PeopleUi>> = _characterSummaries
     val toast: StateFlow<String?> = _toast
-    fun consumeToast() { _toast.value = null }
+
 
     val config: StateFlow<AiConfig> = settings.config
     /** AI 读书选的 AI 引擎（在线 AI / 离线 AI，记住上次的） */
@@ -339,6 +347,8 @@ class AiBookViewModel @Inject constructor(
                     ReadPrompts.Tool.PEOPLE -> {
                         val people = if (bid.isBlank()) emptyList()
                             else if (guard) chapterKnowledge.mergedCharactersUpTo(bid, pos.chapter) else chapterKnowledge.mergedCharacters(bid)
+                        // B9：AI 读书里加人物列表——和上面发给 AI 的材料同一份数据，直接列出来（不经过 AI），供人物卡展示
+                        _peopleList.value = people.map { CharacterCard.build(it, people) }
                         if (people.isNotEmpty()) ReadPrompts.peopleMessages(title, author, people)
                         else BookCorpus.sampleEvenly(if (guard) BookCorpus.readOnly(snap.passages, pos) else snap.passages, 7000).takeIf { it.isNotEmpty() }
                             ?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
@@ -378,7 +388,33 @@ class AiBookViewModel @Inject constructor(
         _tools.value = _tools.value + (tool.key to (_tools.value[tool.key] ?: ToolUi()).f())
     }
 
-    // ── 存入笔记（书摘）──
+    /** B9：AI 读书人物列表里点一张卡片的「让AI总结」——跟随 AI 读书本身已选的引擎，即 [_source]（计划书 17.2 原文） */
+    fun summarizeCharacterInBook(card: CharacterCard.View) {
+        val name = card.character.name
+        val cur = _characterSummaries.value[name] ?: PeopleUi(card = card, checked = true)
+        val gen = engine.chat(_source.value, feature = "character_summary", bookKey = bookKey())
+        val key = AiCacheKeys.of("character_summary", name, card.character.appearances.toString(), gen.cacheTag, PromptVersions.EXPLAIN)
+        cache.get(key)?.let { _characterSummaries.value = _characterSummaries.value + (name to cur.copy(summary = it, summaryLoading = false, summaryFromCache = true)); return }
+        _characterSummaries.value = _characterSummaries.value + (name to cur.copy(summary = "", summaryLoading = true, summaryError = null, summaryFromCache = false))
+        val msgs = ReadPrompts.characterSummaryMessages(title, author, card)
+        viewModelScope.launch {
+            val sb = StringBuilder()
+            var failed: AiChunk.Failed? = null
+            gen.stream(msgs).collect { c ->
+                when (c) {
+                    is AiChunk.Text -> { sb.append(c.text); _characterSummaries.value = _characterSummaries.value + (name to (_characterSummaries.value[name] ?: cur).copy(summary = sb.toString())) }
+                    is AiChunk.Failed -> failed = c
+                    is AiChunk.Stalled -> {}
+                    AiChunk.Done -> {}
+                }
+            }
+            val f = failed
+            _characterSummaries.value = _characterSummaries.value + (name to (_characterSummaries.value[name] ?: cur).copy(summaryLoading = false, summaryError = f?.message))
+            if (f == null && sb.isNotBlank()) cache.put(key, "character_summary", sb.toString())
+        }
+    }
+
+
     /** 存一条笔记：有出处时挂在那段原文上（会在正文里划线），没有就挂在当前读到的位置 */
     fun saveNote(text: String, cite: CiteRef?, quoteText: String) {
         if (text.isBlank()) return
@@ -704,6 +740,7 @@ private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ct
             }
             st.text.isNotEmpty() -> MarkdownBlock(st.text)
         }
+        if (tool == ReadPrompts.Tool.PEOPLE && !st.loading) PeopleListBlock(vm)
         st.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         // B8：未读人名地名自动标注——章节工具的结果同样可能带出还没读到的名字
         if (!st.loading && st.unreadMentions.isNotEmpty()) {
@@ -724,6 +761,35 @@ private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ct
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+/**
+ * B9：AI 读书「人物」工具页里的人物列表——程序直接从知识库拿的数据（和上面 AI 写的表格是同一份材料，
+ * 这里只是多展示一遍结构化的卡片），按出场次数从多到少（[CharacterCard.View] 来自 [ReadPrompts.Tool.PEOPLE]
+ * 的材料组装，已经是这个顺序）。点一张卡片可以展开它的「让AI总结」。
+ */
+@Composable
+private fun PeopleListBlock(vm: AiBookViewModel) {
+    val people by vm.peopleList.collectAsState()
+    val summaries by vm.characterSummaries.collectAsState()
+    if (people.isEmpty()) return
+    var expanded by remember { mutableStateOf<String?>(null) }
+    Spacer(Modifier.height(10.dp))
+    Text("人物列表", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    people.forEach { card ->
+        val name = card.character.name
+        Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp))
+                .clickable { expanded = if (expanded == name) null else name }) {
+            Column(Modifier.padding(10.dp)) {
+                Text("$name · 出场 ${card.character.appearances} 章", style = MaterialTheme.typography.bodyMedium)
+                if (expanded == name) {
+                    Spacer(Modifier.height(6.dp))
+                    CharacterCardBlock(summaries[name] ?: PeopleUi(card = card, checked = true), onSummarize = { vm.summarizeCharacterInBook(card) })
+                }
+            }
+        }
     }
 }
 

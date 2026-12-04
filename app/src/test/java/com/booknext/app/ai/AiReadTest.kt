@@ -321,6 +321,18 @@ class ReadPromptsTest {
         assertTrue(user.contains("不要编造记录之外的细节"))
     }
 
+    @Test fun characterSummaryMessagesUsesOnlyThisCharactersRecord() {
+        val c = CharacterMerger.MergedCharacter("贾宝玉", appearances = 5, firstChapter = 0, lastChapter = 9,
+            notes = listOf(CharacterMerger.IndexedNote(0, "出场")), possibleAliasOf = null)
+        val card = CharacterCard.View(c, aliases = listOf("宝二爷"))
+        val m = ReadPrompts.characterSummaryMessages("红楼梦", "", card)
+        val user = m.last().content
+        assertTrue(user.contains("贾宝玉"))
+        assertTrue(user.contains("宝二爷"))
+        assertTrue(user.contains("待确认"))
+        assertTrue(user.contains("不要编"))
+    }
+
     @Test fun depthFromKey() {
         assertEquals(ExplainDepth.DETAILED, ExplainDepth.of("detailed"))
         assertEquals(ExplainDepth.BRIEF, ExplainDepth.of(null))

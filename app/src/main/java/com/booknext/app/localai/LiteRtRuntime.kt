@@ -31,6 +31,14 @@ class LiteRtRuntime private constructor(
     @Volatile private var closed = false
 
     companion object {
+        /**
+         * Gemma 的默认采样参数（官方推荐值，A7 第③项开放成可传参之前就是这组硬编码值）。
+         * A0：诊断日志要打印实际用的采样参数，所以这里给个名字，不再是 answer() 签名里的匿名默认值。
+         */
+        const val DEFAULT_TEMPERATURE = 0.8
+        const val DEFAULT_TOP_K = 64
+        const val DEFAULT_TOP_P = 0.95
+
         /** 加载模型（阻塞几秒）；失败直接抛出，调用方负责改用处理器或给提示 */
         fun load(modelPath: String, gpu: Boolean, maxTokens: Int, cacheDir: String): LiteRtRuntime {
             val config = EngineConfig(
@@ -45,16 +53,26 @@ class LiteRtRuntime private constructor(
         }
     }
 
-    /** 一次回答：按 [parts] 建一个新对话（带上之前的对话），发出最后一问，流式返回文字 */
-    fun answer(parts: LocalPrompt.Parts, maxOutput: Int): Answer {
+    /**
+     * 一次回答：按 [parts] 建一个新对话（带上之前的对话），发出最后一问，流式返回文字。
+     * 采样参数（A7 第③项，本轮开放成可传参）：默认值就是原来写死的 Gemma 推荐参数
+     * （topK=64、topP=0.95、temperature=0.8），不传就和以前行为完全一样；真正要不要按
+     * 任务调温度留给 B3。
+     */
+    fun answer(
+        parts: LocalPrompt.Parts,
+        maxOutput: Int,
+        temperature: Double = DEFAULT_TEMPERATURE,
+        topK: Int = DEFAULT_TOP_K,
+        topP: Double = DEFAULT_TOP_P,
+    ): Answer {
         check(!closed) { "本机模型已经释放" }
         val history = parts.history.map { if (it.fromUser) Message.user(it.text) else Message.model(it.text) }
         val sys = parts.system?.takeIf { it.isNotBlank() }
         val cfg = ConversationConfig(
             systemInstruction = sys?.let { Contents.of(it) },
             initialMessages = history,
-            // Gemma 推荐的采样参数（略降温度，解读更稳）
-            samplerConfig = SamplerConfig(topK = 64, topP = 0.95, temperature = 0.8),
+            samplerConfig = SamplerConfig(topK = topK, topP = topP, temperature = temperature),
             maxOutputToken = maxOutput,
         )
         return Answer(engine.createConversation(cfg), parts.last)

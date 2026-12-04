@@ -158,16 +158,12 @@ fun TxtReaderScreen(
     } else if (darkMode) Color(0xFF1A1814) else Color(0xFFF9F7F4)
     var uiVisible by remember { mutableStateOf(true) }
     val tocEntries = remember(lines) {
+        // B1 起：和 TxtToEpubConverter 统一改调 BookCorpus.isChapterTitleLine()，不再各写一套规则——
+        // 原来这里只认「第/Chapter/数字编号/中文数字编号」开头，比转换器那套正则覆盖的卷/回/篇/集/部/
+        // 序章/终章/尾声/楔子/番外等窄，两边曾经不一致，识别结果可能对不上。
         lines.mapIndexedNotNull { idx, line ->
             val trimmed = line.trim()
-            val isChapter = trimmed.length in 2..40 && (
-                trimmed.startsWith("第") ||
-                trimmed.startsWith("Chapter") ||
-                trimmed.startsWith("CHAPTER") ||
-                trimmed.startsWith("chapter") ||
-                trimmed.matches(Regex("^\\d+[.、．].*")) ||
-                trimmed.matches(Regex("^[一二三四五六七八九十百]+[、.．章节].*"))
-            )
+            val isChapter = trimmed.length <= 60 && com.booknext.app.ai.BookCorpus.isChapterTitleLine(trimmed)
             if (isChapter) TocEntry(title = trimmed, index = idx) else null
         }
     }

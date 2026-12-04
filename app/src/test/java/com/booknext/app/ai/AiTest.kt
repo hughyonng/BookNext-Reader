@@ -10,7 +10,10 @@ import org.junit.Test
 class AiProvidersTest {
     @Test fun presetsComplete() {
         val ids = AiProviders.ALL.map { it.id }
-        assertEquals(listOf("siliconflow", "deepseek", "zhipu", "qwen", "kimi", "doubao", "ollama", "custom"), ids)
+        assertEquals(listOf(
+            "siliconflow", "deepseek", "zhipu", "qwen", "kimi", "doubao", "ollama",
+            "hunyuan", "stepfun", "mimo", "sensenova", "custom",
+        ), ids)
         assertEquals(ids.size, ids.toSet().size)
         for (p in AiProviders.ALL) {
             if (p.id == "custom") continue
@@ -28,6 +31,16 @@ class AiProvidersTest {
         assertEquals("deepseek-flash", AiProviders.DEEPSEEK.defaultModel)
         assertEquals(AiProviders.KIMI, AiProviders.byId("kimi"))
         assertNull(AiProviders.byId("nope"))
+    }
+
+    // ── 2026-12-02 新增四家（混元/阶跃星辰/小米 MiMo/商汤日日新），核对记录见 AiProvider.kt 头部注释 ──
+    @Test fun newPresetsFieldsCorrect() {
+        assertEquals("https://api.hunyuan.cloud.tencent.com/v1", AiProviders.HUNYUAN.baseUrl)
+        assertEquals("hy4-flash", AiProviders.HUNYUAN.defaultModel)
+        assertEquals("https://api.stepfun.com/v1", AiProviders.STEPFUN.baseUrl)
+        assertEquals("https://api.xiaomimimo.com/v1", AiProviders.MIMO.baseUrl)
+        assertEquals("https://token.sensenova.cn/v1", AiProviders.SENSENOVA.baseUrl)
+        assertEquals("sensenova-6.8-flash-lite", AiProviders.SENSENOVA.defaultModel)
     }
 }
 
@@ -220,6 +233,9 @@ class AiCacheKeysTest {
         assertNotEquals(a, AiCacheKeys.of("translate", "Hello world", "zh-CN", "m2"))
         assertNotEquals(a, AiCacheKeys.of("lookup", "Hello world", "zh-CN", "m1"))
         assertEquals(64, a.length)
+        // A6：不传提示词版本时默认 1，和显式传 1 结果完全一样（老缓存不会无故失效）；换个版本号就不命中
+        assertEquals(a, AiCacheKeys.of("translate", "Hello  world", "zh-CN", "m1", 1))
+        assertNotEquals(a, AiCacheKeys.of("translate", "Hello  world", "zh-CN", "m1", 2))
     }
 }
 
@@ -272,5 +288,29 @@ class AiNetTest {
         val e = runCatching { AiNet.normalizeBase("http://api.x.com/v1") }.exceptionOrNull()
         assertTrue(e is AiException)
         assertTrue(runCatching { AiNet.normalizeBase("  ") }.exceptionOrNull() is AiException)
+    }
+}
+
+/** A3：每本书的 AI 策略——纯逻辑，不依赖 Context/SharedPreferences（存取部分在 AiSettings，走设备真机验证） */
+class BookAiPolicyTest {
+    @Test fun followGlobalNeverBlocks() {
+        assertFalse(BookAiPolicy.FOLLOW_GLOBAL.blocks(AiSource.CLOUD))
+        assertFalse(BookAiPolicy.FOLLOW_GLOBAL.blocks(AiSource.LOCAL))
+    }
+
+    @Test fun localOnlyBlocksCloudOnly() {
+        assertTrue(BookAiPolicy.LOCAL_ONLY.blocks(AiSource.CLOUD))
+        assertFalse(BookAiPolicy.LOCAL_ONLY.blocks(AiSource.LOCAL))
+    }
+
+    @Test fun offBlocksEverything() {
+        assertTrue(BookAiPolicy.OFF.blocks(AiSource.CLOUD))
+        assertTrue(BookAiPolicy.OFF.blocks(AiSource.LOCAL))
+    }
+
+    @Test fun ofRoundTripsAndFallsBackToFollowGlobal() {
+        for (p in BookAiPolicy.entries) assertEquals(p, BookAiPolicy.of(p.key))
+        assertEquals(BookAiPolicy.FOLLOW_GLOBAL, BookAiPolicy.of(null))
+        assertEquals(BookAiPolicy.FOLLOW_GLOBAL, BookAiPolicy.of("garbage"))
     }
 }

@@ -44,13 +44,18 @@ import com.booknext.app.ai.AiInstruction
 import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
+import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.ChatMessage
+import com.booknext.app.ai.AiCorpus
+import com.booknext.app.ai.CharacterCard
 import com.booknext.app.ai.ContentKind
 import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.Prompts
+import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.ReadPrompts
+import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.remote.OnlineTranslator
 import com.booknext.app.offline.OfflineTranslator
@@ -101,6 +106,20 @@ data class ExplainTurn(
     val fromCache: Boolean = false,
 )
 
+/**
+ * B9：长按面板「人物」页签的状态——内容是程序从知识库直接拿的（[CharacterCard.View]），不经过 AI；
+ * [checked] 区分「还没查过」和「查过了但没命中」，后者才显示「未收录」，前者显示加载中，避免闪烁成「未收录」。
+ * [summary]/[summaryLoading]/[summaryError] 是底部「让AI总结」按钮的结果，按需才生成。
+ */
+data class PeopleUi(
+    val card: CharacterCard.View? = null,
+    val checked: Boolean = false,
+    val summary: String = "",
+    val summaryLoading: Boolean = false,
+    val summaryError: String? = null,
+    val summaryFromCache: Boolean = false,
+)
+
 /** 面板里三步配置 */
 data class SetupUi(
     val provider: AiProvider = AiProviders.SILICONFLOW,
@@ -134,6 +153,8 @@ class AssistantViewModel @Inject constructor(
     /** 离线翻译（腾讯混元 Hy-MT3，模型在设置里下载） */
     private val offline: OfflineTranslator,
     @ApplicationContext private val ctx: Context,
+    /** B9：人物卡——直接查知识库，不经过 AI */
+    private val chapterKnowledge: ChapterKnowledgeRepository,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     /** 解读面板里的指令（内置 + 自建，按用户排的顺序） */
@@ -148,8 +169,10 @@ class AssistantViewModel @Inject constructor(
     private val _turns = MutableStateFlow<List<ExplainTurn>>(emptyList())
     val turns: StateFlow<List<ExplainTurn>> = _turns
     private val _setup = MutableStateFlow(SetupUi())
+    private val _people = MutableStateFlow(PeopleUi())
+    val people: StateFlow<PeopleUi> = _people
     val setup: StateFlow<SetupUi> = _setup
-    /** 解读的详细程度（简要 / 详细，记住上次的选择） */
+
     private val _depth = MutableStateFlow(ExplainDepth.of(settings.explainDepth))
     val depth: StateFlow<ExplainDepth> = _depth
     /** 选中内容的类型（小说 / 社科 / 古文诗词 / 外文 / 一般），决定从哪些角度讲 */
@@ -164,17 +187,27 @@ class AssistantViewModel @Inject constructor(
     /** 解读页选的 AI 引擎（在线 AI / 离线 AI，记住上次的） */
     private val _exSource = MutableStateFlow(AiSource.of(settings.explainSource))
     val exSource: StateFlow<AiSource> = _exSource
+    /** A3：这本书的 AI 策略（跟随全局 / 仅本机 / 关闭 AI）；AI 读书页也有同一个值（按书记，不按功能记） */
+    private val _bookPolicy = MutableStateFlow(BookAiPolicy.FOLLOW_GLOBAL)
+    val bookPolicy: StateFlow<BookAiPolicy> = _bookPolicy
+
+    fun setBookPolicy(p: BookAiPolicy) {
+        settings.setBookPolicy(bookId, p)
+        _bookPolicy.value = p
+    }
 
     private var bookId = ""
     private var bookTitle = ""
     private var bookAuthor = ""
     private var trJob: Job? = null
     private var exJob: Job? = null
+    private var peopleJob: Job? = null
     private var history: List<ChatMessage> = emptyList()
     /** 每一问发出去的完整消息（重新生成时原样再发一次） */
     private val turnInputs = ArrayList<List<ChatMessage>>()
     private var trStarted = false
     private var exStarted = false
+    private var peopleChecked = false
 
     fun open(p: SelectionPayload, startTab: String, bookId: String, title: String, author: String) {
         close()
@@ -184,11 +217,13 @@ class AssistantViewModel @Inject constructor(
         _depth.value = ExplainDepth.of(settings.explainDepth)
         _trEngine.value = TrEngine.of(settings.engine)
         _exSource.value = AiSource.of(settings.explainSource)
+        _bookPolicy.value = settings.bookPolicy(bookId)
         _payload.value = p
         _tab.value = startTab
         val c0 = config.value
         _setup.value = SetupUi(provider = c0.provider, base = c0.baseUrl, model = c0.model)
         startTab(startTab)
+        lookupPeople(p.text)
     }
 
     fun close() {
@@ -199,6 +234,9 @@ class AssistantViewModel @Inject constructor(
         history = emptyList()
         turnInputs.clear()
         trStarted = false; exStarted = false
+        peopleJob?.cancel()
+        _people.value = PeopleUi()
+        peopleChecked = false
     }
 
     fun selectTab(t: String) { _tab.value = t; startTab(t) }
@@ -206,6 +244,52 @@ class AssistantViewModel @Inject constructor(
     private fun startTab(t: String) {
         if (t == "translate" && !trStarted) { trStarted = true; translate(false) }
         if (t == "explain" && !exStarted && config.value.usable(_exSource.value)) { exStarted = true; explainFirst(false) }
+        if (t == "people" && !peopleChecked) _payload.value?.let { lookupPeople(it.text) }
+    }
+
+    /**
+     * B9：长按命中人物表或别名时，直接从知识库拿卡片数据（不经过 AI），命中就自动把面板切到「人物」页签
+     * （计划书 17.2 原文）；没命中也标记为"查过了"，交给界面显示「未收录」，不现编。防剧透口径固定用
+     * 当前读到的章节（AiCorpus 里记的阅读位置），和这本书 bookKey 对不上时（比如刚换书）就不限制范围。
+     */
+    private fun lookupPeople(text: String) {
+        val bid = bookId
+        if (bid.isBlank()) { _people.value = PeopleUi(checked = true); peopleChecked = true; return }
+        peopleJob?.cancel()
+        peopleJob = viewModelScope.launch {
+            val snap = AiCorpus.state.value
+            val upto = snap?.takeIf { it.bookKey == bid }?.pos?.chapter
+            val card = chapterKnowledge.characterCard(bid, text, upto)
+            peopleChecked = true
+            _people.value = PeopleUi(card = card, checked = true)
+            if (card != null) _tab.value = "people"
+        }
+    }
+
+    /** B9：人物卡底部「让AI总结他到目前为止的经历」——跟随本面板（长按面板）已选的引擎，即 [exSource]（和解读页同一个值） */
+    fun summarizeCharacter() {
+        val card = _people.value.card ?: return
+        val gen = aiEngine.chat(_exSource.value, feature = "character_summary", bookKey = bookId)
+        val key = AiCacheKeys.of("character_summary", card.character.name, card.character.appearances.toString(), gen.cacheTag, PromptVersions.EXPLAIN)
+        val msgs = ReadPrompts.characterSummaryMessages(bookTitle, bookAuthor, card)
+        viewModelScope.launch {
+            val cached = cache.get(key)
+            if (cached != null) { _people.value = _people.value.copy(summary = cached, summaryLoading = false, summaryFromCache = true); return@launch }
+            _people.value = _people.value.copy(summary = "", summaryLoading = true, summaryError = null, summaryFromCache = false)
+            val sb = StringBuilder()
+            var failed: AiChunk.Failed? = null
+            gen.stream(msgs).collect { c ->
+                when (c) {
+                    is AiChunk.Text -> { sb.append(c.text); _people.value = _people.value.copy(summary = sb.toString()) }
+                    is AiChunk.Failed -> failed = c
+                    is AiChunk.Stalled -> {}
+                    AiChunk.Done -> {}
+                }
+            }
+            val f = failed
+            _people.value = _people.value.copy(summaryLoading = false, summaryError = f?.message)
+            if (f == null && sb.isNotBlank()) cache.put(key, "character_summary", sb.toString())
+        }
     }
 
     // ── 翻译 / 查词 ──
@@ -269,8 +353,8 @@ class AssistantViewModel @Inject constructor(
     private suspend fun aiTranslate(p: SelectionPayload, text: String, target: String, lookup: Boolean, src: AiSource, force: Boolean): String? {
         val kind = if (lookup) "lookup" else "translate"
         // 在线 AI 可以单独选翻译模型；离线 AI 用设置里选好的本机模型
-        val gen = aiEngine.translator(src)
-        val key = AiCacheKeys.of(kind, text, target, gen.cacheTag)
+        val gen = aiEngine.translator(src, feature = kind, bookKey = bookId)
+        val key = AiCacheKeys.of(kind, text, target, gen.cacheTag, if (lookup) PromptVersions.LOOKUP else PromptVersions.TRANSLATE)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
         val msgs = if (lookup) Prompts.lookupMessages(text, p.paragraph.ifBlank { text }, target) else Prompts.translateMessages(text, target)
         val sb = StringBuilder()
@@ -279,6 +363,7 @@ class AssistantViewModel @Inject constructor(
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); _tr.value = _tr.value.copy(text = sb.toString()) }
                 is AiChunk.Failed -> failed = c
+                is AiChunk.Stalled -> {}
                 AiChunk.Done -> {}
             }
         }
@@ -293,9 +378,9 @@ class AssistantViewModel @Inject constructor(
 
     /** 混元翻译（离线）；成功返回 null，失败返回原因 */
     private suspend fun offlineTranslate(text: String, target: String, force: Boolean): String? {
-        val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id)
+        val key = AiCacheKeys.of("translate", text, target, "offline/" + offline.model.id, PromptVersions.TRANSLATE)
         if (!force) cache.get(key)?.let { _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true); return null }
-        return offline.translate(text, target) { partial ->
+        return offline.translate(text, target, feature = "translate", bookKey = bookId) { partial ->
             _tr.value = _tr.value.copy(text = partial, loading = true)
         }.fold(
             onSuccess = { out ->
@@ -311,7 +396,7 @@ class AssistantViewModel @Inject constructor(
      */
     private suspend fun onlineTranslate(text: String, target: String, force: Boolean): String? {
         val pref = online.preferred
-        val key = AiCacheKeys.of("translate", text, target, "online/" + pref.key)
+        val key = AiCacheKeys.of("translate", text, target, "online/" + pref.key, PromptVersions.TRANSLATE)
         if (!force) cache.get(key)?.let {
             _tr.value = _tr.value.copy(text = it, loading = false, fromCache = true, service = pref.label)
             return null
@@ -319,7 +404,7 @@ class AssistantViewModel @Inject constructor(
         val r = online.translate(text, target)
         if (!r.success) return r.error
         _tr.value = _tr.value.copy(text = r.text, loading = false, service = r.service.label, note = r.note)
-        cache.put(AiCacheKeys.of("translate", text, target, "online/" + r.service.key), "translate", r.text)
+        cache.put(AiCacheKeys.of("translate", text, target, "online/" + r.service.key, PromptVersions.TRANSLATE), "translate", r.text)
         android.util.Log.i("BookNext", "阅读助手：通用翻译用了${r.service.label}" + (r.note?.let { "（$it）" } ?: ""))
         return null
     }
@@ -328,7 +413,7 @@ class AssistantViewModel @Inject constructor(
     private fun bookCtx(p: SelectionPayload) = Prompts.BookCtx(bookTitle, bookAuthor, p.chapter, p.before, p.paragraph)
 
     private fun explainKey(p: SelectionPayload, cfg: AiConfig, kind: ContentKind, depth: ExplainDepth, tag: String) =
-        AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag)
+        AiCacheKeys.of("explain2", p.text + "\u0002" + p.chapter, kind.name + "|" + depth.key + "|" + cfg.customPrompt.hashCode(), tag, PromptVersions.EXPLAIN)
 
     /** 解读页换 AI 引擎：记住选择；这一段马上用新的引擎重新解读（换回来时上次的结果从本机缓存里直接出来） */
     fun setExplainSource(s: AiSource) {
@@ -363,7 +448,7 @@ class AssistantViewModel @Inject constructor(
         val msgs = ReadPrompts.explainMessages(p.text, bookCtx(p), kind, depth, cfg.customPrompt)
         _turns.value = listOf(ExplainTurn("解读"))
         turnInputs.clear(); turnInputs.add(msgs)
-        val gen = aiEngine.chat(_exSource.value)
+        val gen = aiEngine.chat(_exSource.value, feature = "explain", bookKey = bookId)
         exJob = viewModelScope.launch {
             val key = explainKey(p, cfg, kind, depth, gen.cacheTag)
             if (!regenerate) cache.get(key)?.let {
@@ -408,7 +493,7 @@ class AssistantViewModel @Inject constructor(
     }
 
     private suspend fun runTurn(msgs: List<ChatMessage>, idx: Int): String? {
-        val gen = aiEngine.chat(_exSource.value)
+        val gen = aiEngine.chat(_exSource.value, feature = "explain", bookKey = bookId)
         android.util.Log.i("BookNext", "AI 解读请求：第 ${idx + 1} 问，${msgs.size} 条消息，${gen.label}")
         val sb = StringBuilder()
         var failed: AiChunk.Failed? = null
@@ -417,6 +502,7 @@ class AssistantViewModel @Inject constructor(
             when (c) {
                 is AiChunk.Text -> { sb.append(c.text); upd { copy(answer = sb.toString()) } }
                 is AiChunk.Failed -> failed = c
+                is AiChunk.Stalled -> {}
                 AiChunk.Done -> {}
             }
         }
@@ -582,20 +668,23 @@ fun AssistantSheet(
         val imeShown = WindowInsets.isImeVisible
         ExpandWhen(sheet, imeShown)
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp).padding(bottom = 12.dp).semantics { contentDescription = "阅读助手" }) {
-            TabRow(selectedTabIndex = if (tab == "explain") 1 else 0, containerColor = Color.Transparent) {
-                Tab(selected = tab != "explain", onClick = { vm.selectTab("translate") }, text = { Text(if (Prompts.isLookup(p.text)) "查词" else "翻译") })
+            TabRow(selectedTabIndex = when (tab) { "explain" -> 1; "people" -> 2; else -> 0 }, containerColor = Color.Transparent) {
+                Tab(selected = tab != "explain" && tab != "people", onClick = { vm.selectTab("translate") }, text = { Text(if (Prompts.isLookup(p.text)) "查词" else "翻译") })
                 Tab(selected = tab == "explain", onClick = { vm.selectTab("explain") }, text = { Text("解读") })
+                Tab(selected = tab == "people", onClick = { vm.selectTab("people") }, text = { Text("人物") })
             }
             Spacer(Modifier.height(10.dp))
             // 解读页：先选好用谁（在线 AI / 离线 AI），再生成；放在最上面（第八批草图 ②）
             if (tab == "explain") {
+                val bookPolicy by vm.bookPolicy.collectAsState()
                 AiSourceRow(exSource, cfg, "解读用的 AI 引擎") { vm.setExplainSource(it) }
+                BookAiPolicyRow(bookPolicy) { vm.setBookPolicy(it) }
                 Spacer(Modifier.height(8.dp))
             }
             QuoteBlock(p.text)
             Spacer(Modifier.height(10.dp))
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-                if (tab == "explain") ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote) else TranslatePage(vm, p, cfg, onOpenAiSettings)
+                when (tab) { "explain" -> ExplainPage(vm, p, cfg, onOpenAiSettings, onQuote); "people" -> PeoplePage(vm); else -> TranslatePage(vm, p, cfg, onOpenAiSettings) }
             }
         }
     }
@@ -798,15 +887,39 @@ fun AiSourceRow(selected: AiSource, cfg: AiConfig, desc: String, onSelect: (AiSo
     }
 }
 
+/**
+ * A3：这本书的 AI 策略（跟随全局 / 仅本机 / 关闭 AI）。只在 AI 读书、解读两处显示——范围见 [BookAiPolicy] 的注释。
+ * 和 [AiSourceRow] 放在一起但各自独立：换这本书的策略不会改全局的「AI 引擎」选择，反过来也一样。
+ */
+@Composable
+fun BookAiPolicyRow(policy: BookAiPolicy, onSelect: (BookAiPolicy) -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("这本书的 AI：", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box {
+            TextButton(onClick = { menuOpen = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.semantics { contentDescription = "这本书的 AI 策略：${policy.label}" }) {
+                Text(policy.label, style = MaterialTheme.typography.labelSmall)
+                Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                BookAiPolicy.entries.forEach { opt ->
+                    DropdownMenuItem(text = { Text(opt.label) }, onClick = { menuOpen = false; onSelect(opt) })
+                }
+            }
+        }
+    }
+}
+
 /** 选中的引擎还没配好（离线 AI / 混元翻译的模型没下载）时的引导卡片 */
 @Composable
-fun EngineNotReadyCard(title: String, body: String, button: String, onClick: () -> Unit) {
+fun EngineNotReadyCard(title: String, body: String, button: String? = null, onClick: (() -> Unit)? = null) {
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics { contentDescription = title }) {
         Column(Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(body, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onClick) { Text(button) }
+            if (button != null && onClick != null) TextButton(onClick = onClick) { Text(button) }
         }
     }
 }
@@ -831,8 +944,17 @@ private fun ExplainPage(
     val kind by vm.kind.collectAsState()
     val instructions by vm.instructions.collectAsState()
     val src by vm.exSource.collectAsState()
+    val bookPolicy by vm.bookPolicy.collectAsState()
     val ctx = LocalContext.current
     // 选中的那一类还没配好：在线 AI 显示三步配置，离线 AI 显示去下载（不自动换成另一类）
+    if (bookPolicy.blocks(src)) {
+        // A3：这本书的策略挡住了，和"没配置好"分开提示；没有可点的按钮——改策略的入口就在上面那一行
+        val title = if (bookPolicy == BookAiPolicy.OFF) "这本书已关闭 AI" else "这本书已设置为「仅本机」"
+        val body = if (bookPolicy == BookAiPolicy.OFF) "解读不可用；可以在上面把本书 AI 策略改回「跟随全局」或「仅本机」。"
+            else "不能用在线 AI；可以在上面换成离线 AI，或把本书 AI 策略改回「跟随全局」。"
+        EngineNotReadyCard(title, body)
+        return
+    }
     if (!cfg.usable(src)) {
         if (src == AiSource.CLOUD) QuickSetup(vm, onOpenAiSettings)
         else EngineNotReadyCard("离线 AI 还没准备好",
@@ -991,4 +1113,63 @@ fun openUrl(ctx: Context, url: String) {
     if (url.isBlank()) return
     try { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     catch (_: Exception) { Toast.makeText(ctx, "打不开浏览器", Toast.LENGTH_SHORT).show() }
+}
+
+/**
+ * B9：长按面板的「人物」页签——内容直接来自知识库（[AssistantViewModel.people]），不经过 AI；
+ * 命中就显示卡片，没命中（查过了但 card 为空）显示「未收录」，还没查完显示加载中。
+ */
+@Composable
+private fun PeoplePage(vm: AssistantViewModel) {
+    val st by vm.people.collectAsState()
+    when {
+        !st.checked -> Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("正在查…")
+        }
+        st.card == null -> Text("未收录：这段文字不是已知的人物名字，或者这本书的人物整理还没跑到这里", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else -> CharacterCardBlock(st, onSummarize = { vm.summarizeCharacter() })
+    }
+}
+
+/** 人物卡本体：姓名/别名、出场范围和章数、身份变化时间线（按章节顺序）、底部「让AI总结」按钮和结果 */
+@Composable
+fun CharacterCardBlock(st: PeopleUi, onSummarize: () -> Unit) {
+    val card = st.card ?: return
+    val c = card.character
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(c.name, style = MaterialTheme.typography.titleMedium)
+            if (card.aliases.isNotEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text("（别名：${card.aliases.joinToString("、")}，待确认）", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Text("出场 ${c.appearances} 章 · 第 ${c.firstChapter + 1}～${c.lastChapter + 1} 章", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (c.possibleAliasOf != null) {
+            Text("可能和「${c.possibleAliasOf}」是同一人，待确认", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+        }
+        if (c.notes.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("出场记录", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            c.notes.forEach { n -> Text("第${n.chapterIndex + 1}章：${n.note}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 2.dp)) }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (st.summary.isBlank() && !st.summaryLoading) {
+            TextButton(onClick = onSummarize) { Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("让 AI 总结他到目前为止的经历") }
+        } else {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    when {
+                        st.summaryLoading && st.summary.isBlank() -> Text("正在总结…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        st.summaryError != null && st.summary.isBlank() -> Text(st.summaryError!!, color = MaterialTheme.colorScheme.error)
+                        else -> Text(mdLite(st.summary), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (st.summaryFromCache) Text("（上次的结果，已存在本机）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
 }

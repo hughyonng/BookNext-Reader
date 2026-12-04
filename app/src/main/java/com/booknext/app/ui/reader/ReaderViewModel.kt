@@ -10,6 +10,7 @@ import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.data.remote.TranslatorService
 import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
+import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.PreparedBook
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.ui.reader.options.ControlOptions
@@ -41,12 +42,14 @@ class ReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val annotationRepository: AnnotationRepository,
     private val sessionRepository: ReadingSessionRepository,
+    private val chapterRepository: ChapterRepository,
     private val ttsController: TtsController,
     val autoScrollController: AutoScrollController,
     private val readerPrefs: ReaderPrefs,
     private val uiPrefs: UiPrefs,
     val translator: TranslatorService,
     private val lookStore: com.booknext.app.ui.reader.look.LookStore,
+    private val aiWarmup: com.booknext.app.ai.AiWarmup,
     @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
 ) : ViewModel() {
 
@@ -458,6 +461,8 @@ class ReaderViewModel @Inject constructor(
                 val prepared = bookRepository.loadBook(bookId)
                 loadedBook = prepared
                 _book.value = prepared.book
+                // A7 第①项：按当前页面已选的 AI 引擎预热本机模型 / 混元翻译，不等用户真正提问才加载
+                aiWarmup.warmUpForReading()
                 // 从「笔记」页点 PDF 笔记打开：先跳到那一页（电子书形态在 startPdf 里换成对应的一节）
                 val jump = if (prepared.format.equals("pdf", true)) ReaderJump.take(bookId) else null
                 _progress.value = jump?.toString() ?: prepared.book.progress
@@ -476,6 +481,15 @@ class ReaderViewModel @Inject constructor(
                 }
                 // 预先在后台加载繁简词库，搜索时同时匹配简繁写法不用等
                 launch { runCatching { zhLoader(appContext).variants("书") } }
+                // B1 新增：EPUB/TXT 阅读页在后台把 AiCorpus 发布出来的内存章节落进持久化章节表
+                // （供 B4~B9 跨次启动查询）。EPUB 会先发一次空标题版本、目录读完后再补一次标题，
+                // 两次都会收到，按 bookId+chapterIndex upsert，不会重复堆积，以最后一次为准。
+                // 离开阅读页 viewModelScope 取消，这个收集自动停止，不用手动管理。
+                launch {
+                    com.booknext.app.ai.AiCorpus.state.collect { snap ->
+                        if (snap != null && snap.bookKey == bookId) chapterRepository.saveFrom(bookId, snap.chapters)
+                    }
+                }
             } catch (e: Exception) {
                 _state.value = ReaderState.Error(e.message ?: "加载失败")
             }

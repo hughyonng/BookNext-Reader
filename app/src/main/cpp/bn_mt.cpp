@@ -1,5 +1,6 @@
 // 离线翻译的 JNI 桥：加载腾讯混元 Hy-MT3 GGUF 模型、按给定提示词生成译文、可取消、释放。
-// 只做最少的事，提示词模板、分段、语言名都在 Kotlin 那边（OfflineTranslator.kt / HyMtPrompt.kt）。
+// 本机 Qwen3.5 聊天（AI 读书 / 解读 / 查词）也复用这套 llama.cpp 封装，走单独的 nativeGenerateChatStream。
+// 提示词模板、分段、语言名都在 Kotlin 那边（OfflineTranslator.kt / HyMtPrompt.kt / QwenChatPrompt.kt）。
 // 出错时抛 RuntimeException，消息是固定的英文代码（load_failed / ctx_failed / too_long / decode_failed / cancelled），
 // Kotlin 再翻成中文提示。译文用字节数组返回，避免 JNI 的「改良 UTF-8」处理不了表情等 4 字节字符。
 
@@ -21,12 +22,22 @@
 
 namespace {
 
+// 原来写死的一组采样参数（混元翻译官方推荐值）；本轮开放成可传参，这里仅作为「没传」时的兜底，
+// 真正的调用方（OfflineTranslator / LocalLlm）都会显式传值，不依赖这组默认值。
+constexpr float DEFAULT_TEMPERATURE = 0.7f;
+constexpr int32_t DEFAULT_TOP_K = 20;
+constexpr float DEFAULT_TOP_P = 0.6f;
+constexpr float DEFAULT_REPEAT_PENALTY = 1.05f;
+
 struct Engine {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     const llama_vocab * vocab = nullptr;
     std::atomic<bool> cancel{false};
-    std::mutex busy;  // 同一时间只翻一段
+    std::mutex busy;  // 同一时间只翻一段 / 只聊一轮
+    // 2026-12-03 起：聊天流式通道（nativeGenerateChatStream）原来尝试判断能否复用上一轮的 KV 缓存，
+    // 但判断条件和「问这本书」每轮都重新检索新摘录的实际用法不匹配，前缀几乎从未对上，形同虚设
+    // （详见 commit 说明）。改为和混元翻译一样，每次都清空重来，不再维护驻留词元序列这个字段。
 };
 
 std::once_flag g_backend_once;
@@ -108,13 +119,15 @@ void send_text(JNIEnv * env, jobject sink, jmethodID method, const std::string &
     env->DeleteLocalRef(arr);
 }
 
-// 按官方推荐参数组一条采样链：重复惩罚 1.05 → top_k 20 → top_p 0.6 → 温度 0.7 → 抽样
-llama_sampler * make_sampler(const llama_vocab * vocab, uint32_t seed) {
+// 按传入的参数组一条采样链：重复惩罚 → top_k → top_p → 温度 → 抽样。
+// 原来是硬编码的「混元翻译官方推荐参数」，本轮开放成可传参（A7 第③项）：
+// 混元翻译继续传同样的值（行为不变），Qwen 聊天 / 解读 / AI 读书可以传别的温度（B3 要用）。
+llama_sampler * make_sampler(const llama_vocab * vocab, uint32_t seed, float temperature, int32_t top_k, float top_p, float repeat_penalty) {
     llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(chain, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
-    llama_sampler_chain_add(chain, llama_sampler_init_top_k(20));
-    llama_sampler_chain_add(chain, llama_sampler_init_top_p(0.6f, 1));
-    llama_sampler_chain_add(chain, llama_sampler_init_temp(0.7f));
+    llama_sampler_chain_add(chain, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, repeat_penalty, 0.0f, 0.0f));
+    llama_sampler_chain_add(chain, llama_sampler_init_top_k(top_k));
+    llama_sampler_chain_add(chain, llama_sampler_init_top_p(top_p, 1));
+    llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
     llama_sampler_chain_add(chain, llama_sampler_init_dist(seed));
     return chain;
 }
@@ -186,7 +199,7 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerate(JNIEnv * env, jobject, 
     }
     const int64_t t1 = now_ms();
 
-    llama_sampler * smpl = make_sampler(e->vocab, 0x5eed);
+    llama_sampler * smpl = make_sampler(e->vocab, 0x5eed, DEFAULT_TEMPERATURE, DEFAULT_TOP_K, DEFAULT_TOP_P, DEFAULT_REPEAT_PENALTY);
     std::string out;
     int32_t n_gen = 0;
     for (int32_t i = 0; i < budget; i++) {
@@ -210,9 +223,13 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerate(JNIEnv * env, jobject, 
     return arr;
 }
 
+// 混元翻译用：每次独立、互不相关（场景本身要求如此，参见设计 A7 第②项），所以每次都清空上下文。
+// 采样参数（temperature/topK/topP/repeatPenalty）本轮改成由 Kotlin 显式传入，OfflineTranslator 传的值
+// 和原来硬编码的完全一样，行为位级不变。
 extern "C" JNIEXPORT void JNICALL
 Java_com_booknext_app_offline_LlamaNative_nativeGenerateStream(
-    JNIEnv * env, jobject, jlong handle, jstring jprompt, jint max_tokens, jobject sink) {
+    JNIEnv * env, jobject, jlong handle, jstring jprompt, jint max_tokens,
+    jfloat temperature, jint top_k, jfloat top_p, jfloat repeat_penalty, jobject sink) {
     auto * e = reinterpret_cast<Engine *>(handle);
     if (e == nullptr) { throw_java(env, "load_failed"); return; }
     std::lock_guard<std::mutex> lock(e->busy);
@@ -249,7 +266,7 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateStream(
     }
     const int64_t t1 = now_ms();
 
-    llama_sampler * smpl = make_sampler(e->vocab, 0x5eed);
+    llama_sampler * smpl = make_sampler(e->vocab, 0x5eed, temperature, top_k, top_p, repeat_penalty);
     std::string out;
     size_t sent = 0;
     int32_t n_gen = 0;
@@ -280,6 +297,98 @@ Java_com_booknext_app_offline_LlamaNative_nativeGenerateStream(
     llama_sampler_free(smpl);
     env->DeleteLocalRef(sink_class);
     LOGI("提示词 %d 词元用 %lld ms；流式生成 %d 词元用 %lld ms",
+         (int) toks.size(), (long long) (t1 - t0), n_gen, (long long) (now_ms() - t1));
+}
+
+// Qwen 聊天 / AI 读书 / 解读用：多轮对话场景，和混元翻译分开一条通道（A7 第②项）。
+// 2026-12-03 起：和 nativeGenerateStream 行为一致，每次都无条件清空上下文、整段重新 prefill。
+// 原本这里尝试判断能否复用上一轮 KV 缓存，但本通道唯一的多轮场景「问这本书」每轮都会为新问题
+// 重新检索一批不同的原文摘录塞进提示词，上一轮驻留的内容基本不可能是这一轮的前缀，判断条件
+// 几乎从未成立——不是偶发没生效，是设计和实际用法从一开始就不匹配，形同虚设，故去掉。
+extern "C" JNIEXPORT void JNICALL
+Java_com_booknext_app_offline_LlamaNative_nativeGenerateChatStream(
+    JNIEnv * env, jobject, jlong handle, jstring jprompt, jint max_tokens,
+    jfloat temperature, jint top_k, jfloat top_p, jfloat repeat_penalty, jobject sink) {
+    auto * e = reinterpret_cast<Engine *>(handle);
+    if (e == nullptr) { throw_java(env, "load_failed"); return; }
+    std::lock_guard<std::mutex> lock(e->busy);
+    e->cancel.store(false);
+
+    jclass sink_class = sink ? env->GetObjectClass(sink) : nullptr;
+    jmethodID on_text = sink_class ? env->GetMethodID(sink_class, "onText", "([B)V") : nullptr;
+    if (sink == nullptr || on_text == nullptr) {
+        if (sink_class) env->DeleteLocalRef(sink_class);
+        throw_java(env, "callback_failed");
+        return;
+    }
+
+    const std::string prompt = to_std(env, jprompt);
+    std::vector<llama_token> toks = tokenize(e->vocab, prompt);
+    const int32_t n_ctx = (int32_t) llama_n_ctx(e->ctx);
+    if (toks.empty()) {
+        env->DeleteLocalRef(sink_class);
+        throw_java(env, "too_long");
+        return;
+    }
+
+    // 2026-12-03 起：不再尝试判断能否复用上一轮 KV 缓存。「问这本书」这个本通道唯一的多轮场景，
+    // 每轮都会为新问题重新检索一批不同的原文摘录塞进提示词，上一轮驻留的内容基本不可能是这一轮的
+    // 前缀，之前的复用判断条件几乎从未成立，形同虚设。改成和混元翻译一样，每次都清空重来，
+    // 诚实、简单、行为可预期。真正能从多轮复用里拿到收益的场景（章节摘要顺序跑）留给 B 批解决。
+    llama_memory_clear(llama_get_memory(e->ctx), true);
+
+    if ((int32_t) toks.size() > n_ctx - 32) {
+        // 放不下：让调用方知道太长（Kotlin 侧已会先裁剪历史，这里是兜底）
+        env->DeleteLocalRef(sink_class);
+        throw_java(env, "too_long");
+        return;
+    }
+    int32_t budget = max_tokens > 0 ? max_tokens : 1024;
+    if (budget > n_ctx - (int32_t) toks.size()) budget = n_ctx - (int32_t) toks.size();
+
+    const int64_t t0 = now_ms();
+    for (size_t i = 0; i < toks.size(); i += 512) {
+        const int32_t n = (int32_t) std::min<size_t>(512, toks.size() - i);
+        if (llama_decode(e->ctx, llama_batch_get_one(toks.data() + i, n)) != 0) {
+            env->DeleteLocalRef(sink_class);
+            throw_java(env, e->cancel.load() ? "cancelled" : "decode_failed");
+            return;
+        }
+    }
+    const int64_t t1 = now_ms();
+
+    llama_sampler * smpl = make_sampler(e->vocab, 0x5eed, temperature, top_k, top_p, repeat_penalty);
+    std::string out;
+    size_t sent = 0;
+    int32_t n_gen = 0;
+    for (int32_t i = 0; i < budget; i++) {
+        if (e->cancel.load()) {
+            llama_sampler_free(smpl);
+            env->DeleteLocalRef(sink_class);
+            throw_java(env, "cancelled");
+            return;
+        }
+        llama_token tok = llama_sampler_sample(smpl, e->ctx, -1);
+        if (llama_vocab_is_eog(e->vocab, tok)) break;
+        append_piece(e->vocab, tok, out);
+        n_gen++;
+        if (n_gen == 1 || n_gen % 2 == 0) {
+            const size_t end = utf8_complete_end(out);
+            send_text(env, sink, on_text, out, sent, end);
+            sent = end;
+        }
+        if (llama_decode(e->ctx, llama_batch_get_one(&tok, 1)) != 0) {
+            llama_sampler_free(smpl);
+            env->DeleteLocalRef(sink_class);
+            throw_java(env, e->cancel.load() ? "cancelled" : "decode_failed");
+            return;
+        }
+    }
+    send_text(env, sink, on_text, out, sent, out.size());
+    llama_sampler_free(smpl);
+    env->DeleteLocalRef(sink_class);
+
+    LOGI("聊天通道：提示词 %d 个词元用 %lld ms；流式生成 %d 个用 %lld ms",
          (int) toks.size(), (long long) (t1 - t0), n_gen, (long long) (now_ms() - t1));
 }
 

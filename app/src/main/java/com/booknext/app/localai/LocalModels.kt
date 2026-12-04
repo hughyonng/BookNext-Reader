@@ -146,4 +146,11 @@ object LocalModels {
 
     /** 可用内存够不够建议值（只用来给提示） */
     fun memoryEnough(availBytes: Long, m: LocalModel): Boolean = availBytes >= m.minRamBytes
+
+    /**
+     * 这次实际要用的上下文词元数：Qwen（llama.cpp）按设置里选的 [QwenContextMode] 覆盖；
+     * Gemma（LiteRT-LM）固定用模型自带的 [LocalModel.contextTokens]（8192），不受这个设置影响。
+     */
+    fun effectiveContextTokens(m: LocalModel, qwenMode: QwenContextMode): Int =
+        if (m.backend == LocalBackend.LLAMA_CPP) qwenMode.tokens else m.contextTokens
 }

@@ -11,8 +11,15 @@ import androidx.room.RoomDatabase
         com.booknext.app.ai.AiCacheEntity::class,
         BilingualTranslationEntity::class,
         BilingualSentenceTranslationEntity::class,
+        ChapterEntity::class,
+        ChapterSummaryEntity::class,
+        ChapterCharacterEntity::class,
+        ChapterLayerSummaryEntity::class,
+        ChapterPlaceEntity::class,
+        ChapterKnowledgeStatusEntity::class,
+        BookKnowledgeRevisionEntity::class,
     ],
-    version = 8,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +29,13 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun aiCacheDao(): com.booknext.app.ai.AiCacheDao
     abstract fun bilingualTranslationDao(): BilingualTranslationDao
     abstract fun bilingualSentenceTranslationDao(): BilingualSentenceTranslationDao
+    abstract fun chapterDao(): ChapterDao
+    abstract fun chapterSummaryDao(): ChapterSummaryDao
+    abstract fun chapterCharacterDao(): ChapterCharacterDao
+    abstract fun chapterLayerSummaryDao(): ChapterLayerSummaryDao
+    abstract fun chapterPlaceDao(): ChapterPlaceDao
+    abstract fun chapterKnowledgeStatusDao(): ChapterKnowledgeStatusDao
+    abstract fun bookKnowledgeRevisionDao(): BookKnowledgeRevisionDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -87,13 +101,13 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /**
-         * v8：D6～D7 重新设计（阶段二）。
+         * v8：D6~D7 重新设计（阶段二）。
          *
          * 新增句级缓存表 `bilingual_sentence_translations`（见 [BilingualSentenceSchema]）。
          *
          * 同时清空 `bilingual_translations` 里的旧数据：旧的 paragraphKey 是「章节文件名 +
-         * 运行时 DOM 扫描序号 + 文本哈希」拼出来的，扫描序号不稳定，新架构改成基于资源原始
-         * 字节解析出的锚点（见 [com.booknext.app.ui.reader.epub.BilingualAnchor]），两种 key
+         * 运行时 DOM 扫描序号 + 文本哈希」拼出来的，扫描序号不稳定，新架构改成基于资源原始字节
+         * 解析出的锚点（见 [com.booknext.app.ui.reader.epub.BilingualAnchor]），两种 key
          * 格式不兼容、不能复用旧缓存，所以直接清空重新翻译。书目、笔记、阅读进度等其他表不受
          * 影响。此决定已向用户确认过（设计文档确认问题 2）。
          */
@@ -102,6 +116,60 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("DELETE FROM bilingual_translations")
                 db.execSQL(BilingualSentenceSchema.CREATE_TABLE)
                 BilingualSentenceSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v9：B1 新增持久化章节表 `chapters`（见 [ChapterEntity]）。只新增表，不动其他数据。 */
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterSchema.CREATE_TABLE)
+                db.execSQL(ChapterSchema.CREATE_INDEX)
+            }
+        }
+
+        /** v10：B4 新增逐章摘要表 `chapter_summaries`（见 [ChapterSummaryEntity]）和逐章人物记录表
+         * `chapter_characters`（见 [ChapterCharacterEntity]）。只新增表，不动其他数据。 */
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterSummarySchema.CREATE_TABLE)
+                db.execSQL(ChapterSummarySchema.CREATE_INDEX)
+                db.execSQL(ChapterCharacterSchema.CREATE_TABLE)
+                db.execSQL(ChapterCharacterSchema.CREATE_INDEX_BOOK)
+                db.execSQL(ChapterCharacterSchema.CREATE_INDEX_BOOK_NAME)
+            }
+        }
+
+        /** v11：B5 新增分层摘要表 `chapter_layer_summaries`（见 [ChapterLayerSummaryEntity]）。
+         * 只新增表，不动其他数据。 */
+        val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterLayerSummarySchema.CREATE_TABLE)
+                db.execSQL(ChapterLayerSummarySchema.CREATE_INDEX)
+            }
+        }
+
+        /** v12：B8 新增逐章地点记录表 `chapter_places`（见 [ChapterPlaceEntity]），给防剧透的
+         * 「已知实体表」用。只新增表，不动其他数据。 */
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterPlaceSchema.CREATE_TABLE)
+                db.execSQL(ChapterPlaceSchema.CREATE_INDEX_BOOK)
+                db.execSQL(ChapterPlaceSchema.CREATE_INDEX_BOOK_NAME)
+            }
+        }
+
+        /**
+         * v13：A7 复核修复新增章节知识抽取状态表 `chapter_knowledge_status`（见
+         * [ChapterKnowledgeStatusEntity]）和知识库修订号表 `book_knowledge_revision`（见
+         * [BookKnowledgeRevisionEntity]）。之前「这一章完成没完成」只看 `chapter_summaries`
+         * 有没有一行，没法区分摘要和人物哪个真的成功、没法限制重试次数、重启应用就丢失失败记录；
+         * 缓存键也没有办法反映"知识库内容变了但章节数没变"的情况。只新增表，不动其他数据。
+         */
+        val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterKnowledgeStatusSchema.CREATE_TABLE)
+                db.execSQL(ChapterKnowledgeStatusSchema.CREATE_INDEX_BOOK)
+                db.execSQL(BookKnowledgeRevisionSchema.CREATE_TABLE)
             }
         }
     }

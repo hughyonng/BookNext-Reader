@@ -32,6 +32,10 @@ sealed class AiChunk {
     data object Done : AiChunk()
     /** 中途出错：[partial] = 已经收到了一部分 */
     data class Failed(val message: String, val partial: Boolean) : AiChunk()
+    /** A1：首块文字等了 [elapsedMs] 还没到，不是失败，只是"还在等"的信号。加了这个 case 后编译器要求
+     *  所有匹配 AiChunk 的 when 都显式处理它（已在 6 处调用点补上，安静忽略）；需要显示"重试/换引擎"
+     *  提示的页面可以在之后接入它。 */
+    data class Stalled(val elapsedMs: Long) : AiChunk()
 }
 
 /** 中文错误信息：Key 不对、额度用完、地址打不开、模型名不对、超时、被限流 */
@@ -190,10 +194,10 @@ class AiClient @Inject constructor(base: OkHttpClient) {
     }
 
     /** 流式对话：边生成边返回；最后一定以 Done 或 Failed 结束 */
-    fun stream(t: Target, messages: List<ChatMessage>, maxTokens: Int? = null): Flow<AiChunk> = callbackFlow {
+    fun stream(t: Target, messages: List<ChatMessage>, maxTokens: Int? = null, temperature: Double? = null): Flow<AiChunk> = callbackFlow {
         val call: Call? = try {
             if (t.model.isBlank()) throw AiException("还没有填模型名")
-            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl))))
+            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens, temperature = temperature ?: 0.4, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl))))
         } catch (e: Throwable) {
             trySend(AiChunk.Failed(AiErrors.fromException(e), false))
             null

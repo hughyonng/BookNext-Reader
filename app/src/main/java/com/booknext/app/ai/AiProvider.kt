@@ -10,6 +10,11 @@ package com.booknext.app.ai
  *  - Kimi：platform.moonshot.cn「快速开始」，https://api.moonshot.cn/v1；示例模型 kimi-k3.1-pro
  *  - 豆包（火山方舟）：volcengine.com/docs/82379/1330626，https://ark.cn-beijing.volces.com/api/v3，「模型」填模型 ID（如 doubao-seed-2-1-pro-260915）或推理接入点 ID（ep-…）
  *  - Ollama：电脑上运行，http://<电脑局域网地址>:11434/v1，不需要 Key
+ *  - 腾讯混元：cloud.tencent.com/document/product/1729/111007「混元 OpenAI 兼容接口」，https://api.hunyuan.cloud.tencent.com/v1；控制台 console.cloud.tencent.com/hunyuan/start 建 API Key
+ *  - 阶跃星辰：platform.stepfun.com 开放平台，https://api.stepfun.com/v1（OpenAI 兼容）；控制台同一域名下建 Key
+ *  - 小米 MiMo：mimo.mi.com/docs 开放平台，https://api.xiaomimimo.com/v1（OpenAI 兼容）；控制台 API Keys 页建 Key
+ *  - 商汤日日新：platform.sensenova.cn（Token Plan），https://token.sensenova.cn/v1（OpenAI 兼容）；需中国大陆手机号注册
+ * 以上四家均为 2026-12-02 新增，核对记录见《A项目测试日志索引-20261202.md》附带的在线 AI 测试清单。
  */
 data class AiProvider(
     val id: String,
@@ -57,12 +62,31 @@ object AiProviders {
         "https://ollama.com/download", needsKey = false,
         hint = "把地址里的 192.168.1.2 换成电脑的局域网地址；电脑上要设置 OLLAMA_HOST=0.0.0.0",
     )
+    val HUNYUAN = AiProvider(
+        "hunyuan", "腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "hy4-flash",
+        "https://console.cloud.tencent.com/hunyuan/start", hint = "腾讯云账号；按量付费，部分模型有免费额度",
+    )
+    val STEPFUN = AiProvider(
+        "stepfun", "阶跃星辰", "https://api.stepfun.com/v1", "step-3.5-flash",
+        "https://platform.stepfun.com/", hint = "阶跃星辰开放平台",
+    )
+    val MIMO = AiProvider(
+        "mimo", "小米 MiMo", "https://api.xiaomimimo.com/v1", "mimo-v2.6-flash",
+        "https://mimo.mi.com/", hint = "小米 MiMo 开放平台",
+    )
+    val SENSENOVA = AiProvider(
+        "sensenova", "商汤日日新", "https://token.sensenova.cn/v1", "sensenova-6.8-flash-lite",
+        "https://platform.sensenova.cn/", hint = "商汤日日新开放平台（Token Plan）；注册需要中国大陆手机号",
+    )
     val CUSTOM = AiProvider(
         "custom", "自定义服务", "", "",
         "", hint = "任何兼容 OpenAI 格式的接口：填地址（到 /v1 为止）、Key 和模型",
     )
 
-    val ALL: List<AiProvider> = listOf(SILICONFLOW, DEEPSEEK, ZHIPU, QWEN, KIMI, DOUBAO, OLLAMA, CUSTOM)
+    val ALL: List<AiProvider> = listOf(
+        SILICONFLOW, DEEPSEEK, ZHIPU, QWEN, KIMI, DOUBAO, OLLAMA,
+        HUNYUAN, STEPFUN, MIMO, SENSENOVA, CUSTOM,
+    )
 
     fun byId(id: String?): AiProvider? = ALL.firstOrNull { it.id == id }
 }

@@ -1,5 +1,8 @@
 package com.booknext.app.localai
 
+import com.booknext.app.offline.SamplerDefaults
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.EngineMigration
@@ -127,6 +130,25 @@ class LocalAiTest {
         assertFalse(LocalComputeMode.FAST.useGpu(LocalModels.QWEN4))
     }
 
+    // ── A0 第②步：Qwen 上下文大小开关 ──
+    @Test fun qwenContextModeDefaultsToStandard() {
+        assertEquals(QwenContextMode.STANDARD, QwenContextMode.of(null))
+        assertEquals(QwenContextMode.STANDARD, QwenContextMode.of("unknown"))
+        assertEquals(QwenContextMode.LARGE, QwenContextMode.of("large"))
+        assertEquals(4096, QwenContextMode.STANDARD.tokens)
+        assertEquals(8192, QwenContextMode.LARGE.tokens)
+    }
+
+    @Test fun effectiveContextTokensOnlyOverridesLlamaCppModels() {
+        // Qwen（llama.cpp）按设置覆盖
+        assertEquals(4096, LocalModels.effectiveContextTokens(LocalModels.QWEN4, QwenContextMode.STANDARD))
+        assertEquals(8192, LocalModels.effectiveContextTokens(LocalModels.QWEN4, QwenContextMode.LARGE))
+        assertEquals(8192, LocalModels.effectiveContextTokens(LocalModels.QWEN9, QwenContextMode.LARGE))
+        // Gemma（LiteRT-LM）固定用模型自带的值，不受这个设置影响
+        assertEquals(LocalModels.E4B.contextTokens, LocalModels.effectiveContextTokens(LocalModels.E4B, QwenContextMode.STANDARD))
+        assertEquals(LocalModels.E4B.contextTokens, LocalModels.effectiveContextTokens(LocalModels.E4B, QwenContextMode.LARGE))
+    }
+
     // ── 消息拆分 ──
     @Test fun splitSystemHistoryLast() {
         val p = LocalPrompt.split(listOf(
@@ -228,5 +250,98 @@ class LocalAiTest {
         assertEquals("已经是新值就不动", "local", m("local"))
         assertEquals("local", EngineMigration.aiSource(true))
         assertEquals("cloud", EngineMigration.aiSource(false))
+    }
+
+    // ── A7 第①项：预热之后，空闲自动释放 ──
+    @Test fun idleReleaseShouldReleaseLogic() {
+        assertFalse(IdleRelease.shouldRelease(elapsedMillis = 0))
+        assertFalse(IdleRelease.shouldRelease(elapsedMillis = IdleRelease.DEFAULT_IDLE_MILLIS - 1))
+        assertTrue(IdleRelease.shouldRelease(elapsedMillis = IdleRelease.DEFAULT_IDLE_MILLIS))
+        assertTrue(IdleRelease.shouldRelease(elapsedMillis = IdleRelease.DEFAULT_IDLE_MILLIS + 1000))
+        // 自定义时长
+        assertFalse(IdleRelease.shouldRelease(elapsedMillis = 40, idleMillis = 50))
+        assertTrue(IdleRelease.shouldRelease(elapsedMillis = 50, idleMillis = 50))
+    }
+
+    @Test fun idleReleaseFiresAfterIdleWithoutTouch() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        var released = 0
+        val idle = IdleRelease(scope, idleMillis = 30) { released++ }
+        idle.idle()
+        kotlinx.coroutines.delay(100)
+        assertEquals(1, released)
+    }
+
+    @Test fun idleReleaseTouchCancelsPendingRelease() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        var released = 0
+        val idle = IdleRelease(scope, idleMillis = 30) { released++ }
+        idle.idle()
+        kotlinx.coroutines.delay(10)
+        idle.touch()  // 在倒计时触发前「又有新请求进来」，应该取消掉这次倒计时
+        kotlinx.coroutines.delay(60)
+        assertEquals("touch 之后不该再触发释放", 0, released)
+    }
+
+    @Test fun idleReleaseCancelPendingStopsIt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        var released = 0
+        val idle = IdleRelease(scope, idleMillis = 20) { released++ }
+        idle.idle()
+        idle.cancelPending()
+        kotlinx.coroutines.delay(60)
+        assertEquals(0, released)
+    }
+
+    // ── A7 第③项：采样参数从硬编码改成可传参，默认值必须和原来写死的完全一样（行为不变） ──
+    @Test fun samplerDefaultsMatchOriginalHardcodedValues() {
+        assertEquals(0.7f, SamplerDefaults.TEMPERATURE)
+        assertEquals(20, SamplerDefaults.TOP_K)
+        assertEquals(0.6f, SamplerDefaults.TOP_P)
+        assertEquals(1.05f, SamplerDefaults.REPEAT_PENALTY)
+    }
+
+    // ── A0：诊断日志用的材料量读数（纯函数，不碰数据库/网络） ──
+    @Test fun materialTokensMatchesFitBudget() {
+        val p = LocalPrompt.Parts("系统", listOf(LocalPrompt.Turn(true, "问")), "最后一问")
+        // 和 estimateTokens 的口径一致：系统 + 历史（每轮+4）+ 最后一问
+        val expected = LocalPrompt.estimateTokens("系统") + LocalPrompt.estimateTokens("问") + 4 + LocalPrompt.estimateTokens("最后一问")
+        assertEquals(expected, LocalPrompt.materialTokens(p))
+    }
+
+    // ── Gemma 采样参数的命名常量：和 answer() 签名原来写死的匿名默认值完全一致（A0 加日志前先核对不变）──
+    @Test fun liteRtDefaultsMatchOriginalHardcodedValues() {
+        assertEquals(0.8, LiteRtRuntime.DEFAULT_TEMPERATURE, 0.0)
+        assertEquals(64, LiteRtRuntime.DEFAULT_TOP_K)
+        assertEquals(0.95, LiteRtRuntime.DEFAULT_TOP_P, 0.0)
+    }
+
+    // ── A0：轻量复读检测（只扫文字、不碰生成逻辑） ──
+    @Test fun repeatDetectorFindsSameCharRun() {
+        val hits = RepeatDetector.scan("前情提要。。。。。。后面还有")
+        assertEquals(1, hits.size)
+        assertEquals("same_char", hits[0].kind)
+        assertEquals("。", hits[0].snippet)
+        assertEquals(6, hits[0].repeats)
+    }
+
+    @Test fun repeatDetectorFindsRepeatedPhrase() {
+        val hits = RepeatDetector.scan("开头说的话说的话说的话说的话结尾")
+        assertTrue(hits.any { it.kind == "phrase" && it.snippet == "说的话" && it.repeats == 4 })
+    }
+
+    @Test fun repeatDetectorIgnoresNormalText() {
+        assertTrue(RepeatDetector.scan("这是一段正常的文字，没有任何复读现象。").isEmpty())
+        assertTrue(RepeatDetector.scan("").isEmpty())
+    }
+
+    @Test fun repeatDetectorBelowThresholdDoesNotHit() {
+        // 同字符只有 5 次，差一次不到阈值 6
+        assertTrue(RepeatDetector.scan("正常文字。。。。。继续").isEmpty())
+    }
+
+    @Test fun repeatDetectorSummarizeReturnsNullWhenClean() {
+        assertNull(RepeatDetector.summarize("一切正常，没有问题"))
+        assertTrue(RepeatDetector.summarize("啊啊啊啊啊啊啊")!!.contains("same_char"))
     }
 }

@@ -5,6 +5,13 @@ import androidx.room.Room
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
 import com.booknext.app.data.local.db.BookDao
+import com.booknext.app.data.local.db.ChapterDao
+import com.booknext.app.data.local.db.ChapterSummaryDao
+import com.booknext.app.data.local.db.ChapterCharacterDao
+import com.booknext.app.data.local.db.ChapterLayerSummaryDao
+import com.booknext.app.data.local.db.ChapterPlaceDao
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusDao
+import com.booknext.app.data.local.db.BookKnowledgeRevisionDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
@@ -12,6 +19,8 @@ import com.booknext.app.data.local.prefs.ReaderPrefs
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
+import com.booknext.app.data.repository.ChapterRepository
+import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
@@ -38,10 +47,15 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11,
+                AppDatabase.MIGRATION_11_12,
+                AppDatabase.MIGRATION_12_13,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
-            // 只在“降级”这一种场景下清空重建；正常升级路径仍然要求提供明确的 Migration，
+            // 只在"降级"这一种场景下清空重建；正常升级路径仍然要求提供明确的 Migration，
             // 不受本行影响。清空只影响本机这一份数据库文件，不影响其它设备或正式版数据。
             .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
             .build()
@@ -52,8 +66,15 @@ object DatabaseModule {
     @Provides fun provideAiCacheDao(db: AppDatabase): com.booknext.app.ai.AiCacheDao = db.aiCacheDao()
     @Provides fun provideBilingualTranslationDao(db: AppDatabase): BilingualTranslationDao = db.bilingualTranslationDao()
     @Provides fun provideBilingualSentenceTranslationDao(db: AppDatabase): BilingualSentenceTranslationDao = db.bilingualSentenceTranslationDao()
+    @Provides fun provideChapterDao(db: AppDatabase): ChapterDao = db.chapterDao()
+    @Provides fun provideChapterSummaryDao(db: AppDatabase): ChapterSummaryDao = db.chapterSummaryDao()
+    @Provides fun provideChapterCharacterDao(db: AppDatabase): ChapterCharacterDao = db.chapterCharacterDao()
+    @Provides fun provideChapterLayerSummaryDao(db: AppDatabase): ChapterLayerSummaryDao = db.chapterLayerSummaryDao()
+    @Provides fun provideChapterPlaceDao(db: AppDatabase): ChapterPlaceDao = db.chapterPlaceDao()
+    @Provides fun provideChapterKnowledgeStatusDao(db: AppDatabase): ChapterKnowledgeStatusDao = db.chapterKnowledgeStatusDao()
+    @Provides fun provideBookKnowledgeRevisionDao(db: AppDatabase): BookKnowledgeRevisionDao = db.bookKnowledgeRevisionDao()
 
-    // ── Prefs ─────────────────────────────────────────────
+    // ── Prefs ──────────────────────────────────────────
 
     @Provides @Singleton
     fun provideUiPrefs(@ApplicationContext ctx: Context): UiPrefs = UiPrefs(ctx)
@@ -61,7 +82,7 @@ object DatabaseModule {
     @Provides @Singleton
     fun provideReaderPrefs(@ApplicationContext ctx: Context): ReaderPrefs = ReaderPrefs(ctx)
 
-    // ── Repositories ──────────────────────────────────────
+    // ── Repositories ──────────────────────────────────────────
 
     @Provides @Singleton
     fun provideBookRepository(
@@ -74,6 +95,21 @@ object DatabaseModule {
     @Provides @Singleton
     fun provideAnnotationRepository(dao: AnnotationDao): AnnotationRepository =
         AnnotationRepository(dao)
+
+    @Provides @Singleton
+    fun provideChapterRepository(dao: ChapterDao): ChapterRepository =
+        ChapterRepository(dao)
+
+    @Provides @Singleton
+    fun provideChapterKnowledgeRepository(
+        summaryDao: ChapterSummaryDao,
+        characterDao: ChapterCharacterDao,
+        layerDao: ChapterLayerSummaryDao,
+        placeDao: ChapterPlaceDao,
+        statusDao: ChapterKnowledgeStatusDao,
+        revisionDao: BookKnowledgeRevisionDao,
+    ): ChapterKnowledgeRepository =
+        ChapterKnowledgeRepository(summaryDao, characterDao, layerDao, placeDao, statusDao, revisionDao)
 
     @Provides @Singleton
     fun provideReadingSessionRepository(dao: ReadingSessionDao): ReadingSessionRepository =

@@ -133,6 +133,27 @@ class BookCorpusTest {
         assertEquals(0, BookCorpus.txtLine(0, 0.0, 0, 120))
         assertEquals("开头", BookCorpus.txtChapters(listOf("a"), emptyList()).first().title)
     }
+
+    // B1 新增：统一的章节标题识别——和 TxtToEpubConverter 原来那套正则覆盖的样式保持一致
+    @Test fun isChapterTitleLineMatchesKnownStyles() {
+        assertTrue(BookCorpus.isChapterTitleLine("第一章 雾茫茫"))
+        assertTrue(BookCorpus.isChapterTitleLine("第 123 章"))
+        assertTrue(BookCorpus.isChapterTitleLine("第一回"))
+        assertTrue(BookCorpus.isChapterTitleLine("Chapter 5"))
+        assertTrue(BookCorpus.isChapterTitleLine("CHAPTER 12"))
+        assertTrue(BookCorpus.isChapterTitleLine("Part 2"))
+        assertTrue(BookCorpus.isChapterTitleLine("卷三"))
+        assertTrue(BookCorpus.isChapterTitleLine("序章"))
+        assertTrue(BookCorpus.isChapterTitleLine("终章"))
+        assertTrue(BookCorpus.isChapterTitleLine("尾声"))
+        assertTrue(BookCorpus.isChapterTitleLine("楔子"))
+        assertTrue(BookCorpus.isChapterTitleLine("番外一"))
+        // 不该命中的普通正文行、纯数字编号（这两种 TxtToEpubConverter 原来的正则也不认，统一后行为不变）
+        assertFalse(BookCorpus.isChapterTitleLine("他走进了房间，心里有些紧张。"))
+        assertFalse(BookCorpus.isChapterTitleLine("1. 开篇"))
+        assertFalse(BookCorpus.isChapterTitleLine("一、开篇"))
+        assertFalse(BookCorpus.isChapterTitleLine(""))
+    }
 }
 
 class AiCorpusTest {
@@ -257,6 +278,17 @@ class ReadPromptsTest {
         assertTrue(open.last().content.contains("没有检索到相关段落"))
     }
 
+    // ── 2026-12-05 A7 复核修复新增（P2）：整体性问题拼接知识库辅助材料 ──
+
+    @Test fun askBookMessagesIncludesKnowledgeContextWhenProvided() {
+        val m = ReadPrompts.askBookMessages("凡人修仙传", "忘语", "从头到尾讲了什么",
+            emptyList(), emptyList(), spoilerGuard = true, knowledgeContext = listOf("第一层综合摘要", "第二层综合摘要"))
+        val user = m.last().content
+        assertTrue(user.contains("已整理的全书材料"))
+        assertTrue(user.contains("第一层综合摘要"))
+        assertTrue(user.contains("第二层综合摘要"))
+    }
+
     @Test fun toolMessagesIncludeMaterial() {
         val ps = BookCorpus.split(listOf(BookChapter(0, "第一回", "林黛玉进贾府。")))
         for (t in ReadPrompts.Tool.entries) {
@@ -265,6 +297,51 @@ class ReadPromptsTest {
         }
         assertTrue(ReadPrompts.toolMessages(ReadPrompts.Tool.RECAP, "", "", "", ps).last().content.contains("不要提后面"))
         assertTrue(ReadPrompts.toolMessages(ReadPrompts.Tool.PEOPLE, "", "", "", ps).last().content.contains("表格"))
+    }
+
+    // B7：前情提要/人物关系改读 B4/B5 知识库后新增的提示词
+
+    @Test fun recapMessagesUsesGivenSummariesNotRawText() {
+        val m = ReadPrompts.recapMessages("红楼梦", "曹雪芹", listOf("第一层摘要内容", "第二段摘要内容"))
+        assertEquals(2, m.size)
+        assertTrue(m[0].content.contains("不编造"))
+        val user = m.last().content
+        assertTrue(user.contains("《红楼梦》"))
+        assertTrue(user.contains("第一层摘要内容"))
+        assertTrue(user.contains("第二段摘要内容"))
+        assertTrue(user.contains("不是原文"))
+        assertTrue(user.contains("绝对不要提后面的情节"))
+    }
+
+    @Test fun peopleMaterialLineFormatsAppearanceAndAlias() {
+        val plain = CharacterMerger.MergedCharacter("林黛玉", appearances = 3, firstChapter = 0, lastChapter = 4, notes = emptyList())
+        assertEquals("林黛玉：出场 3 章（第 1～5 章）", ReadPrompts.peopleMaterialLine(plain))
+        val aliased = plain.copy(name = "颦儿", possibleAliasOf = "林黛玉", notes = listOf(CharacterMerger.IndexedNote(2, "寄居贾府")))
+        val line = ReadPrompts.peopleMaterialLine(aliased)
+        assertTrue(line.contains("可能和「林黛玉」是同一人，待确认"))
+        assertTrue(line.contains("第3章：寄居贾府"))
+    }
+
+    @Test fun peopleMessagesListsRecordsNotRawText() {
+        val people = listOf(CharacterMerger.MergedCharacter("贾宝玉", appearances = 5, firstChapter = 0, lastChapter = 9, notes = emptyList()))
+        val m = ReadPrompts.peopleMessages("红楼梦", "", people)
+        val user = m.last().content
+        assertTrue(user.contains("贾宝玉：出场 5 章"))
+        assertTrue(user.contains("待确认"))
+        assertTrue(user.contains("表格"))
+        assertTrue(user.contains("不要编造记录之外的细节"))
+    }
+
+    @Test fun characterSummaryMessagesUsesOnlyThisCharactersRecord() {
+        val c = CharacterMerger.MergedCharacter("贾宝玉", appearances = 5, firstChapter = 0, lastChapter = 9,
+            notes = listOf(CharacterMerger.IndexedNote(0, "出场")), possibleAliasOf = null)
+        val card = CharacterCard.View(c, aliases = listOf("宝二爷"))
+        val m = ReadPrompts.characterSummaryMessages("红楼梦", "", card)
+        val user = m.last().content
+        assertTrue(user.contains("贾宝玉"))
+        assertTrue(user.contains("宝二爷"))
+        assertTrue(user.contains("待确认"))
+        assertTrue(user.contains("不要编"))
     }
 
     @Test fun depthFromKey() {
@@ -376,5 +453,124 @@ class MdBlocksTest {
         assertEquals(MdBlock.Para("结尾"), b[2])
         assertTrue(MdBlocks.parse("").isEmpty())
         assertEquals(listOf(MdBlock.Para("普通 | 竖线")), MdBlocks.parse("普通 | 竖线"))
+    }
+}
+
+/** B2：逐章提取的提示词和容错解析——不碰协程/网络，纯函数测试 */
+class ExtractPromptsTest {
+    private val sample = """
+        SUMMARY: 韩立在七玄门拜入墨大夫门下，开始学习炼药。
+        EVENT: 韩立通过考核进入七玄门
+        EVENT: 墨大夫收韩立为徒
+        CHARS: 韩立｜本书主角，七玄门新弟子
+        CHARS: 墨大夫 | 韩立的师傅，炼药师
+        PLACES: 七玄门
+        PLACES: 落云山
+        FACTIONS: 七玄门
+        ITEMS: 青元丹｜疗伤用的丹药
+    """.trimIndent()
+
+    @Test fun parsesAllCategories() {
+        val e = ExtractPrompts.parse(sample)
+        assertEquals("韩立在七玄门拜入墨大夫门下，开始学习炼药。", e.summary)
+        assertEquals(listOf("韩立通过考核进入七玄门", "墨大夫收韩立为徒"), e.events)
+        assertEquals(
+            listOf(ExtractPrompts.NamedNote("韩立", "本书主角，七玄门新弟子"), ExtractPrompts.NamedNote("墨大夫", "韩立的师傅，炼药师")),
+            e.characters,
+        )
+        assertEquals(listOf("七玄门", "落云山"), e.places)
+        assertEquals(listOf("七玄门"), e.factions)
+        assertEquals(listOf(ExtractPrompts.NamedNote("青元丹", "疗伤用的丹药")), e.items)
+        assertEquals(0, e.droppedLines)
+        assertFalse(e.isEmpty)
+    }
+
+    @Test fun badLineOnlyDropsItself() {
+        val raw = "SUMMARY: 正常摘要\nEVENT: \nCHARS: 韩立｜主角\nPLACES:\n乱七八糟的一行不该被认出来\n"
+        val e = ExtractPrompts.parse(raw)
+        assertEquals("正常摘要", e.summary)
+        assertTrue(e.events.isEmpty())
+        assertEquals(1, e.characters.size)
+        assertTrue(e.places.isEmpty())
+        assertEquals(2, e.droppedLines) // EVENT: 和 PLACES: 两行冒号后面是空的，各丢一行
+    }
+
+    @Test fun ignoresUnrecognizedLinesWithoutCountingAsDropped() {
+        val raw = "好的，以下是整理结果：\n\nSUMMARY: 摘要\n（完）"
+        val e = ExtractPrompts.parse(raw)
+        assertEquals("摘要", e.summary)
+        assertEquals(0, e.droppedLines)
+    }
+
+    @Test fun toleratesFullwidthPunctuationBulletsAndCase() {
+        val raw = "- summary：小写加全角冒号\n**EVENT：** 加粗加全角\n1. chars：张三｜全角竖线"
+        val e = ExtractPrompts.parse(raw)
+        assertEquals("小写加全角冒号", e.summary)
+        assertEquals(listOf("加粗加全角"), e.events)
+        assertEquals(listOf(ExtractPrompts.NamedNote("张三", "全角竖线")), e.characters)
+    }
+
+    @Test fun charsWithoutSeparatorKeepsWholeAsName() {
+        val e = ExtractPrompts.parse("CHARS: 韩立")
+        assertEquals(listOf(ExtractPrompts.NamedNote("韩立", "")), e.characters)
+    }
+
+    @Test fun emptyInputIsEmptyExtraction() {
+        val e = ExtractPrompts.parse("")
+        assertEquals(ExtractPrompts.ChapterExtraction(), e)
+        assertTrue(e.isEmpty)
+    }
+
+    @Test fun messagesIncludeHeaderAndMaterial() {
+        val msgs = ExtractPrompts.messages("凡人修仙传", "忘语", "第一章 山边小村", "韩立七岁那年...")
+        assertEquals(2, msgs.size)
+        assertTrue(msgs[0].content.contains("不要"))
+        val user = msgs[1].content
+        assertTrue(user.contains("《凡人修仙传》"))
+        assertTrue(user.contains("忘语"))
+        assertTrue(user.contains("第一章 山边小村"))
+        assertTrue(user.contains("SUMMARY:"))
+        assertTrue(user.contains("韩立七岁那年..."))
+    }
+
+    // ── 2026-12-05 A7 复核修复新增：CHARS 行的"漏写"和"明确表示为空"要能区分 ──
+
+    @Test fun charsLinePresentWithContentSetsSawCharsLineButNotExplicitlyEmpty() {
+        val e = ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 韩立｜主角")
+        assertTrue(e.sawCharsLine)
+        assertFalse(e.charsExplicitlyEmpty)
+        assertEquals(1, e.characters.size)
+    }
+
+    @Test fun charsLineExplicitlyNoneSetsBothFlagsAndNoCharacters() {
+        val e = ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 无")
+        assertTrue(e.sawCharsLine)
+        assertTrue(e.charsExplicitlyEmpty)
+        assertTrue(e.characters.isEmpty())
+    }
+
+    @Test fun charsLineExplicitlyNoneRecognizesSeveralWordings() {
+        for (token in listOf("无", "没有", "none", "NONE", "N/A", "n/a")) {
+            val e = ExtractPrompts.parse("CHARS: $token")
+            assertTrue("应该识别为明确表示为空：$token", e.charsExplicitlyEmpty)
+            assertTrue(e.characters.isEmpty())
+        }
+    }
+
+    @Test fun missingCharsLineEntirelyDoesNotSetSawCharsLine() {
+        // 模型完全没提到人物这一行（大概率是漏写了整行格式），不能当成"确认为空"
+        val e = ExtractPrompts.parse("SUMMARY: 摘要\nEVENT: 事件一")
+        assertFalse(e.sawCharsLine)
+        assertFalse(e.charsExplicitlyEmpty)
+        assertTrue(e.characters.isEmpty())
+    }
+
+    @Test fun charsLineWithEmptyContentAfterColonCountsAsDroppedNotExplicitlyEmpty() {
+        // "CHARS: "后面什么都没写——这违反了提示词里"没有就不写那一行"的要求，更像格式失误，
+        // 不等同于模型主动写"无"表示确认为空
+        val e = ExtractPrompts.parse("CHARS: ")
+        assertTrue(e.sawCharsLine)
+        assertFalse(e.charsExplicitlyEmpty)
+        assertEquals(1, e.droppedLines)
     }
 }

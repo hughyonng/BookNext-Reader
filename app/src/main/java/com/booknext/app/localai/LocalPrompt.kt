@@ -45,6 +45,9 @@ object LocalPrompt {
     private fun total(p: Parts): Int =
         estimateTokens(p.system.orEmpty()) + estimateTokens(p.last) + p.history.sumOf { estimateTokens(it.text) + 4 }
 
+    /** A0：这次送进模型的材料大小（估算词元数），诊断日志用；和 [fit] 内部用的是同一个估算逻辑 */
+    fun materialTokens(p: Parts): Int = total(p)
+
     /**
      * 放进 [contextTokens] 里（还要给回答留 [maxOutput]）：
      * 先从最早的对话开始丢；还放不下，就把最长的那段（系统提示或这次的提问，通常是书里的原文）从中间裁掉一截。

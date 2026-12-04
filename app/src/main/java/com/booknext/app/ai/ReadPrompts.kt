@@ -177,6 +177,9 @@ object ReadPrompts {
         excerpts: List<Passage>,
         history: List<Pair<String, String>>,
         spoilerGuard: Boolean,
+        /** 2026-12-05 A7 复核修复新增（P2）：问题被判定为"整体性问题"时，从知识库拼来的辅助材料
+         * （分层摘要/前情提要文字，见 AskIntent.Route.OVERVIEW）；不传就是空列表，和之前行为完全一致 */
+        knowledgeContext: List<String> = emptyList(),
     ): List<ChatMessage> {
         val sys = buildString {
             append(SYS)
@@ -195,6 +198,10 @@ object ReadPrompts {
         }
         val user = buildString {
             bookHeader(title, author, "")
+            if (knowledgeContext.isNotEmpty()) {
+                append("\n【已整理的全书材料】（这是程序整理好的逐章摘要，不是原文逐字逐句，回答时可以参考但不要当成原文引用）\n")
+                knowledgeContext.forEach { append(it.trim()).append("\n\n") }
+            }
             if (excerpts.isEmpty()) append("\n【原文摘录】\n（没有检索到相关段落）\n")
             else {
                 append("\n【原文摘录】\n")
@@ -237,6 +244,68 @@ object ReadPrompts {
         val user = buildString {
             bookHeader(title, author, "")
             append('\n').append(ask).append("\n\n【原文】\n").append(body)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
+
+    // ── B7：前情提要 / 人物关系改用 B4/B5 持久化知识库，不再临时抽样原文 ──
+
+    /**
+     * 前情提要：[summaries] 是 [com.booknext.app.data.repository.ChapterKnowledgeRepository.recapMaterial]
+     * 已经按顺序拼好的材料（分层摘要 + 没凑够一层的尾部逐章摘要）——不是原文，是之前整理好的结果，
+     * 所以不会再出现"均匀抽样硬塞原文"导致的跨章节内容串用。
+     */
+    fun recapMessages(title: String, author: String, summaries: List<String>): List<ChatMessage> {
+        val body = summaries.joinToString("\n\n") { it.trim() }
+        val ask = "下面是《${title.ifBlank { "这本书" }}》已读部分按顺序整理好的摘要（不是原文，是之前逐章/分段整理出来的结果）。" +
+            "用户隔了一段时间回来接着读，请写一段「前情提要」：300 字以内，按时间顺序讲清来龙去脉，最后用一句话说明读到哪里。" +
+            "只依据这些摘要，不要补充摘要里没有的细节，绝对不要提后面的情节。"
+        val user = buildString {
+            bookHeader(title, author, "")
+            append('\n').append(ask).append("\n\n【摘要】\n").append(body)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
+
+    /** 一个人物在人物出场记录里的一行：出场章数范围、可能的别名提示、备注时间线 */
+    fun peopleMaterialLine(p: CharacterMerger.MergedCharacter): String = buildString {
+        append(p.name).append("：出场 ").append(p.appearances).append(" 章（第 ").append(p.firstChapter + 1).append("～").append(p.lastChapter + 1).append(" 章）")
+        if (p.possibleAliasOf != null) append("；可能和「").append(p.possibleAliasOf).append("」是同一人，待确认")
+        if (p.notes.isNotEmpty()) append("；").append(p.notes.joinToString("；") { "第${it.chapterIndex + 1}章：${it.note}" })
+    }
+
+    /**
+     * 人物关系：[people] 是 [CharacterMerger.merge] 已经按出场次数排好序、合并过同名备注、标好"可能是同一人"
+     * 的结果——排序/合并这些都是程序逻辑（计划书 17.12.3 B4 原文），模型只负责从这份干净的记录里写出表格
+     * 和几句话的关系说明，不用再自己从原文摘样里猜人物、猜关系。
+     */
+    fun peopleMessages(title: String, author: String, people: List<CharacterMerger.MergedCharacter>): List<ChatMessage> {
+        val body = people.joinToString("\n") { peopleMaterialLine(it) }
+        val ask = "下面是《${title.ifBlank { "这本书" }}》已读部分整理好的人物出场记录（程序按章节统计出来的，不是原文；" +
+            "「可能是同一人，待确认」是程序按名字相似度猜的，不确定时要在表里注明，不要当成已经确认的事实）。" +
+            "请基于这些记录整理「人物关系」：用表格列出「人物 | 出场情况 | 和其他人的关系」，按出场次数从多到少，最多 12 人；" +
+            "表格后用 2～3 句话说明最重要的几组关系。只依据给出的记录，不要编造记录之外的细节。"
+        val user = buildString {
+            bookHeader(title, author, "")
+            append('\n').append(ask).append("\n\n【人物出场记录】\n").append(body)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
+
+    /**
+     * B9：人物卡底部「让AI总结他到目前为止的经历」按钮——材料是这一个人物自己的出场记录（和
+     * [peopleMessages] 同一份数据，只取这一条），不是原文；AI 只管把它写成一段连贯叙述，
+     * 记录里没有的细节不要编。[card] 里的别名列表一并给出（系统不确定是不是同一人时也原样标注，
+     * 不让模型当成已经确认的事实）。
+     */
+    fun characterSummaryMessages(title: String, author: String, card: CharacterCard.View): List<ChatMessage> {
+        val aliasLine = if (card.aliases.isNotEmpty()) "；别名/曾用名（待确认）：${card.aliases.joinToString("、")}" else ""
+        val material = peopleMaterialLine(card.character) + aliasLine
+        val ask = "下面是《${title.ifBlank { "这本书" }}》里「${card.character.name}」的出场记录（程序按章节统计出来的，不是原文）。" +
+            "请只基于这条记录，写一段他/她到目前为止的经历（150字以内，连贯的叙述，不要列表）；记录里没有的细节不要编。"
+        val user = buildString {
+            bookHeader(title, author, "")
+            append('\n').append(ask).append("\n\n【出场记录】\n").append(material)
         }
         return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
     }

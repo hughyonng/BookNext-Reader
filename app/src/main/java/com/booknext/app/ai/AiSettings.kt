@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.security.KeyStore
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -88,7 +89,8 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     val config: StateFlow<AiConfig> = _config
 
     private fun load(): AiConfig {
-        val p = AiProviders.byId(prefs.getString("provider", null)) ?: AiProviders.SILICONFLOW
+        val id = prefs.getString("provider", null)
+        val p = AiProviders.byId(id) ?: loadCustomProviders().firstOrNull { it.id == id } ?: AiProviders.SILICONFLOW
         return configFor(p)
     }
 
@@ -118,6 +120,46 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
             .putString("p.$id.tmodel", translateModel.trim())
             .apply { if (changed) putBoolean("p.$id.ok", false) }.apply()
         _config.value = configFor(_config.value.provider)
+    }
+
+    // ── 自定义服务：支持新增很多个（原来只有一个 custom 槛位，新填的会把上一个顶掉）──
+    // 每新增一个生成一个独一无二的 id（custom_ 前缀），复用现有「每个 provider.id 各记各的」
+    // 存储格式（p.<id>.base/model/tmodel/ok、k.<id> 加密 Key），不需要新建数据库表，
+    // configFor/save/saveKey/setConnected 等现有方法原样复用，不用改。
+    private val _customProviders = MutableStateFlow(loadCustomProviders())
+    val customProviders: StateFlow<List<AiProvider>> = _customProviders
+
+    private fun loadCustomProviders(): List<AiProvider> =
+        (prefs.getString("custom.ids", "") ?: "").split('|').filter { it.isNotBlank() }.mapNotNull { id ->
+            val name = prefs.getString("custom.$id.name", null) ?: return@mapNotNull null
+            AiProvider(id, name, prefs.getString("p.$id.base", "") ?: "", prefs.getString("p.$id.model", "") ?: "", "", hint = "自定义服务")
+        }
+
+    /** 新增一个自定义服务：起个名字、填地址和默认模型；马上保存并切换过去，Key 另外调 [saveKey] */
+    fun addCustomProvider(name: String, baseUrl: String, defaultModel: String): AiProvider {
+        val id = "custom_" + System.currentTimeMillis().toString(36) + (100..999).random()
+        val display = name.trim().ifBlank { "自定义服务" }
+        val ids = prefs.getString("custom.ids", "") ?: ""
+        prefs.edit()
+            .putString("custom.ids", if (ids.isBlank()) id else "$ids|$id")
+            .putString("custom.$id.name", display)
+            .apply()
+        val p = AiProvider(id, display, baseUrl.trim(), defaultModel.trim(), "", hint = "自定义服务")
+        _customProviders.value = _customProviders.value + p
+        selectProvider(p)
+        save(baseUrl, defaultModel, "")
+        return p
+    }
+
+    /** 删除一个自定义服务（连它记住的地址/模型/Key 一起删）；正删掉当前选的那个就退回硅基流动 */
+    fun removeCustomProvider(id: String) {
+        val ids = (prefs.getString("custom.ids", "") ?: "").split('|').filter { it.isNotBlank() && it != id }
+        prefs.edit().putString("custom.ids", ids.joinToString("|"))
+            .remove("custom.$id.name").remove("p.$id.base").remove("p.$id.model").remove("p.$id.tmodel").remove("p.$id.ok")
+            .apply()
+        keys.edit().remove("k.$id").apply()
+        _customProviders.value = _customProviders.value.filter { it.id != id }
+        if (_config.value.provider.id == id) selectProvider(AiProviders.SILICONFLOW)
     }
 
     fun setDetail(v: String) { prefs.edit().putString("detail", v).apply(); _config.value = _config.value.copy(detail = v) }
@@ -300,6 +342,11 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = com.booknext.app.localai.LocalComputeMode.of(prefs.getString("local.compute", null))
         set(v) { prefs.edit().putString("local.compute", v.key).apply() }
 
+    /** Qwen3.5 的上下文大小：默认标准 4096，在设置里可主动切换到大上下文 8192（A0 第②步摸底新增）。 */
+    var qwenContextMode: com.booknext.app.localai.QwenContextMode
+        get() = com.booknext.app.localai.QwenContextMode.of(prefs.getString("local.qwen_ctx", null))
+        set(v) { prefs.edit().putString("local.qwen_ctx", v.key).apply() }
+
     /** 「用其他应用」里固定到前面的 App（组件名） */
     var pinnedApps: List<String>
         get() = (prefs.getString("pinned", "") ?: "").split('|').filter { it.isNotBlank() }
@@ -310,6 +357,19 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("depth", null)
             ?: if (prefs.getString("detail", "medium") == "detailed") "detailed" else "brief"
         set(v) { prefs.edit().putString("depth", v).apply() }
+
+    // ── A3：每本书的 AI 策略（只管 AI 读书 / 解读，范围见 BookAiPolicy 注释）──
+    /** 按书的键做 SHA-1 哈希存键名，和 AiChatStore 存对话记录的方式一致，不需要新建数据库表 */
+    private fun bookPolicyPrefKey(bookKey: String): String =
+        "book_policy." + MessageDigest.getInstance("SHA-1").digest(bookKey.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    fun bookPolicy(bookKey: String): BookAiPolicy =
+        if (bookKey.isBlank()) BookAiPolicy.FOLLOW_GLOBAL else BookAiPolicy.of(prefs.getString(bookPolicyPrefKey(bookKey), null))
+
+    fun setBookPolicy(bookKey: String, policy: BookAiPolicy) {
+        if (bookKey.isBlank()) return
+        prefs.edit().putString(bookPolicyPrefKey(bookKey), policy.key).apply()
+    }
 
     companion object {
         const val PREFS = "ai_assistant"

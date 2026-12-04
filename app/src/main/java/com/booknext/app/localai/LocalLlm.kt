@@ -11,6 +11,7 @@ import com.booknext.app.ai.TextGenerator
 import com.booknext.app.offline.LlamaNative
 import com.booknext.app.offline.ModelSizes
 import com.booknext.app.offline.NativeStatus
+import com.booknext.app.offline.SamplerDefaults
 import com.booknext.app.offline.runNativeCancellable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,10 +53,14 @@ data class LocalStatus(
 
 /**
  * 本机 AI（第 3 轮第 8 项）：Gemma 4 走 LiteRT-LM，Qwen3.5 走已有的 llama.cpp，在手机上离线跑。
- * - 第一次用时在后台加载模型（几秒到几十秒），之后常驻；删模型、换模型时释放；
+ * - 第一次用时在后台加载模型（几秒到几十秒），之后常驻；删模型、换模型时释放；空闲一段时间没人用也会自动释放（A7 第①项，见 [IdleRelease]）；
  * - 默认用显卡算；显卡加载失败、或第一次回答还没出字就出错（例如缺 OpenCL 驱动），自动改用处理器重来，并记住，之后直接用处理器；
  * - 内存不够只提示、不拦着；任何错误都转成中文提示，不让 App 闪退；
- * - 所有 LiteRT-LM 调用都在一个专用后台线程上（官方要求）。
+ * - 所有 LiteRT-LM 调用都在一个专用后台线程上（官方要求）；
+ * - Qwen3.5 的多轮对话走 [LlamaNative.nativeGenerateChatStream]；2026-12-03 起已改为和混元翻译一样
+ *   每次无条件清空上下文、整段重新 prefill（原来"复用上一轮上下文"的设计因为前缀对不上在"问这本书"
+ *   这个场景形同虚设，详见该函数注释）；采样参数（温度等）A7 第③项开放成可传参，B3 起聊天/解读/
+ *   章节提取等任务可以各自传不同的温度（不传就用各自后端原来的默认值）。
  */
 @Singleton
 class LocalLlm @Inject constructor(
@@ -69,8 +76,10 @@ class LocalLlm @Inject constructor(
     @Volatile private var runtime: LiteRtRuntime? = null
     @Volatile private var llamaHandle: Long = 0L
     @Volatile private var llamaPath: String? = null
+    @Volatile private var llamaContextTokens: Int = 0
     @Volatile private var activeGenerationJob: Job? = null
     @Volatile private var lastAvail = Long.MAX_VALUE
+    private val idleRelease = IdleRelease(scope) { release() }
 
     private val _status = MutableStateFlow(LocalStatus())
     val status: StateFlow<LocalStatus> = _status
@@ -129,13 +138,46 @@ class LocalLlm @Inject constructor(
         return LocalGenerator(this, label = "本机模型 · ${m.label}", cacheTag = "local/" + m.id)
     }
 
+    /**
+     * 预热（A7 第①项）：进入阅读页时，如果当前页面选的是离线 AI，提前把模型加载到内存，
+     * 不等用户真正提问才加载。失败只记日志，不打断、不提示用户——预热本来就是「做了更好，
+     * 不做也不影响正常使用」，真正提问时 [stream] 还会再走一遍正常的加载流程。
+     */
+    fun warmUp() {
+        scope.launch {
+            idleRelease.touch()
+            runtimes.acquire(LocalRuntimeOwner.LOCAL_AI)
+            val av = availability()
+            if (!av.ready) return@launch
+            val m = model
+            try {
+                lock.withLock {
+                    if (m.backend == LocalBackend.LLAMA_CPP) {
+                        ensureLlamaLoaded(m)
+                    } else {
+                        val preferGpu = settings.localComputeMode.useGpu(m) && !settings.localGpuBroken
+                        ensureLoaded(m, preferGpu = preferGpu)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("BookNext", "本机模型预热失败（不影响正常使用，真正提问时还会再试一次）", e)
+            } finally {
+                idleRelease.idle()
+            }
+        }
+    }
+
     /** 释放模型（删除、换模型、用户关掉本机模型时）；正在生成的回答会先停下 */
     fun release() {
+        idleRelease.cancelPending()
         cancelActiveImmediately()
         scope.launch { closeNow() }
     }
 
     private suspend fun releaseAndWait() {
+        idleRelease.cancelPending()
         val job = activeGenerationJob
         cancelActiveImmediately()
         if (job != null && job !== coroutineContext[Job]) job.join()
@@ -157,6 +199,7 @@ class LocalLlm @Inject constructor(
                 if (llamaHandle != 0L) LlamaNative.nativeFree(llamaHandle)
                 llamaHandle = 0L
                 llamaPath = null
+                llamaContextTokens = 0
                 _status.value = LocalStatus(note = _status.value.note)
             }
         }
@@ -170,7 +213,12 @@ class LocalLlm @Inject constructor(
         release()
     }
 
-    internal fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = flow {
+    /**
+     * [temperature]（B3 新增）：不传就用各自后端原来的默认值（Gemma 0.8 / Qwen 0.7，和以前完全一样）；
+     * 像章节提取这种结构化任务需要更低的温度时，[com.booknext.app.ai.AiEngine.chat] 会把调用方传来的值
+     * 一路带到这里。只打通这一个参数——topK/topP 这轮不动，真正要不要按任务也调它们，留给以后再看。
+     */
+    internal fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double? = null): Flow<AiChunk> = flow {
         val requestStart = SystemClock.elapsedRealtime()
         val generationJob = coroutineContext[Job]
         activeGenerationJob = generationJob
@@ -181,12 +229,25 @@ class LocalLlm @Inject constructor(
         val av = availability()
         if (!av.ready) { emit(AiChunk.Failed(av.reason ?: "本机模型还不能用", false)); return@flow }
         val m = model
-        Log.i("BookNext", "本机生成：开始，模型=${m.label}，复用=${isModelLoaded(m)}")
-        val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, m.contextTokens / 2)
-        val parts = LocalPrompt.fit(LocalPrompt.split(messages), m.contextTokens, maxOut)
+        // A0 第②步：Qwen（llama.cpp）按设置里选的上下文大小覆盖（默认标准 4096，可选大上下文 8192）；
+        // Gemma（LiteRT-LM）固定用模型自带的 8192，不受这个设置影响。
+        val effectiveContext = LocalModels.effectiveContextTokens(m, settings.qwenContextMode)
+        Log.i("BookNext", "本机生成：开始，模型=${m.label}，上下文=$effectiveContext，复用=${isModelLoaded(m, effectiveContext)}")
+        val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, effectiveContext / 2)
+        val parts = LocalPrompt.fit(LocalPrompt.split(messages), effectiveContext, maxOut)
+        val temp = temperature ?: (if (m.backend == LocalBackend.LLAMA_CPP) SamplerDefaults.TEMPERATURE.toDouble() else LiteRtRuntime.DEFAULT_TEMPERATURE)
+        // A0：诊断日志——这次实际送进模型的材料量和采样参数，摸底阶段用来核对"材料量/温度是否合适"
+        Log.i(
+            "BookNext",
+            "本机生成：材料约 ${LocalPrompt.materialTokens(parts)} 词元，最多输出 $maxOut 词元，采样 " +
+                if (m.backend == LocalBackend.LLAMA_CPP)
+                    "温度=$temp topK=${SamplerDefaults.TOP_K} topP=${SamplerDefaults.TOP_P}"
+                else
+                    "温度=$temp topK=${LiteRtRuntime.DEFAULT_TOP_K} topP=${LiteRtRuntime.DEFAULT_TOP_P}",
+        )
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
         if (m.backend == LocalBackend.LLAMA_CPP) {
-            emitAll(llamaStream(m, parts, maxOut))
+            emitAll(llamaStream(m, parts, maxOut, temp.toFloat()))
             return@flow
         }
         lock.withLock {
@@ -213,7 +274,15 @@ class LocalLlm @Inject constructor(
                 var gotText = false
                 var firstTextAt: Long? = null
                 var error: Throwable? = null
-                val answer = try { rt.answer(parts, maxOut) } catch (e: Throwable) { error = e; null }
+                val full = StringBuilder()
+                val answer = try {
+                    rt.answer(
+                        parts, maxOut,
+                        temperature = temp,
+                        topK = LiteRtRuntime.DEFAULT_TOP_K,
+                        topP = LiteRtRuntime.DEFAULT_TOP_P,
+                    )
+                } catch (e: Throwable) { error = e; null }
                 if (answer != null) {
                     try {
                         answer.stream().collect { s ->
@@ -227,6 +296,7 @@ class LocalLlm @Inject constructor(
                                 )
                             }
                             gotText = true
+                            full.append(s)
                             emit(AiChunk.Text(s))
                         }
                     } catch (e: CancellationException) {
@@ -245,6 +315,8 @@ class LocalLlm @Inject constructor(
                         "本机生成：Gemma 完成，首字=${firstTextAt?.minus(requestStart) ?: -1} ms，" +
                             "总计=${SystemClock.elapsedRealtime() - requestStart} ms",
                     )
+                    // A0：轻量复读检测，只记日志不改行为（见 RepeatDetector 注释）
+                    RepeatDetector.summarize(full.toString())?.let { Log.w("BookNext", "本机生成：疑似复读 $it") }
                     emit(AiChunk.Done)
                     return@withLock
                 }
@@ -260,9 +332,9 @@ class LocalLlm @Inject constructor(
                 return@withLock
             }
         }
-    }.flowOn(dispatcher)
+    }.onStart { idleRelease.touch() }.onCompletion { idleRelease.idle() }.flowOn(dispatcher)
 
-    private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int): Flow<AiChunk> = channelFlow {
+    private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int, temperature: Float): Flow<AiChunk> = channelFlow {
         val requestStart = SystemClock.elapsedRealtime()
         val raw = StringBuilder()
         var emitted = 0
@@ -291,10 +363,14 @@ class LocalLlm @Inject constructor(
                 lock.withLock {
                     val h = ensureLlamaLoaded(m)
                     runNativeCancellable({ LlamaNative.nativeCancel(h) }) {
-                        LlamaNative.nativeGenerateStream(
+                        LlamaNative.nativeGenerateChatStream(
                             h,
                             QwenChatPrompt.fullPrompt(parts),
                             maxOut,
+                            temperature,
+                            SamplerDefaults.TOP_K,
+                            SamplerDefaults.TOP_P,
+                            SamplerDefaults.REPEAT_PENALTY,
                             LlamaNative.TokenSink { bytes ->
                                 raw.append(String(bytes, Charsets.UTF_8))
                                 emitStable()
@@ -319,6 +395,8 @@ class LocalLlm @Inject constructor(
                 "本机生成：Qwen 完成，首字=${firstTextAt?.minus(requestStart) ?: -1} ms，" +
                     "总计=${SystemClock.elapsedRealtime() - requestStart} ms",
             )
+            // A0：轻量复读检测，只记日志不改行为（见 RepeatDetector 注释）
+            RepeatDetector.summarize(out)?.let { Log.w("BookNext", "本机生成：疑似复读 $it") }
             send(AiChunk.Done)
         }
     }
@@ -359,10 +437,11 @@ class LocalLlm @Inject constructor(
 
     private fun ensureLlamaLoaded(m: LocalModel): Long {
         val path = models.modelFile(m).absolutePath
+        val tokens = LocalModels.effectiveContextTokens(m, settings.qwenContextMode)
         if (!path.endsWith(m.format.ext, ignoreCase = true)) {
             throw IllegalStateException("模型格式与 llama.cpp 后端不匹配：${m.fileName}")
         }
-        if (llamaHandle != 0L && llamaPath == path) {
+        if (llamaHandle != 0L && llamaPath == path && llamaContextTokens == tokens) {
             Log.i("BookNext", "本机 GGUF 复用：${m.fileName}")
             return llamaHandle
         }
@@ -374,6 +453,7 @@ class LocalLlm @Inject constructor(
         }
         llamaHandle = 0L
         llamaPath = null
+        llamaContextTokens = 0
         lastAvail = availableMemory()
         if (!LocalModels.memoryEnough(lastAvail, m)) {
             Log.w("BookNext", "本机 GGUF：可用内存 ${ModelSizes.gbText(lastAvail)} 低于建议值，照样尝试加载")
@@ -382,9 +462,10 @@ class LocalLlm @Inject constructor(
         val threads = LocalModels.llamaThreads(Runtime.getRuntime().availableProcessors())
         val t0 = System.currentTimeMillis()
         try {
-            llamaHandle = LlamaNative.nativeLoad(path, threads, m.contextTokens)
+            llamaHandle = LlamaNative.nativeLoad(path, threads, tokens)
             llamaPath = path
-            Log.i("BookNext", "本机 GGUF 已加载：${m.fileName}，线程 $threads，用时 ${System.currentTimeMillis() - t0} ms")
+            llamaContextTokens = tokens
+            Log.i("BookNext", "本机 GGUF 已加载：${m.fileName}，线程 $threads，上下文 $tokens，用时 ${System.currentTimeMillis() - t0} ms")
             _status.value = LocalStatus(loadedId = m.id, onGpu = false, note = "llama.cpp · 处理器")
             return llamaHandle
         } catch (e: Throwable) {
@@ -405,9 +486,9 @@ class LocalLlm @Inject constructor(
         mi.totalMem
     }.getOrDefault(Long.MAX_VALUE)
 
-    private fun isModelLoaded(m: LocalModel): Boolean = when (m.backend) {
+    private fun isModelLoaded(m: LocalModel, contextTokens: Int): Boolean = when (m.backend) {
         LocalBackend.LITERT_LM -> runtime?.modelPath == models.modelFile(m).absolutePath
-        LocalBackend.LLAMA_CPP -> llamaHandle != 0L && llamaPath == models.modelFile(m).absolutePath
+        LocalBackend.LLAMA_CPP -> llamaHandle != 0L && llamaPath == models.modelFile(m).absolutePath && llamaContextTokens == contextTokens
     }
 }
 
@@ -417,5 +498,6 @@ class LocalGenerator(
     override val label: String,
     override val cacheTag: String,
 ) : TextGenerator {
-    override fun stream(messages: List<ChatMessage>, maxTokens: Int?): Flow<AiChunk> = llm.stream(messages, maxTokens)
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
+        llm.stream(messages, maxTokens, temperature)
 }

@@ -31,6 +31,20 @@ private class FakeGenerator(
     }
 }
 
+/** 流式修复专用：每个 chunk 前面各自带延迟，用来验证网关是「边到边发」还是「攒批最后一次性吐出来」 */
+private class SlowFakeGenerator(
+    override val label: String = "slow",
+    override val cacheTag: String = "slow/1",
+    private val chunks: List<Pair<Long, AiChunk>>,
+) : TextGenerator {
+    override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+        for ((delayMs, c) in chunks) {
+            if (delayMs > 0) delay(delayMs)
+            emit(c)
+        }
+    }
+}
+
 /** A1：统一请求网关——纯逻辑（looksLikeTimeout）、记录（RequestLog）、包装行为（GatewayGenerator） */
 class RequestGatewayTest {
     @Before fun reset() {
@@ -71,7 +85,28 @@ class RequestGatewayTest {
         assertEquals(all.last(), RequestLog.recent(1).first())
     }
 
-    // ── GatewayGenerator：成功、不需要重试，不该多出 Stalled ──
+    // ── 流式修复新增：firstTextAt 单独记录首字耗时，不只有总耗时 ──
+    @Test fun requestLogTracksFirstTextSeparatelyFromDuration() {
+        val r = RequestLog.start("ask_book", "book1", "fake", "fake/1")
+        Thread.sleep(5)
+        RequestLog.markFirstText(r)
+        Thread.sleep(5)
+        RequestLog.finish(r, "done", gotText = true)
+        assertNotNull(r.firstTextAt)
+        assertTrue(r.firstTextMs!! >= 0)
+        assertTrue(r.durationMs!! >= r.firstTextMs!!)
+    }
+
+    @Test fun markFirstTextOnlyRecordsOnce() {
+        val r = RequestLog.start("ask_book", "", "fake", "fake/1")
+        RequestLog.markFirstText(r)
+        val first = r.firstTextAt
+        Thread.sleep(5)
+        RequestLog.markFirstText(r)
+        assertEquals(first, r.firstTextAt)
+    }
+
+    // ── GatewayGenerator：成功、不需要重试、不该多出 Stalled ──
     @Test fun gatewayForwardsSuccessWithoutStall() = runBlocking {
         val fake = FakeGenerator(attempts = listOf(0L to listOf(AiChunk.Text("你好"), AiChunk.Done)))
         val gw = GatewayGenerator(fake, feature = "explain", bookKey = "book1", firstChunkTimeoutMs = 1000)
@@ -83,6 +118,7 @@ class RequestGatewayTest {
         assertEquals("book1", rec.bookKey)
         assertEquals("done", rec.outcome)
         assertTrue(rec.gotText)
+        assertNotNull(rec.firstTextAt)
     }
 
     // ── 首字慢但最终还是成功：应该先看到 Stalled，再看到正常内容 ──
@@ -97,6 +133,32 @@ class RequestGatewayTest {
         )
         assertEquals(1, fake.callCount) // 慢不等于失败，不触发重试
         assertEquals("done", RequestLog.recent(1).first().outcome)
+    }
+
+    // ── 流式修复核心场景：两块正文之间隔 300ms，必须分别按各自的到达时间被转发，
+    //    而不是攒到这次尝试全部结束后才一次性吐出来（这正是自检发现的 bug） ──
+    @Test fun gatewayForwardsEachChunkAsItArrivesNotAfterCollectionCompletes() = runBlocking {
+        val fake = SlowFakeGenerator(
+            chunks = listOf(
+                0L to AiChunk.Text("第一块"),
+                300L to AiChunk.Text("第二块"),
+                0L to AiChunk.Done,
+            ),
+        )
+        val gw = GatewayGenerator(fake, feature = "ask_book", bookKey = "book1", firstChunkTimeoutMs = 10_000)
+        val t0 = System.currentTimeMillis()
+        val arrivals = ArrayList<Pair<Long, AiChunk>>()
+        gw.stream(listOf(ChatMessage("user", "问"))).collect { c ->
+            arrivals.add((System.currentTimeMillis() - t0) to c)
+        }
+        assertEquals(3, arrivals.size)
+        // 第一块应该几乎立刻到达——远小于两块之间的 300ms 间隔
+        assertTrue("第一块到达太晚：${arrivals[0].first}ms，像是被网关攒住了", arrivals[0].first < 150)
+        // 第二块应该在大约 300ms 之后才到达；如果网关把两块攒在一起最后才发，这里会和第一块几乎同时到达
+        assertTrue("第二块到达太早：${arrivals[1].first}ms，和第一块几乎同时到——说明被攒批一起发出了", arrivals[1].first >= 250)
+        assertEquals(AiChunk.Text("第一块"), arrivals[0].second)
+        assertEquals(AiChunk.Text("第二块"), arrivals[1].second)
+        assertEquals(AiChunk.Done, arrivals[2].second)
     }
 
     // ── 核心场景（自检时发现的 bug）：第一次完全没出字就超时失败，自动重试一次且重试成功——
@@ -145,7 +207,8 @@ class RequestGatewayTest {
         assertEquals(1, fake.callCount)
     }
 
-    // ── 已经出过字再失败（哪怕消息像断线）：不重试，避免把已经吐出来的内容再发一遍 ──
+    // ── 已经出过字再失败（哪怕消息像断线）：不重试，也不吞掉已经发出去的那部分文字——
+    //    流式修复后这一条尤其重要：文字一旦转发出去，这次尝试就彻底失去"整批重试"的资格 ──
     @Test fun gatewayDoesNotRetryWhenSomeTextAlreadyArrived() = runBlocking {
         val fake = FakeGenerator(
             attempts = listOf(
@@ -159,6 +222,7 @@ class RequestGatewayTest {
         val rec = RequestLog.recent(1).first()
         assertEquals("failed", rec.outcome)
         assertTrue(rec.gotText)
+        assertNotNull(rec.firstTextAt)
     }
 
     // ── B3：网关原样透传 temperature，不吞也不替换 ──

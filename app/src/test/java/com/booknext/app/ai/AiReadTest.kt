@@ -288,6 +288,39 @@ class ReadPromptsTest {
         assertTrue(ReadPrompts.toolMessages(ReadPrompts.Tool.PEOPLE, "", "", "", ps).last().content.contains("表格"))
     }
 
+    // B7：前情提要/人物关系改读 B4/B5 知识库后新增的提示词
+
+    @Test fun recapMessagesUsesGivenSummariesNotRawText() {
+        val m = ReadPrompts.recapMessages("红楼梦", "曹雪芹", listOf("第一层摘要内容", "第二段摘要内容"))
+        assertEquals(2, m.size)
+        assertTrue(m[0].content.contains("不编造"))
+        val user = m.last().content
+        assertTrue(user.contains("《红楼梦》"))
+        assertTrue(user.contains("第一层摘要内容"))
+        assertTrue(user.contains("第二段摘要内容"))
+        assertTrue(user.contains("不是原文"))
+        assertTrue(user.contains("绝对不要提后面的情节"))
+    }
+
+    @Test fun peopleMaterialLineFormatsAppearanceAndAlias() {
+        val plain = CharacterMerger.MergedCharacter("林黛玉", appearances = 3, firstChapter = 0, lastChapter = 4, notes = emptyList())
+        assertEquals("林黛玉：出场 3 章（第 1～5 章）", ReadPrompts.peopleMaterialLine(plain))
+        val aliased = plain.copy(name = "颦儿", possibleAliasOf = "林黛玉", notes = listOf(CharacterMerger.IndexedNote(2, "寄居贾府")))
+        val line = ReadPrompts.peopleMaterialLine(aliased)
+        assertTrue(line.contains("可能和「林黛玉」是同一人，待确认"))
+        assertTrue(line.contains("第3章：寄居贾府"))
+    }
+
+    @Test fun peopleMessagesListsRecordsNotRawText() {
+        val people = listOf(CharacterMerger.MergedCharacter("贾宝玉", appearances = 5, firstChapter = 0, lastChapter = 9, notes = emptyList()))
+        val m = ReadPrompts.peopleMessages("红楼梦", "", people)
+        val user = m.last().content
+        assertTrue(user.contains("贾宝玉：出场 5 章"))
+        assertTrue(user.contains("待确认"))
+        assertTrue(user.contains("表格"))
+        assertTrue(user.contains("不要编造记录之外的细节"))
+    }
+
     @Test fun depthFromKey() {
         assertEquals(ExplainDepth.DETAILED, ExplainDepth.of("detailed"))
         assertEquals(ExplainDepth.BRIEF, ExplainDepth.of(null))

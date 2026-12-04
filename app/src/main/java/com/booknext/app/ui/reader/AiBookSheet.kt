@@ -36,6 +36,10 @@ import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.BookAiPolicy
+import com.booknext.app.ai.BookKnowledgeAutoStartPolicy
+import com.booknext.app.ai.BookKnowledgeScheduler
+import com.booknext.app.ai.BookChapter
+import com.booknext.app.ai.BookScale
 import com.booknext.app.ai.BookCorpus
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.CiteRef
@@ -46,6 +50,7 @@ import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.repository.AnnotationRepository
+import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -95,10 +100,25 @@ class AiBookViewModel @Inject constructor(
     private val annotations: AnnotationRepository,
     private val chats: AiChatStore,
     @ApplicationContext private val ctx: Context,
+    private val chapterKnowledge: ChapterKnowledgeRepository,
+    private val knowledgeScheduler: BookKnowledgeScheduler,
 ) : ViewModel() {
     private val prefs = ctx.getSharedPreferences(AiSettings.PREFS, Context.MODE_PRIVATE)
 
     val corpus = AiCorpus.state
+
+    init {
+        // B7：B6 后台调度的真正触发点——AI 读书页打开后，全文切好段落（AiCorpus 发出非空 chapters）
+        // 就顺手把这本书的知识库建起来；只在离线自动开工（计划书 17.2 原文"离线后台低优先级；
+        // 在线先确认章数/费用"），在线场景的确认对话框是以后的事，这里先不自动跑，避免打开书就
+        // 莫名其妙消耗在线额度。knowledgeKicked 挡住后续每次阅读位置变化重新 emit 的 corpus 快照，
+        // 不然 start() 会把正在跑的任务反复取消重开。
+        viewModelScope.launch {
+            corpus.collect { snap ->
+                if (snap != null && snap.bookKey == bookId && snap.chapters.isNotEmpty()) maybeStartKnowledgeBuild(snap.chapters)
+            }
+        }
+    }
 
     private val _tab = MutableStateFlow("ask")
     val tab: StateFlow<String> = _tab
@@ -134,6 +154,8 @@ class AiBookViewModel @Inject constructor(
         _source.value = s
         toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
         _tools.value = emptyMap()
+        // B7：切到离线 AI 时也补一次自动开工检查（例如这本书刚打开时还是在线，没有自动建知识库）
+        corpus.value?.takeIf { it.bookKey == bookId && it.chapters.isNotEmpty() }?.let { maybeStartKnowledgeBuild(it.chapters) }
     }
 
     private var bookId = ""
@@ -142,11 +164,14 @@ class AiBookViewModel @Inject constructor(
     private var chatId = AiChats.newId()
     private var askJob: Job? = null
     private val toolJobs = HashMap<String, Job>()
+    /** B7：这本书这次打开后有没有尝过自动开工知识库建设——挡住 corpus 每次阅读位置变化都重新触发 */
+    private var knowledgeKicked = false
 
     fun open(bookId: String, title: String, author: String) {
         if (this.bookId != bookId) {
             askJob?.cancel(); toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
             _turns.value = emptyList(); _tools.value = emptyMap(); chatId = AiChats.newId()
+            knowledgeKicked = false
         }
         this.bookId = bookId; this.title = title; this.author = author
         _source.value = AiSource.of(settings.bookSource)
@@ -155,6 +180,23 @@ class AiBookViewModel @Inject constructor(
     }
 
     private fun bookKey(): String = bookId.ifBlank { corpus.value?.bookKey.orEmpty() }
+
+    /**
+     * B7：真正触发 B6 后台调度的地方。只有离线 AI 才自动开工（在线场景的确认章数/费用对话框留给以后，
+     * 这里先不跑，避免用户还没点任何东西就在线花钱）；[knowledgeKicked] 保证一本书只触发一次，重复调用
+     * （阅读位置变化、手动切引擎）不会把正在跑的任务反复取消重开。
+     */
+    private fun maybeStartKnowledgeBuild(chapters: List<BookChapter>) {
+        if (knowledgeKicked) return
+        if (!BookKnowledgeAutoStartPolicy.shouldAutoStart(_source.value)) return
+        knowledgeKicked = true
+        val bid = bookKey()
+        if (bid.isBlank()) return
+        val scale = BookScale.of(chapters.size)
+        knowledgeScheduler.start(bid, title, author, chapters, scale) { feature ->
+            engine.chat(_source.value, feature = feature, bookKey = bid)
+        }
+    }
 
     fun selectTab(t: String) { _tab.value = t }
 
@@ -258,27 +300,46 @@ class AiBookViewModel @Inject constructor(
         val src = _source.value
         toolJobs[tool.key]?.cancel()
         setTool(tool) { ToolUi(loading = true, scope = scope) }
+        val bid = bookKey()
         toolJobs[tool.key] = viewModelScope.launch {
             // 超长篇取材料（尤其前情提要/人物关系要在全书段落里抽样）放主线程同样会卡界面触发 ANR，
             // 和问这本书是同一类问题，挪到后台线程；参见上面 ask() 的说明
-            val material = withContext(Dispatchers.Default) {
-                val read = BookCorpus.readOnly(snap.passages, pos)
+            //
+            // B7：前情提要/人物关系优先改读 B4/B5 持久化的知识库（逐章摘要、跨章合并后的人物记录），
+            // 不再临时从原文里均匀抽样——那是 A0 真机测试证实的根因（计划书 17.12.2）：材料来源是
+            // "检索出来的相关内容"或"单章原文"时模型答得好，是"硬塞几百章材料进几千字预算"时才垂直下降。
+            // 这本书的知识库还没建好时（刚打开、或者在线场景没有自动开工，参见 maybeStartKnowledgeBuild）
+            // 退回原来的原文抽样，不留空白，等知识库建好后自然切换过去。
+            val msgs = withContext(Dispatchers.Default) {
                 when (tool) {
-                    ReadPrompts.Tool.POINTS -> BookCorpus.chapterMaterial(snap.passages, pos.chapter, if (guard) pos else null, 6000)
-                    ReadPrompts.Tool.RECAP -> BookCorpus.recapMaterial(read, 7000)
-                    ReadPrompts.Tool.PEOPLE -> BookCorpus.sampleEvenly(if (guard) read else snap.passages, 7000)
+                    ReadPrompts.Tool.POINTS -> {
+                        val material = BookCorpus.chapterMaterial(snap.passages, pos.chapter, if (guard) pos else null, 6000)
+                        material.takeIf { it.isNotEmpty() }?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
+                    }
+                    ReadPrompts.Tool.RECAP -> {
+                        val summaries = if (bid.isBlank()) emptyList() else chapterKnowledge.recapMaterial(bid, pos.chapter)
+                        if (summaries.isNotEmpty()) ReadPrompts.recapMessages(title, author, summaries)
+                        else BookCorpus.recapMaterial(BookCorpus.readOnly(snap.passages, pos), 7000).takeIf { it.isNotEmpty() }
+                            ?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
+                    }
+                    ReadPrompts.Tool.PEOPLE -> {
+                        val people = if (bid.isBlank()) emptyList()
+                            else if (guard) chapterKnowledge.mergedCharactersUpTo(bid, pos.chapter) else chapterKnowledge.mergedCharacters(bid)
+                        if (people.isNotEmpty()) ReadPrompts.peopleMessages(title, author, people)
+                        else BookCorpus.sampleEvenly(if (guard) BookCorpus.readOnly(snap.passages, pos) else snap.passages, 7000).takeIf { it.isNotEmpty() }
+                            ?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
+                    }
                 }
             }
-            if (material.isEmpty()) {
+            if (msgs == null) {
                 setTool(tool) { ToolUi(error = if (tool == ReadPrompts.Tool.POINTS) "这一节还没有可用的文字" else "还没读到内容，读一会儿再来", scope = scope) }
                 return@launch
             }
-            val gen = engine.chat(src, feature = "tool_" + tool.key, bookKey = bookKey())
+            val gen = engine.chat(src, feature = "tool_" + tool.key, bookKey = bid)
             // 位置按 10% 一档：读了一点点不必重新生成
             val bucket = (pos.progression * 10).toInt()
-            val key = AiCacheKeys.of("tool_" + tool.key, bookKey() + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag, PromptVersions.TOOL)
+            val key = AiCacheKeys.of("tool_" + tool.key, bid + "|" + pos.chapter + "|" + bucket + "|" + guard, "", gen.cacheTag, PromptVersions.TOOL)
             if (!force) cache.get(key)?.let { setTool(tool) { ToolUi(text = it, fromCache = true, scope = scope) }; return@launch }
-            val msgs = ReadPrompts.toolMessages(tool, title, author, chapterTitle, material)
             val sb = StringBuilder()
             var failed: AiChunk.Failed? = null
             gen.stream(msgs).collect { c ->

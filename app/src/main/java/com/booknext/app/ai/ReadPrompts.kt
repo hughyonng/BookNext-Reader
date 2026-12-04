@@ -240,4 +240,48 @@ object ReadPrompts {
         }
         return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
     }
+
+    // ── B7：前情提要 / 人物关系改用 B4/B5 持久化知识库，不再临时抽样原文 ──
+
+    /**
+     * 前情提要：[summaries] 是 [com.booknext.app.data.repository.ChapterKnowledgeRepository.recapMaterial]
+     * 已经按顺序拼好的材料（分层摘要 + 没凑够一层的尾部逐章摘要）——不是原文，是之前整理好的结果，
+     * 所以不会再出现"均匀抽样硬塞原文"导致的跨章节内容串用。
+     */
+    fun recapMessages(title: String, author: String, summaries: List<String>): List<ChatMessage> {
+        val body = summaries.joinToString("\n\n") { it.trim() }
+        val ask = "下面是《${title.ifBlank { "这本书" }}》已读部分按顺序整理好的摘要（不是原文，是之前逐章/分段整理出来的结果）。" +
+            "用户隔了一段时间回来接着读，请写一段「前情提要」：300 字以内，按时间顺序讲清来龙去脉，最后用一句话说明读到哪里。" +
+            "只依据这些摘要，不要补充摘要里没有的细节，绝对不要提后面的情节。"
+        val user = buildString {
+            bookHeader(title, author, "")
+            append('\n').append(ask).append("\n\n【摘要】\n").append(body)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
+
+    /** 一个人物在人物出场记录里的一行：出场章数范围、可能的别名提示、备注时间线 */
+    fun peopleMaterialLine(p: CharacterMerger.MergedCharacter): String = buildString {
+        append(p.name).append("：出场 ").append(p.appearances).append(" 章（第 ").append(p.firstChapter + 1).append("～").append(p.lastChapter + 1).append(" 章）")
+        if (p.possibleAliasOf != null) append("；可能和「").append(p.possibleAliasOf).append("」是同一人，待确认")
+        if (p.notes.isNotEmpty()) append("；").append(p.notes.joinToString("；") { "第${it.chapterIndex + 1}章：${it.note}" })
+    }
+
+    /**
+     * 人物关系：[people] 是 [CharacterMerger.merge] 已经按出场次数排好序、合并过同名备注、标好"可能是同一人"
+     * 的结果——排序/合并这些都是程序逻辑（计划书 17.12.3 B4 原文），模型只负责从这份干净的记录里写出表格
+     * 和几句话的关系说明，不用再自己从原文摘样里猜人物、猜关系。
+     */
+    fun peopleMessages(title: String, author: String, people: List<CharacterMerger.MergedCharacter>): List<ChatMessage> {
+        val body = people.joinToString("\n") { peopleMaterialLine(it) }
+        val ask = "下面是《${title.ifBlank { "这本书" }}》已读部分整理好的人物出场记录（程序按章节统计出来的，不是原文；" +
+            "「可能是同一人，待确认」是程序按名字相似度猜的，不确定时要在表里注明，不要当成已经确认的事实）。" +
+            "请基于这些记录整理「人物关系」：用表格列出「人物 | 出场情况 | 和其他人的关系」，按出场次数从多到少，最多 12 人；" +
+            "表格后用 2～3 句话说明最重要的几组关系。只依据给出的记录，不要编造记录之外的细节。"
+        val user = buildString {
+            bookHeader(title, author, "")
+            append('\n').append(ask).append("\n\n【人物出场记录】\n").append(body)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
 }

@@ -271,10 +271,11 @@ class AssistantViewModel @Inject constructor(
         val card = _people.value.card ?: return
         val gen = aiEngine.chat(_exSource.value, feature = "character_summary", bookKey = bookId)
         val key = AiCacheKeys.of("character_summary", card.character.name, card.character.appearances.toString(), gen.cacheTag, PromptVersions.EXPLAIN)
-        cache.get(key)?.let { _people.value = _people.value.copy(summary = it, summaryLoading = false, summaryFromCache = true); return }
-        _people.value = _people.value.copy(summary = "", summaryLoading = true, summaryError = null, summaryFromCache = false)
         val msgs = ReadPrompts.characterSummaryMessages(bookTitle, bookAuthor, card)
         viewModelScope.launch {
+            val cached = cache.get(key)
+            if (cached != null) { _people.value = _people.value.copy(summary = cached, summaryLoading = false, summaryFromCache = true); return@launch }
+            _people.value = _people.value.copy(summary = "", summaryLoading = true, summaryError = null, summaryFromCache = false)
             val sb = StringBuilder()
             var failed: AiChunk.Failed? = null
             gen.stream(msgs).collect { c ->

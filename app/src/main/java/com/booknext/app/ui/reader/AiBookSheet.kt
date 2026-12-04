@@ -147,6 +147,7 @@ class AiBookViewModel @Inject constructor(
     private val _characterSummaries = MutableStateFlow<Map<String, PeopleUi>>(emptyMap())
     val characterSummaries: StateFlow<Map<String, PeopleUi>> = _characterSummaries
     val toast: StateFlow<String?> = _toast
+    fun consumeToast() { _toast.value = null }
 
 
     val config: StateFlow<AiConfig> = settings.config
@@ -394,10 +395,11 @@ class AiBookViewModel @Inject constructor(
         val cur = _characterSummaries.value[name] ?: PeopleUi(card = card, checked = true)
         val gen = engine.chat(_source.value, feature = "character_summary", bookKey = bookKey())
         val key = AiCacheKeys.of("character_summary", name, card.character.appearances.toString(), gen.cacheTag, PromptVersions.EXPLAIN)
-        cache.get(key)?.let { _characterSummaries.value = _characterSummaries.value + (name to cur.copy(summary = it, summaryLoading = false, summaryFromCache = true)); return }
-        _characterSummaries.value = _characterSummaries.value + (name to cur.copy(summary = "", summaryLoading = true, summaryError = null, summaryFromCache = false))
         val msgs = ReadPrompts.characterSummaryMessages(title, author, card)
         viewModelScope.launch {
+            val cached = cache.get(key)
+            if (cached != null) { _characterSummaries.value = _characterSummaries.value + (name to cur.copy(summary = cached, summaryLoading = false, summaryFromCache = true)); return@launch }
+            _characterSummaries.value = _characterSummaries.value + (name to cur.copy(summary = "", summaryLoading = true, summaryError = null, summaryFromCache = false))
             val sb = StringBuilder()
             var failed: AiChunk.Failed? = null
             gen.stream(msgs).collect { c ->

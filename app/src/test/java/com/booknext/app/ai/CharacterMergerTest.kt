@@ -156,4 +156,38 @@ class CharacterMergerTest {
         val rows = listOf(ChapterCharacterEntity("book1", 0, "", "没名字"))
         assertTrue(CharacterMerger.merge(rows).isEmpty())
     }
+
+    // ── mergeNames（B8，地点等没有备注/别名逻辑的简单实体） ──
+
+    @Test
+    fun mergeNamesTakesEarliestChapterAsFirstAppearance() {
+        val entries = listOf(2 to "青云门", 0 to "青云门", 5 to "青云门")
+        val merged = CharacterMerger.mergeNames(entries)
+        assertEquals(1, merged.size)
+        assertEquals("青云门", merged[0].name)
+        assertEquals(0, merged[0].firstChapter)
+        assertEquals(3, merged[0].appearances)
+    }
+
+    @Test
+    fun mergeNamesCountsDistinctChaptersOnly() {
+        // 同一章出现两次（比如模型重复写了一遍）只算一次出场
+        val entries = listOf(0 to "黄枫谷", 0 to "黄枫谷", 1 to "黄枫谷")
+        val merged = CharacterMerger.mergeNames(entries)
+        assertEquals(2, merged[0].appearances)
+    }
+
+    @Test
+    fun mergeNamesSortsByFirstChapterAscending() {
+        val entries = listOf(5 to "乱星海", 1 to "七玄门", 3 to "黄枫谷")
+        val merged = CharacterMerger.mergeNames(entries)
+        assertEquals(listOf("七玄门", "黄枫谷", "乱星海"), merged.map { it.name })
+    }
+
+    @Test
+    fun mergeNamesSkipsBlankNamesAndEmptyInput() {
+        val entries = listOf(0 to "", 1 to "   ")
+        assertTrue(CharacterMerger.mergeNames(entries).isEmpty())
+        assertTrue(CharacterMerger.mergeNames(emptyList()).isEmpty())
+    }
 }

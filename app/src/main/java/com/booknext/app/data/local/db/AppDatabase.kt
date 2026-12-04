@@ -15,8 +15,9 @@ import androidx.room.RoomDatabase
         ChapterSummaryEntity::class,
         ChapterCharacterEntity::class,
         ChapterLayerSummaryEntity::class,
+        ChapterPlaceEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,6 +31,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun chapterSummaryDao(): ChapterSummaryDao
     abstract fun chapterCharacterDao(): ChapterCharacterDao
     abstract fun chapterLayerSummaryDao(): ChapterLayerSummaryDao
+    abstract fun chapterPlaceDao(): ChapterPlaceDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -139,6 +141,16 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(ChapterLayerSummarySchema.CREATE_TABLE)
                 db.execSQL(ChapterLayerSummarySchema.CREATE_INDEX)
+            }
+        }
+
+        /** v12：B8 新增逐章地点记录表 `chapter_places`（见 [ChapterPlaceEntity]），给防剧透的
+         * 「已知实体表」用。只新增表，不动其他数据。 */
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterPlaceSchema.CREATE_TABLE)
+                db.execSQL(ChapterPlaceSchema.CREATE_INDEX_BOOK)
+                db.execSQL(ChapterPlaceSchema.CREATE_INDEX_BOOK_NAME)
             }
         }
     }

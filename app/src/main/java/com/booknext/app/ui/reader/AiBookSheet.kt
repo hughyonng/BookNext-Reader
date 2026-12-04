@@ -47,6 +47,7 @@ import com.booknext.app.ai.MiniJson
 import com.booknext.app.ai.Passage
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.PromptVersions
+import com.booknext.app.ai.SpoilerGuard
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.data.local.db.AnnotationEntity
 import com.booknext.app.data.repository.AnnotationRepository
@@ -73,6 +74,10 @@ data class AskTurn(
     val citesAreRefs: Boolean = false,
     /** 这条回答用的是哪个 AI 引擎，例如「在线 AI（硅基流动 · Qwen…）」（第八批：历史对话里注明） */
     val engine: String = "",
+    /** B8：回答里提到的、但首次出场章节晚于当前读到位置的人名/地名——很可能是模型自己的预训练知识，不是材料本身 */
+    val unreadMentions: List<String> = emptyList(),
+    /** B8：开了防剧透、检索到了原文摘录，但回答里一个引用标记都没有——提示回答可能没有紧扣检索到的材料 */
+    val uncited: Boolean = false,
 )
 
 /** 一个章节工具（本章要点 / 前情提要 / 人物关系）的结果 */
@@ -83,6 +88,8 @@ data class ToolUi(
     val fromCache: Boolean = false,
     /** 生成时读到哪一章（显示「基于读到第 N 节」） */
     val scope: String = "",
+    /** B8：同 [AskTurn.unreadMentions] */
+    val unreadMentions: List<String> = emptyList(),
 )
 
 /**
@@ -259,8 +266,13 @@ class AiBookViewModel @Inject constructor(
             val cited = ReadPrompts.citations(answer, excerpts.size)
             val refs = if (cited.isNotEmpty()) cited.map { n -> citeOf(n, excerpts[n - 1]) }
             else excerpts.take(3).mapIndexed { i, p -> citeOf(i + 1, p) }
+            // B8：防剧透加强——引用检查 + 未读人名地名自动标注，都只在开着防剧透时才有意义
+            val bid = bookKey()
+            val unread = if (guard && bid.isNotBlank()) SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), snap.pos.chapter) else emptyList()
+            val uncited = guard && excerpts.isNotEmpty() && cited.isEmpty()
             val f = failed
-            update(idx) { copy(loading = false, error = f?.message, cites = refs, citesAreRefs = cited.isEmpty()) }
+            update(idx) { copy(loading = false, error = f?.message, cites = refs, citesAreRefs = cited.isEmpty(),
+                unreadMentions = unread, uncited = uncited) }
             if (f == null || f.partial) saveChat()
         }
     }
@@ -351,7 +363,10 @@ class AiBookViewModel @Inject constructor(
                 }
             }
             val f = failed
-            setTool(tool) { copy(loading = false, error = f?.message) }
+            val answer = sb.toString()
+            // B8：章节工具同样可能被模型自己的预训练知识带出还没读到的名字，用同一套扫描
+            val unread = if (guard && bid.isNotBlank() && answer.isNotBlank()) SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), pos.chapter) else emptyList()
+            setTool(tool) { copy(loading = false, error = f?.message, unreadMentions = unread) }
             if (f == null && sb.isNotBlank()) cache.put(key, "tool", sb.toString())
         }
     }
@@ -628,6 +643,16 @@ private fun AskTurnView(vm: AiBookViewModel, t: AskTurn, ctx: Context) {
         t.answer.isNotEmpty() -> MarkdownBlock(t.answer)
     }
     t.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    // B8：未读人名地名自动标注——回答里提到的、还没读到的名字
+    if (!t.loading && t.unreadMentions.isNotEmpty()) {
+        Text("⚠ 可能提到了你还没读到的内容：${t.unreadMentions.joinToString("、")}", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+    }
+    // B8：引用检查——开了防剧透、检索到了原文，但回答一个引用都没标，提示可能没紧扣材料
+    if (!t.loading && t.uncited) {
+        Text("ⓘ 这次回答没有标出引用的原文，可能部分依赖了模型自身已有的书籍知识", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+    }
     if (!t.loading && t.engine.isNotBlank()) Text("回答来自：${t.engine}", style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
     if (!t.loading && t.cites.isNotEmpty()) {
@@ -677,6 +702,11 @@ private fun ColumnScope.ToolPage(vm: AiBookViewModel, tool: ReadPrompts.Tool, ct
             st.text.isNotEmpty() -> MarkdownBlock(st.text)
         }
         st.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        // B8：未读人名地名自动标注——章节工具的结果同样可能带出还没读到的名字
+        if (!st.loading && st.unreadMentions.isNotEmpty()) {
+            Text("⚠ 可能提到了你还没读到的内容：${st.unreadMentions.joinToString("、")}", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+        }
         if (st.fromCache) Text("（上次的结果，已存在本机；想要新的就点「重新生成」）", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!st.loading) {

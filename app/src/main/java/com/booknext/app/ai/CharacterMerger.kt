@@ -94,4 +94,20 @@ object CharacterMerger {
         }
         return flagged.sortedByDescending { it.appearances }
     }
+
+    /** 跨章节合并后的一个简单实体（地点等）——没有备注/别名逻辑，只有名字和首次/出场次数 */
+    data class MergedName(val name: String, val firstChapter: Int, val appearances: Int)
+
+    /**
+     * B8 新增：给地点等「没有身份变化、不需要称谓剥离」的简单实体用的合并——按精确名字分组，
+     * 取最早出现的章节号和出现过的章节数（去重）。[entries] 是 (章节号, 名字) 对的列表，
+     * 空名字的行会被跳过。结果按首次出场章节从早到晚排序。
+     */
+    fun mergeNames(entries: List<Pair<Int, String>>): List<MergedName> {
+        val byName = entries.filter { it.second.isNotBlank() }.groupBy { it.second.trim() }
+        return byName.map { (name, group) ->
+            val chapters = group.map { it.first }.distinct()
+            MergedName(name, chapters.min(), chapters.size)
+        }.sortedBy { it.firstChapter }
+    }
 }

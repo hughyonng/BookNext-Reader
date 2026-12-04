@@ -1,5 +1,6 @@
 package com.booknext.app.data.repository
 
+import com.booknext.app.ai.CharacterMerger
 import com.booknext.app.data.local.db.ChapterLayerSummaryEntity
 import com.booknext.app.data.local.db.ChapterSummaryEntity
 import org.junit.Assert.assertEquals
@@ -61,5 +62,35 @@ class ChapterKnowledgeRepositoryTest {
     @Test
     fun emptyInputsReturnEmptyMaterial() {
         assertTrue(ChapterKnowledgeRepository.assembleRecapMaterial(emptyList(), emptyList()).isEmpty())
+    }
+
+    // ── combineKnownEntities（B8，人物+地点拼成防剧透用的已知实体表） ──
+
+    private fun character(name: String, firstChapter: Int) = CharacterMerger.MergedCharacter(
+        name = name, appearances = 1, firstChapter = firstChapter, lastChapter = firstChapter, notes = emptyList(),
+    )
+
+    private fun place(name: String, firstChapter: Int) = CharacterMerger.MergedName(name, firstChapter, 1)
+
+    @Test
+    fun combineKnownEntitiesIncludesBothCharactersAndPlaces() {
+        val result = ChapterKnowledgeRepository.combineKnownEntities(
+            listOf(character("韩立", 0)), listOf(place("七玄门", 0)),
+        )
+        assertEquals(setOf("韩立", "七玄门"), result.map { it.name }.toSet())
+    }
+
+    @Test
+    fun combineKnownEntitiesPreservesFirstChapterFromEachSide() {
+        val result = ChapterKnowledgeRepository.combineKnownEntities(
+            listOf(character("南宫婉", 5)), listOf(place("乱星海", 12)),
+        )
+        assertEquals(5, result.first { it.name == "南宫婉" }.firstChapter)
+        assertEquals(12, result.first { it.name == "乱星海" }.firstChapter)
+    }
+
+    @Test
+    fun combineKnownEntitiesOnEmptyInputsReturnsEmpty() {
+        assertTrue(ChapterKnowledgeRepository.combineKnownEntities(emptyList(), emptyList()).isEmpty())
     }
 }

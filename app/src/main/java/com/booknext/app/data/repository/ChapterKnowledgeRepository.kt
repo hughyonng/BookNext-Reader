@@ -4,10 +4,13 @@ import com.booknext.app.ai.BookScale
 import com.booknext.app.ai.CharacterMerger
 import com.booknext.app.ai.ExtractPrompts
 import com.booknext.app.ai.LayerPlan
+import com.booknext.app.ai.SpoilerGuard
 import com.booknext.app.data.local.db.ChapterCharacterDao
 import com.booknext.app.data.local.db.ChapterCharacterEntity
 import com.booknext.app.data.local.db.ChapterLayerSummaryDao
 import com.booknext.app.data.local.db.ChapterLayerSummaryEntity
+import com.booknext.app.data.local.db.ChapterPlaceDao
+import com.booknext.app.data.local.db.ChapterPlaceEntity
 import com.booknext.app.data.local.db.ChapterSummaryDao
 import com.booknext.app.data.local.db.ChapterSummaryEntity
 import javax.inject.Inject
@@ -23,12 +26,16 @@ import javax.inject.Singleton
  * "怎么分层、哪些层能生成"是 [LayerPlan] 的纯函数逻辑，这里只负责存取和"挑出还没建的层"（[pendingLayers]，
  * 要查数据库里已有哪些层，所以不能是纯函数）；"前情提要"材料的组装（分层摘要 + 没凑够一层的尾部逐章摘要）
  * 是 [assembleRecapMaterial]，拆成纯函数方便单元测试。
+ *
+ * B8 新增：地点持久化（[saveExtraction] 一并存地点）和「已知实体表」（[knownEntities]）——给
+ * [SpoilerGuard] 用的人物+地点首次出场章节列表，判断 AI 回答是否提到了用户还没读到的内容。
  */
 @Singleton
 class ChapterKnowledgeRepository @Inject constructor(
     private val summaryDao: ChapterSummaryDao,
     private val characterDao: ChapterCharacterDao,
     private val layerDao: ChapterLayerSummaryDao,
+    private val placeDao: ChapterPlaceDao,
 ) {
     /**
      * 存一章的抽取结果：摘要覆盖写（同章再存一次就是最新结果，供以后换模型重新抽取）；
@@ -42,6 +49,8 @@ class ChapterKnowledgeRepository @Inject constructor(
         }
         val merged = CharacterMerger.mergeWithinChapter(extraction.characters)
         characterDao.replaceChapter(bookId, chapterIndex, merged.map { ChapterCharacterEntity(bookId, chapterIndex, it.name, it.note) })
+        val places = extraction.places.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        placeDao.replaceChapter(bookId, chapterIndex, places.map { ChapterPlaceEntity(bookId, chapterIndex, it) })
     }
 
     suspend fun summariesFor(bookId: String): List<ChapterSummaryEntity> = summaryDao.forBook(bookId)
@@ -57,6 +66,16 @@ class ChapterKnowledgeRepository @Inject constructor(
     /** 防剧透：只用已读到的章节（<=chapter）算出的人物视图，供 B7/B9"人物关系""人物卡"用 */
     suspend fun mergedCharactersUpTo(bookId: String, chapter: Int): List<CharacterMerger.MergedCharacter> =
         CharacterMerger.merge(characterDao.forBookUpTo(bookId, chapter))
+
+    suspend fun mergedPlaces(bookId: String): List<CharacterMerger.MergedName> =
+        CharacterMerger.mergeNames(placeDao.forBook(bookId).map { it.chapterIndex to it.name })
+
+    /**
+     * B8：人物 + 地点合在一起的「已知实体表」（名字 + 首次出场章节），给 [SpoilerGuard.unreadMentions]
+     * 扫描 AI 回答用。故意用全书范围（不按 uptoChapter 过滤）——要判断「后面才出现」就得知道全书的首次出场章节。
+     */
+    suspend fun knownEntities(bookId: String): List<SpoilerGuard.KnownEntity> =
+        combineKnownEntities(mergedCharacters(bookId), mergedPlaces(bookId))
 
     // ── B5：分层摘要 ──
 
@@ -93,6 +112,7 @@ class ChapterKnowledgeRepository @Inject constructor(
         summaryDao.clearBook(bookId)
         characterDao.clearBook(bookId)
         layerDao.clearBook(bookId)
+        placeDao.clearBook(bookId)
     }
 
     companion object {
@@ -108,5 +128,16 @@ class ChapterKnowledgeRepository @Inject constructor(
             val trailingTexts = chapterSummaries.filter { it.chapterIndex > coveredUpTo }.sortedBy { it.chapterIndex }.map { it.summary }
             return layerTexts + trailingTexts
         }
+
+        /**
+         * B8：把合并后的人物视图和地点视图拼成统一的已知实体表，拆成纯函数方便单元测试
+         * （不用为了测这个组装逻辑去起 Room 数据库）。
+         */
+        fun combineKnownEntities(
+            characters: List<CharacterMerger.MergedCharacter>,
+            places: List<CharacterMerger.MergedName>,
+        ): List<SpoilerGuard.KnownEntity> =
+            characters.map { SpoilerGuard.KnownEntity(it.name, it.firstChapter) } +
+                places.map { SpoilerGuard.KnownEntity(it.name, it.firstChapter) }
     }
 }

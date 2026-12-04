@@ -521,4 +521,45 @@ class ExtractPromptsTest {
         assertTrue(user.contains("SUMMARY:"))
         assertTrue(user.contains("韩立七岁那年..."))
     }
+
+    // ── 2026-12-05 A7 复核修复新增：CHARS 行的"漏写"和"明确表示为空"要能区分 ──
+
+    @Test fun charsLinePresentWithContentSetsSawCharsLineButNotExplicitlyEmpty() {
+        val e = ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 韩立｜主角")
+        assertTrue(e.sawCharsLine)
+        assertFalse(e.charsExplicitlyEmpty)
+        assertEquals(1, e.characters.size)
+    }
+
+    @Test fun charsLineExplicitlyNoneSetsBothFlagsAndNoCharacters() {
+        val e = ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 无")
+        assertTrue(e.sawCharsLine)
+        assertTrue(e.charsExplicitlyEmpty)
+        assertTrue(e.characters.isEmpty())
+    }
+
+    @Test fun charsLineExplicitlyNoneRecognizesSeveralWordings() {
+        for (token in listOf("无", "没有", "none", "NONE", "N/A", "n/a")) {
+            val e = ExtractPrompts.parse("CHARS: $token")
+            assertTrue("应该识别为明确表示为空：$token", e.charsExplicitlyEmpty)
+            assertTrue(e.characters.isEmpty())
+        }
+    }
+
+    @Test fun missingCharsLineEntirelyDoesNotSetSawCharsLine() {
+        // 模型完全没提到人物这一行（大概率是漏写了整行格式），不能当成"确认为空"
+        val e = ExtractPrompts.parse("SUMMARY: 摘要\nEVENT: 事件一")
+        assertFalse(e.sawCharsLine)
+        assertFalse(e.charsExplicitlyEmpty)
+        assertTrue(e.characters.isEmpty())
+    }
+
+    @Test fun charsLineWithEmptyContentAfterColonCountsAsDroppedNotExplicitlyEmpty() {
+        // "CHARS: "后面什么都没写——这违反了提示词里"没有就不写那一行"的要求，更像格式失误，
+        // 不等同于模型主动写"无"表示确认为空
+        val e = ExtractPrompts.parse("CHARS: ")
+        assertTrue(e.sawCharsLine)
+        assertFalse(e.charsExplicitlyEmpty)
+        assertEquals(1, e.droppedLines)
+    }
 }

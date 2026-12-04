@@ -177,6 +177,9 @@ object ReadPrompts {
         excerpts: List<Passage>,
         history: List<Pair<String, String>>,
         spoilerGuard: Boolean,
+        /** 2026-12-05 A7 复核修复新增（P2）：问题被判定为"整体性问题"时，从知识库拼来的辅助材料
+         * （分层摘要/前情提要文字，见 AskIntent.Route.OVERVIEW）；不传就是空列表，和之前行为完全一致 */
+        knowledgeContext: List<String> = emptyList(),
     ): List<ChatMessage> {
         val sys = buildString {
             append(SYS)
@@ -195,6 +198,10 @@ object ReadPrompts {
         }
         val user = buildString {
             bookHeader(title, author, "")
+            if (knowledgeContext.isNotEmpty()) {
+                append("\n【已整理的全书材料】（这是程序整理好的逐章摘要，不是原文逐字逐句，回答时可以参考但不要当成原文引用）\n")
+                knowledgeContext.forEach { append(it.trim()).append("\n\n") }
+            }
             if (excerpts.isEmpty()) append("\n【原文摘录】\n（没有检索到相关段落）\n")
             else {
                 append("\n【原文摘录】\n")

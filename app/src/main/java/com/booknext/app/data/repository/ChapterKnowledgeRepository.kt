@@ -134,6 +134,19 @@ class ChapterKnowledgeRepository @Inject constructor(
         return summaryOk && charOk
     }
 
+    /**
+     * 2026-12-05 A7 复核修复新增（优先级1 调度器重写用）：一次性批量查出这本书所有"真正完成"的章节号
+     * 集合——调度器按锚点顺序遍历章节时用这个集合做跳过判断，不用对每一章单独查一次数据库
+     * （和旧版 `summariesFor(bookId).map { it.chapterIndex }.toSet()` 一样是一次批量查询，
+     * 只是现在按 [isChapterComplete] 的口径，摘要和人物都要达标才算完成，不再只看摘要表）。
+     */
+    suspend fun completedChapterIndices(bookId: String, promptVersion: Int = ChapterExtractor.PROMPT_VERSION, schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION): Set<Int> =
+        statusDao.forBook(bookId).filter { s ->
+            s.promptVersion == promptVersion && s.schemaVersion == schemaVersion &&
+                s.summaryStatus == ChapterKnowledgeStatus.DONE &&
+                (s.characterStatus == ChapterKnowledgeStatus.DONE || s.characterStatus == ChapterKnowledgeStatus.EMPTY_CONFIRMED)
+        }.map { it.chapterIndex }.toSet()
+
     /** 这本书知识库的当前修订号；没写过任何章节时是 0 */
     suspend fun revisionFor(bookId: String): Long = revisionDao.revisionFor(bookId) ?: 0L
 

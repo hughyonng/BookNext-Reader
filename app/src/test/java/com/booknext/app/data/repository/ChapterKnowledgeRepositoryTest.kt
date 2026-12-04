@@ -270,4 +270,27 @@ class ChapterKnowledgeRepositoryTest {
         assertEquals(ChapterExtractor.PROMPT_VERSION, s.promptVersion)
         assertEquals(ChapterExtractor.SCHEMA_VERSION, s.schemaVersion)
     }
+
+    // ── completedChapterIndices（P1 调度器重写用的批量查询） ──
+
+    @Test fun completedChapterIndicesOnlyIncludesFullyCompleteChapters() = runBlocking {
+        val (repo, _, _) = newRepo()
+        repo.saveExtraction("book1", 0, ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 无"), "m") // 完成
+        repo.saveExtraction("book1", 1, ExtractPrompts.parse("SUMMARY: 摘要"), "m") // 人物FAILED，不算完成
+        repo.recordChapterFailure("book1", 2, "m", "出错了") // 整章失败，不算完成
+        val completed = repo.completedChapterIndices("book1")
+        assertEquals(setOf(0), completed)
+    }
+
+    @Test fun completedChapterIndicesExcludesWrongVersion() = runBlocking {
+        val (repo, _, _) = newRepo()
+        repo.saveExtraction("book1", 0, ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 无"), "m", promptVersion = 1, schemaVersion = 1)
+        assertEquals(setOf(0), repo.completedChapterIndices("book1", promptVersion = 1, schemaVersion = 1))
+        assertEquals(emptySet<Int>(), repo.completedChapterIndices("book1", promptVersion = 2, schemaVersion = 1))
+    }
+
+    @Test fun completedChapterIndicesOnNewBookIsEmpty() = runBlocking {
+        val (repo, _, _) = newRepo()
+        assertTrue(repo.completedChapterIndices("newbook").isEmpty())
+    }
 }

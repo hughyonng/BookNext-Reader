@@ -278,6 +278,17 @@ class ReadPromptsTest {
         assertTrue(open.last().content.contains("没有检索到相关段落"))
     }
 
+    // ── 2026-12-05 A7 复核修复新增（P2）：整体性问题拼接知识库辅助材料 ──
+
+    @Test fun askBookMessagesIncludesKnowledgeContextWhenProvided() {
+        val m = ReadPrompts.askBookMessages("凡人修仙传", "忘语", "从头到尾讲了什么",
+            emptyList(), emptyList(), spoilerGuard = true, knowledgeContext = listOf("第一层综合摘要", "第二层综合摘要"))
+        val user = m.last().content
+        assertTrue(user.contains("已整理的全书材料"))
+        assertTrue(user.contains("第一层综合摘要"))
+        assertTrue(user.contains("第二层综合摘要"))
+    }
+
     @Test fun toolMessagesIncludeMaterial() {
         val ps = BookCorpus.split(listOf(BookChapter(0, "第一回", "林黛玉进贾府。")))
         for (t in ReadPrompts.Tool.entries) {

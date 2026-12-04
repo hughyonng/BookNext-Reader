@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** B8：防剧透加强——「未读人名地名自动标注」纯函数扫描逻辑的测试 */
+/** B8：防剧透加强——「未读人名地名自动标注」纯函数扫描逻辑的测试。 */
 class SpoilerGuardTest {
 
     private fun e(name: String, firstChapter: Int) = SpoilerGuard.KnownEntity(name, firstChapter)
@@ -64,6 +64,31 @@ class SpoilerGuardTest {
         // firstChapter == readChapter 算「刚好读到」，不算未读
         val entities = listOf(e("南宫婉", 3))
         val result = SpoilerGuard.unreadMentions("南宫婉登场了", entities, readChapter = 3)
+        assertTrue(result.isEmpty())
+    }
+
+    // ── 本轮新增：Aho-Corasick 实现细节的专项测试 ──
+
+    @Test
+    fun matchesOverlappingPatternsWhereOneIsPrefixOfAnother() {
+        // 两个候选名字互为前缀关系时，自动机的 fail 链收集不能漏掉较短的那个
+        val entities = listOf(e("韩立", 5), e("韩立锋", 5))
+        val result = SpoilerGuard.unreadMentions("韩立锋突然出现", entities, readChapter = 1)
+        assertEquals(listOf("韩立", "韩立锋"), result)
+    }
+
+    @Test
+    fun matchesManyCandidatesInOnePass() {
+        // 候选数量较多（模拟超长篇全书实体表的规模），确认批量匹配结果和逐个匹配预期一致
+        val entities = (1..50).map { e("角色$it", it) } + e("南宫婉", 5) + e("厉飞雨", 40)
+        val result = SpoilerGuard.unreadMentions("这段提到了南宫婉和厉飞雨，其余角色都没出现", entities, readChapter = 0)
+        assertEquals(listOf("南宫婉", "厉飞雨"), result)
+    }
+
+    @Test
+    fun noFalsePositiveWhenPatternIsNotASubstring() {
+        val entities = listOf(e("南宫婉", 5))
+        val result = SpoilerGuard.unreadMentions("这里只提到了南宫家的老祖", entities, readChapter = 1)
         assertTrue(result.isEmpty())
     }
 }

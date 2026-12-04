@@ -126,6 +126,47 @@ class CharacterMergerTest {
     }
 
     @Test
+    fun mergeFlagsPossibleAliasForTruncatedForeignNameSuffix() {
+        // 本轮新增：没有共享称谓，但"唐戴斯"是"埃德蒙·唐戴斯"的后缀——翻译小说里全名/简称很常见的情况
+        val rows = listOf(
+            ChapterCharacterEntity("book1", 0, "埃德蒙·唐戴斯", "水手"),
+            ChapterCharacterEntity("book1", 1, "埃德蒙·唐戴斯", "被诬陷"),
+            ChapterCharacterEntity("book1", 2, "唐戴斯", "入狱"),
+        )
+        val merged = CharacterMerger.merge(rows)
+        val alias = merged.first { it.name == "唐戴斯" }
+        assertEquals("埃德蒙·唐戴斯", alias.possibleAliasOf)
+        val main = merged.first { it.name == "埃德蒙·唐戴斯" }
+        assertNull(main.possibleAliasOf)
+    }
+
+    @Test
+    fun mergeFlagsPossibleAliasForTruncatedNamePrefix() {
+        // 前缀关系（而不是后缀）也要能命中："司徒"是"司徒远山"的前缀
+        val rows = listOf(
+            ChapterCharacterEntity("book1", 0, "司徒远山", "大师兄"),
+            ChapterCharacterEntity("book1", 1, "司徒远山", "剑法高深"),
+            ChapterCharacterEntity("book1", 2, "司徒", "对话里的简称"),
+        )
+        val merged = CharacterMerger.merge(rows)
+        val alias = merged.first { it.name == "司徒" }
+        assertEquals("司徒远山", alias.possibleAliasOf)
+    }
+
+    @Test
+    fun mergeDoesNotFlagTruncatedAliasWhenShortNameIsSingleChar() {
+        // "墨大夫"剥去称谓后核心名字是单字"墨"，单字太容易误报，不该触发截断式别名判断
+        val rows = listOf(
+            ChapterCharacterEntity("book1", 0, "墨大夫", "师父"),
+            ChapterCharacterEntity("book1", 1, "墨大夫", "师父"),
+            ChapterCharacterEntity("book1", 2, "墨大夫", "师父"),
+            ChapterCharacterEntity("book1", 0, "墨七", "路人"),
+        )
+        val merged = CharacterMerger.merge(rows)
+        assertNull(merged.first { it.name == "墨七" }.possibleAliasOf)
+    }
+
+    @Test
     fun mergeDoesNotFlagWhenCoreNamesDiffer() {
         val rows = listOf(
             ChapterCharacterEntity("book1", 0, "韩立", "主角"),

@@ -125,8 +125,9 @@ class AiBookViewModel @Inject constructor(
         // B7：B6 后台调度的真正触发点——AI 读书页打开后，全文切好段落（AiCorpus 发出非空 chapters）
         // 就顺手把这本书的知识库建起来；只在离线自动开工（计划书 17.2 原文"离线后台低优先级；
         // 在线先确认章数/费用"），在线场景的确认对话框是以后的事，这里先不自动跑，避免打开书就
-        // 莫名其妙消耗在线额度。knowledgeKicked 挡住后续每次阅读位置变化重新 emit 的 corpus 快照，
-        // 不然 start() 会把正在跑的任务反复取消重开。
+        // 莫名其妙消耗在线额度。[restartKnowledgeBuildIfIdle] 内部按"调度器当前没在跑这本书 +
+        // 阅读位置和上次开工锚点不同"判断要不要重开，不会把正在跑的任务反复取消重开
+        // （2026-12-05 第二轮复核修复：原来用 knowledgeKicked 布尔值挡，细节见该字段的注释）。
         viewModelScope.launch {
             corpus.collect { snap ->
                 if (snap != null && snap.bookKey == bookId && snap.chapters.isNotEmpty()) maybeStartKnowledgeBuild(snap.chapters)
@@ -182,7 +183,11 @@ class AiBookViewModel @Inject constructor(
         _source.value = s
         toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
         _tools.value = emptyMap()
-        knowledgeKicked = false; knowledgeOfferAsked = false; _knowledgeOffer.value = null
+        knowledgeOfferAsked = false; _knowledgeOffer.value = null
+        // 2026-12-05 第二轮复核修复：旧引擎可能还在跑后台抽取——start()时已经把具体的TextGenerator
+        // 绑定死，不会跟着_source实时切换，明确取消，避免用户已经切到在线、本机任务还占着模型锁继续跑
+        bookKey().takeIf { it.isNotBlank() }?.let { knowledgeScheduler.cancel(it) }
+        lastKnowledgeAnchorChapter = -1
         // B7：切到离线 AI 时也补一次自动开工检查（例如这本书刚打开时还是在线，没有自动建知识库）
         corpus.value?.takeIf { it.bookKey == bookId && it.chapters.isNotEmpty() }?.let { maybeStartKnowledgeBuild(it.chapters) }
     }
@@ -193,8 +198,12 @@ class AiBookViewModel @Inject constructor(
     private var chatId = AiChats.newId()
     private var askJob: Job? = null
     private val toolJobs = HashMap<String, Job>()
-    /** B7：这本书这次打开后有没有尝过自动开工知识库建设——挡住 corpus 每次阅读位置变化都重新触发 */
-    private var knowledgeKicked = false
+    /** 2026-12-05 第二轮复核修复：原来用 knowledgeKicked 布尔值"只触发一次就永远不管"，有个真实缺陷——
+     * 用户问一次问题后 [pauseForUserRequest] 取消了后台任务，但没有任何代码把它重新捡起来，这本书的
+     * 后台知识库建设就永久停了。改成记录"上次开工时锚定的阅读章节"，[restartKnowledgeBuildIfIdle] 按
+     * "调度器当前没在跑这本书 + 阅读位置比上次开工时的锚点挪动了"判断要不要重新开工——自愈式，覆盖
+     * 两种场景：pauseForUserRequest 之后自动恢复；用户持续往后读、后台还停留在旧锚点时自动追上去。 */
+    private var lastKnowledgeAnchorChapter = -1
     /** 2026-12-05 A7 复核修复新增：在线场景下这本书这次打开后有没有问过用户"要不要建知识库"——
      * 挡住 corpus 每次阅读位置变化都重新弹确认，只问一次；用户换了引擎（setSource）会重新允许问 */
     private var knowledgeOfferAsked = false
@@ -203,7 +212,7 @@ class AiBookViewModel @Inject constructor(
         if (this.bookId != bookId) {
             askJob?.cancel(); toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
             _turns.value = emptyList(); _tools.value = emptyMap(); chatId = AiChats.newId()
-            knowledgeKicked = false; knowledgeOfferAsked = false; _knowledgeOffer.value = null
+            lastKnowledgeAnchorChapter = -1; knowledgeOfferAsked = false; _knowledgeOffer.value = null
         }
         this.bookId = bookId; this.title = title; this.author = author
         _source.value = AiSource.of(settings.bookSource)
@@ -218,8 +227,9 @@ class AiBookViewModel @Inject constructor(
 
     /**
      * B7：真正触发 B6 后台调度的地方。只有离线 AI 才自动开工（在线场景的确认章数/费用对话框留给以后，
-     * 这里先不跑，避免用户还没点任何东西就在线花钱）；[knowledgeKicked] 保证一本书只触发一次，重复调用
-     * （阅读位置变化、手动切引擎）不会把正在跑的任务反复取消重开。
+     * 这里先不跑，避免用户还没点任何东西就在线花钱）；具体开不开工的节流判断交给
+     * [restartKnowledgeBuildIfIdle]（离线分支）——重复调用（阅读位置变化、手动切引擎）不会把正在跑
+     * 的任务反复取消重开。
      *
      * 2026-12-05 A7 复核修复：在线场景不再永远不管——补上"先问要不要建"的入口（见类注释里
      * [BookKnowledgeAutoStartPolicy] 的说明）：弹出 [_knowledgeOffer] 让界面显示确认行，用户点确认后
@@ -229,14 +239,8 @@ class AiBookViewModel @Inject constructor(
     private fun maybeStartKnowledgeBuild(chapters: List<BookChapter>) {
         val bid = bookKey()
         if (bid.isBlank()) return
-        val scale = BookScale.of(chapters.size)
-        val currentChapter = corpus.value?.pos?.chapter ?: 0
         if (BookKnowledgeAutoStartPolicy.shouldAutoStart(_source.value)) {
-            if (knowledgeKicked) return
-            knowledgeKicked = true
-            knowledgeScheduler.start(bid, title, author, chapters, scale, currentChapter) { feature ->
-                engine.chat(_source.value, feature = feature, bookKey = bid)
-            }
+            restartKnowledgeBuildIfIdle(chapters)
         } else if (!knowledgeOfferAsked) {
             knowledgeOfferAsked = true
             viewModelScope.launch {
@@ -246,21 +250,48 @@ class AiBookViewModel @Inject constructor(
         }
     }
 
-    /** 用户在在线确认行里点了"现在建"——真正开工，逻辑和离线自动开工一致 */
-    fun confirmKnowledgeBuild(chapters: List<BookChapter>) {
-        _knowledgeOffer.value = null
-        val bid = bookKey()
-        if (bid.isBlank() || chapters.isEmpty()) return
-        knowledgeKicked = true
+    /** 实际调用 scheduler.start() 并记下这次用的锚点章节——被 [restartKnowledgeBuildIfIdle] 和
+     * [confirmKnowledgeBuild] 共用，避免两处各写一份几乎一样的开工逻辑 */
+    private fun doStartKnowledgeBuild(bid: String, chapters: List<BookChapter>) {
         val scale = BookScale.of(chapters.size)
         val currentChapter = corpus.value?.pos?.chapter ?: 0
+        lastKnowledgeAnchorChapter = currentChapter
         knowledgeScheduler.start(bid, title, author, chapters, scale, currentChapter) { feature ->
             engine.chat(_source.value, feature = feature, bookKey = bid)
         }
     }
 
+    /**
+     * 2026-12-05 第二轮复核修复新增：自愈式重启——只要满足「离线引擎 + 调度器当前没在跑这本书 +
+     * 阅读位置比上次开工时的锚点挪动了」就重新 start()，用最新阅读位置当新锚点。解决两个问题：
+     * 1）[pauseForUserRequest] 取消后台任务后，没人把它重新捡起来，相当于"问一次问题，这本书的
+     *    后台知识库建设就永久停了"；
+     * 2）[AnchorOrder] 只在 start() 那一刻读一次阅读位置，用户持续往后读、后台还在埋头处理很久以前
+     *    排好的顺序——这里在每次用户提问/工具调用结束、以及每次阅读位置变化时都重新锚定一次，足够
+     *    频繁地把注意力拉回当前阅读位置附近。真正逐章动态重排（调度器内部循环每跑完一章都检查一次
+     *    最新位置）复杂度更高、收益边际递减（关键场景已经被这里覆盖），本轮不做。
+     * 调度器当前在跑就不打断（避免频繁的小幅度阅读位置变化导致任务反复重启、一章都抽不完）。
+     */
+    private fun restartKnowledgeBuildIfIdle(chapters: List<BookChapter>) {
+        if (!BookKnowledgeAutoStartPolicy.shouldAutoStart(_source.value)) return
+        val bid = bookKey()
+        if (bid.isBlank() || chapters.isEmpty()) return
+        if (knowledgeScheduler.isRunning(bid)) return
+        val currentChapter = corpus.value?.pos?.chapter ?: 0
+        if (currentChapter == lastKnowledgeAnchorChapter) return
+        doStartKnowledgeBuild(bid, chapters)
+    }
+
+    /** 用户在在线确认行里点了"现在建"——真正开工，逻辑和离线自动开工一致 */
+    fun confirmKnowledgeBuild(chapters: List<BookChapter>) {
+        _knowledgeOffer.value = null
+        val bid = bookKey()
+        if (bid.isBlank() || chapters.isEmpty()) return
+        doStartKnowledgeBuild(bid, chapters)
+    }
+
     /** 用户在在线确认行里点了"不用"——只是关掉这条提示，不阻止下次打开这本书时再问一次
-     * （不设置 knowledgeKicked，所以这次会话也不会自动开工） */
+     * （不动 lastKnowledgeAnchorChapter，下次位置变化仍会按正常自愈逻辑重新评估） */
     fun dismissKnowledgeOffer() { _knowledgeOffer.value = null }
 
     fun selectTab(t: String) { _tab.value = t }
@@ -335,7 +366,9 @@ class AiBookViewModel @Inject constructor(
             // （KnowledgeCoverage 判定不行）就不拼，退回只用上面的 excerpts
             val knowledgeContext = if (AskIntent.route(q) == AskIntent.Route.OVERVIEW && bid.isNotBlank()) {
                 withContext(Dispatchers.Default) {
-                    val completed = chapterKnowledge.completedChapterIndices(bid)
+                    // 第二轮复核修复：这里只用到摘要/分层摘要（recapMaterial），不涉及人物表，
+                    // 覆盖判定该用摘要专属集合，不该被某一章人物抽取失败连带拖累
+                    val completed = chapterKnowledge.summaryCompletedChapterIndices(bid)
                     val verdict = KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.SUMMARY, completed, snap.pos.chapter)
                     if (verdict.ok) chapterKnowledge.recapMaterial(bid, if (guard) snap.pos.chapter else snap.chapters.size - 1) else emptyList()
                 }
@@ -365,6 +398,9 @@ class AiBookViewModel @Inject constructor(
             update(idx) { copy(loading = false, error = f?.message, cites = refs, citesAreRefs = cited.isEmpty(),
                 unreadMentions = unread, uncited = uncited) }
             if (f == null || f.partial) saveChat()
+            // 2026-12-05 第二轮复核修复：用户这次请求结束了，把被 pauseForUserRequest 暂停的后台
+            // 知识库建设按最新阅读位置重新接上，不会因为问了一次问题就让它永久停摆
+            restartKnowledgeBuildIfIdle(snap.chapters)
         }
     }
 
@@ -426,8 +462,9 @@ class AiBookViewModel @Inject constructor(
                         // 2026-12-05 A7 复核修复：知识库"非空就用"不检查覆盖范围会把零散、不连续的
                         // 几章材料当成"前情提要"喂给模型——改成按 KnowledgeCoverage 的三层判定，
                         // 覆盖不够时直接退回原文抽样，不是"有多少用多少"
+                        // 第二轮复核修复：RECAP 只用摘要，不该被人物抽取失败连带拖累，改用摘要专属集合
                         val covered = bid.isNotBlank() &&
-                            KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.RECAP, chapterKnowledge.completedChapterIndices(bid), pos.chapter).ok
+                            KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.RECAP, chapterKnowledge.summaryCompletedChapterIndices(bid), pos.chapter).ok
                         val summaries = if (covered) chapterKnowledge.recapMaterial(bid, pos.chapter) else emptyList()
                         if (summaries.isNotEmpty()) ReadPrompts.recapMessages(title, author, summaries)
                         else BookCorpus.recapMaterial(BookCorpus.readOnly(snap.passages, pos), 7000).takeIf { it.isNotEmpty() }
@@ -435,9 +472,10 @@ class AiBookViewModel @Inject constructor(
                     }
                     ReadPrompts.Tool.PEOPLE -> {
                         // 同上：人物关系要求"当前章已覆盖 + 已读范围内没有大段空洞"才用知识库材料
+                        // 第二轮复核修复：人物关系只用人物表，不该被摘要生成失败连带拖累，改用人物专属集合
                         val peopleUpto = if (guard) pos.chapter else (snap.chapters.maxOfOrNull { it.index } ?: pos.chapter)
                         val covered = bid.isNotBlank() &&
-                            KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.PEOPLE, chapterKnowledge.completedChapterIndices(bid), peopleUpto).ok
+                            KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.PEOPLE, chapterKnowledge.characterCompletedChapterIndices(bid), peopleUpto).ok
                         val people = if (!covered) emptyList()
                             else if (guard) chapterKnowledge.mergedCharactersUpTo(bid, pos.chapter) else chapterKnowledge.mergedCharacters(bid)
                         // B9：AI 读书里加人物列表——和上面发给 AI 的材料同一份数据，直接列出来（不经过 AI），供人物卡展示
@@ -480,6 +518,8 @@ class AiBookViewModel @Inject constructor(
             val unread = if (guard && bid.isNotBlank() && answer.isNotBlank()) withContext(Dispatchers.Default) { SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), pos.chapter) } else emptyList()
             setTool(tool) { copy(loading = false, error = f?.message, unreadMentions = unread) }
             if (f == null && sb.isNotBlank()) cache.put(key, "tool", sb.toString())
+            // 2026-12-05 第二轮复核修复：同上，章节工具用完后也把后台知识库建设接回去
+            restartKnowledgeBuildIfIdle(snap.chapters)
         }
     }
 

@@ -34,6 +34,10 @@ data class KnowledgeBuildProgress(
     /** 2026-12-05 A7 复核修复新增：这一轮里累计失败（但没有导致整体停摆）的章节数——单次失败不再
      * 整本书停摆，这个数字让用户/排障者能看到"有多少章还没整理好、可能需要手动重试" */
     val failedChapters: Int = 0,
+    /** 2026-12-05 第二轮复核修复新增：从第0章开始连续覆盖到的最后一章下标（[KnowledgeCoverage.continuousCoverage]
+     * 的结果，-1表示连第0章都没覆盖）——锚点优先排序下章节是跳着完成的，"已整理N章"这个计数不说明
+     * 是哪些章节；这个字段才是回答"从头稳定可用到第几章"的数字，给进度文案和界面展示用 */
+    val continuousCoverageEnd: Int = -1,
 )
 
 /**
@@ -54,6 +58,7 @@ object KnowledgeBuildProgressText {
             if (progress.scale == BookScale.REGULAR) "正在整理，马上完成"
             else buildString {
                 append("已整理 ${progress.doneChapters} 章（共${progress.totalChapters}章）")
+                if (progress.continuousCoverageEnd >= 0) append("，连续覆盖到第${progress.continuousCoverageEnd + 1}章")
                 if (progress.failedChapters > 0) append("，其中 ${progress.failedChapters} 章失败待重试")
             }
         KnowledgeBuildPhase.LAYERS ->

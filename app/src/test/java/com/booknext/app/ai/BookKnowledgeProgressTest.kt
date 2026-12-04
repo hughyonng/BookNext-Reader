@@ -76,6 +76,23 @@ class BookKnowledgeProgressTest {
         assertEquals("正在整理，马上完成", KnowledgeBuildProgressText.describe(p))
     }
 
+    // ── 第二轮复核修复新增：continuousCoverageEnd 在文案里的呈现 ──
+
+    @Test fun chaptersPhaseWithContinuousCoverageAppendsRange() {
+        val p = KnowledgeBuildProgress("b1", BookScale.EPIC, KnowledgeBuildPhase.CHAPTERS, 2443, 707, continuousCoverageEnd = 20)
+        assertEquals("已整理 707 章（共2443章），连续覆盖到第21章", KnowledgeBuildProgressText.describe(p))
+    }
+
+    @Test fun chaptersPhaseWithNoContinuousCoverageOmitsRange() {
+        val p = KnowledgeBuildProgress("b1", BookScale.EPIC, KnowledgeBuildPhase.CHAPTERS, 2443, 707, continuousCoverageEnd = -1)
+        assertFalse(KnowledgeBuildProgressText.describe(p).contains("连续覆盖"))
+    }
+
+    @Test fun regularBookIgnoresContinuousCoverageInText() {
+        val p = KnowledgeBuildProgress("b1", BookScale.REGULAR, KnowledgeBuildPhase.CHAPTERS, 30, 12, continuousCoverageEnd = 5)
+        assertEquals("正在整理，马上完成", KnowledgeBuildProgressText.describe(p))
+    }
+
     // ── KnowledgeBuildEstimate ──
 
     @Test fun pendingChaptersSubtractsAlreadySummarized() {

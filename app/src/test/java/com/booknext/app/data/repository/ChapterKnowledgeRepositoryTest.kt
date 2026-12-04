@@ -293,4 +293,26 @@ class ChapterKnowledgeRepositoryTest {
         val (repo, _, _) = newRepo()
         assertTrue(repo.completedChapterIndices("newbook").isEmpty())
     }
+
+    // ── 第二轮复核修复新增：summaryCompletedChapterIndices / characterCompletedChapterIndices ──
+
+    @Test fun summaryCompletedIncludesChapterEvenWhenCharacterFailed() = runBlocking {
+        val (repo, _, _) = newRepo()
+        repo.saveExtraction("book1", 0, ExtractPrompts.parse("SUMMARY: 摘要"), "m") // 摘要成功，人物漏写FAILED
+        assertEquals(setOf(0), repo.summaryCompletedChapterIndices("book1"))
+        assertEquals(emptySet<Int>(), repo.characterCompletedChapterIndices("book1")) // 人物没达标
+    }
+
+    @Test fun characterCompletedIncludesEmptyConfirmedChapters() = runBlocking {
+        val (repo, _, _) = newRepo()
+        repo.saveExtraction("book1", 0, ExtractPrompts.parse("SUMMARY: 摘要\nCHARS: 无"), "m") // 明确无人物
+        assertEquals(setOf(0), repo.characterCompletedChapterIndices("book1"))
+    }
+
+    @Test fun summaryAndCharacterCompletedBothEmptyOnFailedChapter() = runBlocking {
+        val (repo, _, _) = newRepo()
+        repo.recordChapterFailure("book1", 0, "m", "出错了")
+        assertTrue(repo.summaryCompletedChapterIndices("book1").isEmpty())
+        assertTrue(repo.characterCompletedChapterIndices("book1").isEmpty())
+    }
 }

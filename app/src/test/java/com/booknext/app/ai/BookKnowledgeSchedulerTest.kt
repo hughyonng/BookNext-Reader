@@ -492,4 +492,18 @@ class BookKnowledgeSchedulerTest {
         val saved = runBlocking { repo.summariesFor("book1") }
         assertEquals(3, saved.size)
     }
+
+    // ── 第二轮复核修复新增：continuousCoverageEnd 随锚点顺序完成而正确更新 ──
+
+    @Test fun continuousCoverageEndReflectsRealBreakPointNotJustCount() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "摘要")
+        // 10章书，锚点从第7章开始——第0章最后才会被跑到，所以中途 continuousCoverageEnd 应该一直是-1，
+        // 直到第0章真正完成才跳到有意义的值，不能因为"已经跑完好几章"就误以为连续覆盖
+        scheduler.start("book1", "测试书", "作者", chapters(10), BookScale.REGULAR, currentChapter = 7) { chapterGen }
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        assertEquals(9, finished.continuousCoverageEnd) // 全部跑完后，连续覆盖到最后一章
+    }
 }

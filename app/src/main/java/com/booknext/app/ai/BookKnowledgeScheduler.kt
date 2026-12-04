@@ -160,7 +160,7 @@ class BookKnowledgeScheduler @Inject constructor(
         // 已经真正完成的章节跳过——换引擎重跑、或者上次跑到一半被取消/失败后再次开工，都不用从头来
         val alreadyDone = repository.completedChapterIndices(bookId).toMutableSet()
         var failedCount = 0
-        updateProgress(bookId) { it.copy(doneChapters = alreadyDone.size) }
+        updateProgress(bookId) { it.copy(doneChapters = alreadyDone.size, continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone)) }
 
         val byIndex = chapters.associateBy { it.index }
         val order = AnchorOrder.orderedIndices(chapters.size, currentChapter)
@@ -192,7 +192,7 @@ class BookKnowledgeScheduler @Inject constructor(
             repository.saveExtraction(bookId, chapter.index, result.extraction, chapterGenerator.label)
             if (!isCurrent()) return
             alreadyDone.add(idx)
-            updateProgress(bookId) { it.copy(doneChapters = alreadyDone.size) }
+            updateProgress(bookId) { it.copy(doneChapters = alreadyDone.size, continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone)) }
             // 没有系统级"低优先级任务"API 可用，用主动让出代替——每章之间让一次，给前台阅读/AI 问答
             // 的调用插队的机会，不让这个顺序循环把 Dispatchers.Default 线程池一直占满
             yield()

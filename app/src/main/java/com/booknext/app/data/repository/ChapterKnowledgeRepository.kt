@@ -147,6 +147,24 @@ class ChapterKnowledgeRepository @Inject constructor(
                 (s.characterStatus == ChapterKnowledgeStatus.DONE || s.characterStatus == ChapterKnowledgeStatus.EMPTY_CONFIRMED)
         }.map { it.chapterIndex }.toSet()
 
+    /**
+     * 2026-12-05 第二轮复核修复新增：[completedChapterIndices] 要求摘要和人物都达标，对只需要
+     * 其中一项的工具（前情提要只用摘要、人物关系只用人物表）偏严格——一章摘要成功但人物那一块因为
+     * 模型漏写格式暂时失败时，[completedChapterIndices] 会把这一章整体排除在外，RECAP 工具因此会
+     * 多余地退回原文抽样，即便摘要本身是完整可用的。这里拆成两个更细粒度的集合，各工具按自己真正
+     * 依赖的那一项判断覆盖，不被另一项的失败拖累。
+     */
+    suspend fun summaryCompletedChapterIndices(bookId: String, promptVersion: Int = ChapterExtractor.PROMPT_VERSION, schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION): Set<Int> =
+        statusDao.forBook(bookId).filter { s ->
+            s.promptVersion == promptVersion && s.schemaVersion == schemaVersion && s.summaryStatus == ChapterKnowledgeStatus.DONE
+        }.map { it.chapterIndex }.toSet()
+
+    suspend fun characterCompletedChapterIndices(bookId: String, promptVersion: Int = ChapterExtractor.PROMPT_VERSION, schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION): Set<Int> =
+        statusDao.forBook(bookId).filter { s ->
+            s.promptVersion == promptVersion && s.schemaVersion == schemaVersion &&
+                (s.characterStatus == ChapterKnowledgeStatus.DONE || s.characterStatus == ChapterKnowledgeStatus.EMPTY_CONFIRMED)
+        }.map { it.chapterIndex }.toSet()
+
     /** 这本书知识库的当前修订号；没写过任何章节时是 0 */
     suspend fun revisionFor(bookId: String): Long = revisionDao.revisionFor(bookId) ?: 0L
 

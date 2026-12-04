@@ -4,6 +4,8 @@ import com.booknext.app.data.local.db.ChapterCharacterDao
 import com.booknext.app.data.local.db.ChapterCharacterEntity
 import com.booknext.app.data.local.db.ChapterLayerSummaryDao
 import com.booknext.app.data.local.db.ChapterLayerSummaryEntity
+import com.booknext.app.data.local.db.ChapterPlaceDao
+import com.booknext.app.data.local.db.ChapterPlaceEntity
 import com.booknext.app.data.local.db.ChapterSummaryDao
 import com.booknext.app.data.local.db.ChapterSummaryEntity
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
@@ -55,6 +57,18 @@ private class FakeChapterLayerSummaryDao : ChapterLayerSummaryDao {
     override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
 }
 
+private class FakeChapterPlaceDao : ChapterPlaceDao {
+    val rows = LinkedHashMap<Triple<String, Int, String>, ChapterPlaceEntity>()
+    override suspend fun clearChapter(bookId: String, chapterIndex: Int) {
+        rows.keys.filter { it.first == bookId && it.second == chapterIndex }.toList().forEach { rows.remove(it) }
+    }
+    override suspend fun upsertAll(rows: List<ChapterPlaceEntity>) {
+        rows.forEach { this.rows[Triple(it.bookId, it.chapterIndex, it.name)] = it }
+    }
+    override suspend fun forBook(bookId: String) = rows.values.filter { it.bookId == bookId }.sortedBy { it.chapterIndex }
+    override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
+}
+
 /** 按内容生成回答的假生成器——从提示词里的"章节：xxx"或"范围：xxx"行取出标记塞进摘要，方便断言
  * "存下来的到底是哪一章/哪一层的结果"，不只是断言"有没有存"。[failOnCall] 可以让第几次调用失败，
  * 用来测试 B6 遇到失败要停下来、不继续往下跑。[lineFormat] 区分两种下游解析方式：B2 逐章抽取要认
@@ -89,7 +103,8 @@ class BookKnowledgeSchedulerTest {
         val summaryDao = FakeChapterSummaryDao()
         val characterDao = FakeChapterCharacterDao()
         val layerDao = FakeChapterLayerSummaryDao()
-        return Triple(ChapterKnowledgeRepository(summaryDao, characterDao, layerDao), summaryDao, layerDao)
+        val placeDao = FakeChapterPlaceDao()
+        return Triple(ChapterKnowledgeRepository(summaryDao, characterDao, layerDao, placeDao), summaryDao, layerDao)
     }
 
     private fun chapters(count: Int): List<BookChapter> =

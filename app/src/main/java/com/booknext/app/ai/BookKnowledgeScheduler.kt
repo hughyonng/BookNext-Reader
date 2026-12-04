@@ -34,16 +34,16 @@ import javax.inject.Singleton
  * 做法和双语翻译队列的 workerGeneration（见 [com.booknext.app.ui.reader.epub.BilingualReader]）一样：
  * 每次 [start]/[cancel] 都给这本书翻一个新世代号，旧任务在每次写库前检查世代号有没有变，变了就直接
  * 放弃、不再落库，也不再更新进度（反正这本书的进度条目已经被新一轮的 [start] 整个换掉了）。
+ *
+ * 线程安全：[start]/[cancel] 几乎肯定从调用方（ViewModel）的主线程调，但 [run] 跑在
+ * [Dispatchers.Default]；普通 HashMap 跨线程读写没有内存可见性保证，[generations]/[jobs] 改用
+ * [ConcurrentHashMap]，让 [run] 里的 isCurrent() 能可靠地读到其他线程最近一次的写入。
  */
 @Singleton
 class BookKnowledgeScheduler @Inject constructor(
     private val repository: ChapterKnowledgeRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
- *
- * \u7ebf\u7a0b\u5b89\u5168\uff1a[start]/[cancel] \u51e0\u4e4e\u80af\u5b9a\u4ece\u8c03\u7528\u65b9\uff08ViewModel\uff09\u7684\u4e3b\u7ebf\u7a0b\u8c03\uff0c\u4f46 [run] \u8dd1\u5728
- * [Dispatchers.Default]\uff1b\u666e\u901a HashMap \u8de8\u7ebf\u7a0b\u8bfb\u5199\u6ca1\u6709\u5185\u5b58\u53ef\u89c1\u6027\u4fdd\u8bc1\uff0c[generations]/[jobs] \u6539\u7528
- * [ConcurrentHashMap]\uff0c\u8ba9 [run] \u91cc\u7684 isCurrent() \u80fd\u53ef\u9760\u5730\u8bfb\u5230\u5176\u4ed6\u7ebf\u7a0b\u6700\u8fd1\u4e00\u6b21\u7684\u5199\u5165\u3002
     private val jobs = ConcurrentHashMap<String, Job>()
     private val generations = ConcurrentHashMap<String, Long>()
     private val _progress = MutableStateFlow<Map<String, KnowledgeBuildProgress>>(emptyMap())

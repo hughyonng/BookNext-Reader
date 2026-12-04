@@ -455,7 +455,6 @@ private fun JumpToChapterDialog(
             }
         },
         confirmButton = {
-            // n!! \u6362\u6210\u5b89\u5168\u8c03\u7528\u94fe\uff1a\u4e0d\u518d\u4f9d\u8d56 enabled=valid \u8fd9\u4e2a\u5916\u90e8\u6761\u4ef6\u6765\u4fdd\u8bc1 n \u975e\u7a7a\uff0c\u4ee5\u540e\u6539 valid \u7684\u5224\u65ad\u6761\u4ef6\u4e5f\u4e0d\u4f1a\u7559\u4e0b\u7a7a\u6307\u9488\u98ce\u9669
             TextButton(onClick = { n?.let { idx -> tocEntries.getOrNull(idx - 1)?.let { onJump(it.index) } } }, enabled = valid) {
                 Text("跳转")
             }

@@ -33,9 +33,10 @@ class SpoilerGuardTest {
 
     @Test
     fun sortsByFirstAppearanceChapterAscending() {
-        val entities = listOf(e("甲", 10), e("乙", 3))
-        val result = SpoilerGuard.unreadMentions("甲和乙都出现在答案里", entities, readChapter = 1)
-        assertEquals(listOf("乙", "甲"), result)
+        // 用两字名字——单字名字（像下面skips测试里的"他"）会被过滤规则挡住，不能用来测排序
+        val entities = listOf(e("甲方", 10), e("乙方", 3))
+        val result = SpoilerGuard.unreadMentions("甲方和乙方都出现在答案里", entities, readChapter = 1)
+        assertEquals(listOf("乙方", "甲方"), result)
     }
 
     @Test

@@ -268,7 +268,9 @@ class AiBookViewModel @Inject constructor(
             else excerpts.take(3).mapIndexed { i, p -> citeOf(i + 1, p) }
             // B8：防剧透加强——引用检查 + 未读人名地名自动标注，都只在开着防剧透时才有意义
             val bid = bookKey()
-            val unread = if (guard && bid.isNotBlank()) SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), snap.pos.chapter) else emptyList()
+            // knownEntities() 要对人物+地点表分别分组/排序/合并，超长篇书这个表可能有几千行；
+            // 和 withContext(Dispatchers.Default) 包住的其它全书扫描（见上面 excerpts 那段注释）同理，不能放主线程
+            val unread = if (guard && bid.isNotBlank()) withContext(Dispatchers.Default) { SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), snap.pos.chapter) } else emptyList()
             val uncited = guard && excerpts.isNotEmpty() && cited.isEmpty()
             val f = failed
             update(idx) { copy(loading = false, error = f?.message, cites = refs, citesAreRefs = cited.isEmpty(),
@@ -364,8 +366,9 @@ class AiBookViewModel @Inject constructor(
             }
             val f = failed
             val answer = sb.toString()
-            // B8：章节工具同样可能被模型自己的预训练知识带出还没读到的名字，用同一套扫描
-            val unread = if (guard && bid.isNotBlank() && answer.isNotBlank()) SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), pos.chapter) else emptyList()
+            // B8：章节工具同样可能被模型自己的预训练知识带出还没读到的名字，用同一套扫描；
+            // 同上，knownEntities() 超长篇可能有几千行，不能放主线程
+            val unread = if (guard && bid.isNotBlank() && answer.isNotBlank()) withContext(Dispatchers.Default) { SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), pos.chapter) } else emptyList()
             setTool(tool) { copy(loading = false, error = f?.message, unreadMentions = unread) }
             if (f == null && sb.isNotBlank()) cache.put(key, "tool", sb.toString())
         }

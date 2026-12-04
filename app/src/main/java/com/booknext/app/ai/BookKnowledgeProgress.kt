@@ -10,8 +10,10 @@ enum class KnowledgeBuildPhase {
     LAYERS,
     /** 全部做完 */
     DONE,
-    /** 某一次调用失败，整个任务停在这里（不自动重试——重试策略是 B2/B5 各自调用内部的事，
-     *  调用本身失败说明那一层已经重试过还是不行，继续往下跑只会越跑越乱） */
+    /** 2026-12-05 A7 复核修复：连续失败次数超过上限（见 [BookKnowledgeScheduler] 的
+     *  `MAX_CONSECUTIVE_FAILURES`），整个任务才会真的停在这里——单次、偶发的失败不再让整本书停摆，
+     *  会记一笔（[KnowledgeBuildProgress.failedChapters]）后继续跑后面的章节，用户可以之后单独重试
+     *  失败的章节（[com.booknext.app.data.repository.ChapterKnowledgeRepository.resetChapterStatus]）。 */
     FAILED,
 }
 
@@ -29,12 +31,19 @@ data class KnowledgeBuildProgress(
     val totalLayers: Int = 0,
     val doneLayers: Int = 0,
     val errorMessage: String? = null,
+    /** 2026-12-05 A7 复核修复新增：这一轮里累计失败（但没有导致整体停摆）的章节数——单次失败不再
+     * 整本书停摆，这个数字让用户/排障者能看到"有多少章还没整理好、可能需要手动重试" */
+    val failedChapters: Int = 0,
 )
 
 /**
  * B6：进度文案（计划书 17.2 原文："常规书文案'正在整理，马上完成'，超长篇'已整理到第N章'进度式"）。
  * 中篇归并到和超长篇同一档进度式文案——中篇也可能有大几十到接近 300 章，看具体数字比看一句
  * "马上完成"更有用；真正几秒就能跑完、"马上完成"这句话不会说谎的只有常规书（<=50 章）。
+ *
+ * 2026-12-05 A7 复核修复：原来超长篇文案是"已整理到第N章"，隐含"按顺序整理、N是当前进度边界"的意思——
+ * 现在调度器改成锚点优先顺序遍历（见 [AnchorOrder]），章节是跳着完成的，不再有"整理到第N章"这种
+ * 连续边界概念，文案改成"已整理 N 章（共M章）"这种纯计数表述，不再暗示顺序。
  */
 object KnowledgeBuildProgressText {
     fun describe(progress: KnowledgeBuildProgress): String = when (progress.phase) {
@@ -43,7 +52,10 @@ object KnowledgeBuildProgressText {
         KnowledgeBuildPhase.FAILED -> "整理失败：${progress.errorMessage?.ifBlank { null } ?: "未知原因"}"
         KnowledgeBuildPhase.CHAPTERS ->
             if (progress.scale == BookScale.REGULAR) "正在整理，马上完成"
-            else "已整理到第${progress.doneChapters}章（共${progress.totalChapters}章）"
+            else buildString {
+                append("已整理 ${progress.doneChapters} 章（共${progress.totalChapters}章）")
+                if (progress.failedChapters > 0) append("，其中 ${progress.failedChapters} 章失败待重试")
+            }
         KnowledgeBuildPhase.LAYERS ->
             if (progress.scale == BookScale.REGULAR) "正在整理，马上完成"
             else "正在生成分层摘要（${progress.doneLayers}/${progress.totalLayers}）"

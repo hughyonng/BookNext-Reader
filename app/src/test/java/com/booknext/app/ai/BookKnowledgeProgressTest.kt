@@ -16,14 +16,15 @@ class BookKnowledgeProgressTest {
     }
 
     @Test fun epicBookShowsChapterProgressNumbers() {
+        // 2026-12-05 调度器改成锚点优先顺序后，文案不再暗示"整理到第N章"这种连续顺序边界
         val p = KnowledgeBuildProgress("b1", BookScale.EPIC, KnowledgeBuildPhase.CHAPTERS, 2443, 707)
-        assertEquals("已整理到第707章（共2443章）", KnowledgeBuildProgressText.describe(p))
+        assertEquals("已整理 707 章（共2443章）", KnowledgeBuildProgressText.describe(p))
     }
 
     @Test fun mediumBookDuringChaptersAlsoShowsProgressNumbers() {
-        // 中篇归并到进度式文案这一档——理由见 KnowledgeBuildProgressText 类注释
+        // 中篇归并到和超长篇同一档进度式文案——理由见 KnowledgeBuildProgressText 类注释
         val p = KnowledgeBuildProgress("b1", BookScale.MEDIUM, KnowledgeBuildPhase.CHAPTERS, 200, 50)
-        assertEquals("已整理到第50章（共200章）", KnowledgeBuildProgressText.describe(p))
+        assertEquals("已整理 50 章（共200章）", KnowledgeBuildProgressText.describe(p))
     }
 
     @Test fun epicBookDuringLayersShowsLayerProgress() {
@@ -55,6 +56,24 @@ class BookKnowledgeProgressTest {
     @Test fun idleShowsEmptyText() {
         val p = KnowledgeBuildProgress("b1", BookScale.REGULAR)
         assertEquals("", KnowledgeBuildProgressText.describe(p))
+    }
+
+    // ── 2026-12-05 A7 复核修复新增：failedChapters 在文案里的呈现 ──
+
+    @Test fun chaptersPhaseWithFailedChaptersAppendsNote() {
+        val p = KnowledgeBuildProgress("b1", BookScale.EPIC, KnowledgeBuildPhase.CHAPTERS, 2443, 707, failedChapters = 3)
+        assertEquals("已整理 707 章（共2443章），其中 3 章失败待重试", KnowledgeBuildProgressText.describe(p))
+    }
+
+    @Test fun chaptersPhaseWithoutFailedChaptersOmitsNote() {
+        val p = KnowledgeBuildProgress("b1", BookScale.EPIC, KnowledgeBuildPhase.CHAPTERS, 2443, 707, failedChapters = 0)
+        assertFalse(KnowledgeBuildProgressText.describe(p).contains("失败待重试"))
+    }
+
+    @Test fun regularBookIgnoresFailedChaptersInText() {
+        // 常规书"马上完成"这句话是固定的，不受 failedChapters 影响（否则和原来的简单文案矛盾）
+        val p = KnowledgeBuildProgress("b1", BookScale.REGULAR, KnowledgeBuildPhase.CHAPTERS, 30, 12, failedChapters = 2)
+        assertEquals("正在整理，马上完成", KnowledgeBuildProgressText.describe(p))
     }
 
     // ── KnowledgeBuildEstimate ──

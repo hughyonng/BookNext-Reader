@@ -76,6 +76,19 @@ android {
     }
 
     signingConfigs {
+        // 2026-12-05 排查记录：测试版（debug）原来没有显式配置签名，用 Gradle 默认行为——
+        // 去读本机 ~/.android/debug.keystore，不存在就当场生成新的。GitHub Actions 每次都是
+        // 全新虚拟机，这个文件永远不存在，于是每次 CI 构建出来的测试版签名都不一样，装在真机上
+        // 时后一个版本会被系统当成"签名冲突"拒绝覆盖安装（不是真的有残留软件没卸干净）。
+        // 改成固定读仓库里提交的 keystores/booknext-debug.p12（详见同目录 README.md），
+        // 以后随便构建多少次签名都一致。
+        getByName("debug") {
+            storeFile = file("$rootDir/keystores/booknext-debug.p12")
+            storeType = "pkcs12"
+            keyAlias = "booknextdebugkey"
+            storePassword = "booknext-debug"
+            keyPassword = "booknext-debug"
+        }
         create("release") {
             if (ksFile != null) {
                 storeFile = file(ksFile)

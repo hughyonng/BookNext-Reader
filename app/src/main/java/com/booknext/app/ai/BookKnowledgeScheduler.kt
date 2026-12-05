@@ -53,6 +53,19 @@ import javax.inject.Singleton
  * - **持久化重试，不再整本停摆**：单次章节调用失败只记一笔（[ChapterKnowledgeRepository.recordChapterFailure]）
  *   就继续跑后面的章节；只有连续失败次数达到 [MAX_CONSECUTIVE_FAILURES]（怀疑是系统性问题，比如
  *   网络整体断了）才真的让整个任务停下来标 FAILED。
+ *
+ * 2026-12-05 第三轮复核修复新增（优先级1 续）：B10 实测发现"同一阅读位置连续提问"时，自愈重启
+ * 永久停摆——根因是旧版靠"阅读位置是否等于上次开工锚点"这个一次性标记判断要不要重启，而
+ * [pauseForUserRequest] 取消时会把 [_progress] 里这本书的条目直接删掉（见 [cancel]），调用方
+ * 没法再从进度条目里读到"这本书是不是已经做完了"。现在把判断权整个搬进调度器本身：
+ * [hasRemainingWork] 直接查数据库（不受进度条目被清空影响）判断是否真的还有活要做；
+ * [shouldAutoResume] 把"没在跑 + 确实还有活 + 不在失败冷却期内"三个条件合在一起，调用方
+ * （[com.booknext.app.ui.reader.AiBookViewModel]）不用再比较阅读位置，拆成的两个触发点
+ * （用户请求结束后 / 阅读章节号变化后）都直接问这一个函数就行。[lastFailureAt] 记录每本书最近一次
+ * 整本任务停摆（FAILED）的时间——不被 [cancel]/[pauseForUserRequest] 清空（它们只清 [_progress]），
+ * 冷却期内自动重启会被 [shouldAutoResume] 挡住，避免连续失败（比如模型没配置好）时每次用户动一下
+ * 就重新撞一次同样的错误；用户显式触发的开工（[start] 本身）不受冷却限制，调用 [start] 会顺手清掉
+ * 这本书的冷却记录，当作一次全新的尝试。
  */
 @Singleton
 class BookKnowledgeScheduler @Inject constructor(
@@ -67,6 +80,11 @@ class BookKnowledgeScheduler @Inject constructor(
     /** 全局只允许一本书的后台知识库任务在跑；记录的是"当前占用这个资格的 bookId"，不是任务本身 */
     private val activeBookId = AtomicReference<String?>(null)
 
+    /** 2026-12-05 第三轮复核修复新增：每本书最近一次整本任务因连续失败而停摆（FAILED）的时间戳——
+     * 独立于 [_progress]，不会被 [cancel]/[pauseForUserRequest] 清空，专门用来挡住失败冷却期内的
+     * 自动重启（见类注释）。 */
+    private val lastFailureAt = ConcurrentHashMap<String, Long>()
+
     fun progressFor(bookId: String): KnowledgeBuildProgress? = _progress.value[bookId]
 
     fun isRunning(bookId: String): Boolean = jobs[bookId]?.isActive == true
@@ -74,6 +92,34 @@ class BookKnowledgeScheduler @Inject constructor(
     /** 在线引擎开工前先看一眼要新抽取多少章——给确认对话框用的数字，不触发任何调用。 */
     suspend fun pendingChapterCount(bookId: String, totalChapters: Int): Int =
         KnowledgeBuildEstimate.pendingChapters(totalChapters, repository.completedChapterIndices(bookId).size)
+
+    /**
+     * 2026-12-05 第三轮复核修复新增：这本书是不是确实还有活要做——直接查数据库（章节知识抽取状态表
+     * + 分层摘要的"还没生成过的层"），不受 [_progress] 进度条目是否存在/是否被清空影响。
+     * 已经全部完成（章节都抽完 + 该生成的层都生成了）才返回 false。
+     */
+    suspend fun hasRemainingWork(bookId: String, chapters: List<BookChapter>, scale: BookScale): Boolean {
+        if (bookId.isBlank() || chapters.isEmpty()) return false
+        val completed = repository.completedChapterIndices(bookId)
+        if (completed.size < chapters.size) return true
+        return repository.pendingLayers(bookId, scale, chapters.size).isNotEmpty()
+    }
+
+    /** 这本书是否还处于"最近一次连续失败停摆"的冷却期内——冷却期内不自动重启，避免反复撞同一个错误 */
+    fun isInFailureCooldown(bookId: String): Boolean =
+        lastFailureAt[bookId]?.let { System.currentTimeMillis() - it < FAILURE_COOLDOWN_MS } == true
+
+    /**
+     * 2026-12-05 第三轮复核修复新增：自动恢复场景（问完问题/用完工具之后、阅读章节号变化之后）
+     * 统一的判断入口——调用方不用再比较阅读位置或猜进度条目的阶段，只要满足"没在跑 + 确实还有活
+     * 没做完 + 不在失败冷却期"就可以重新 [start]。
+     */
+    suspend fun shouldAutoResume(bookId: String, chapters: List<BookChapter>, scale: BookScale): Boolean {
+        if (bookId.isBlank() || chapters.isEmpty()) return false
+        if (isRunning(bookId)) return false
+        if (isInFailureCooldown(bookId)) return false
+        return hasRemainingWork(bookId, chapters, scale)
+    }
 
     /**
      * 开工。已经在跑同一本书会先取消旧任务再重新开始（防止并发跑两份、材料和缓存被互相打乱）；
@@ -84,6 +130,9 @@ class BookKnowledgeScheduler @Inject constructor(
      * 传 [LayerSummarizer.FEATURE] 时用于分层摘要，调用方通常就是
      * `{ feature -> engine.chat(src, feature = feature, bookKey = bookId) }`，这样 A1 网关两段
      * 调用都能按场景正确记录。
+     * 2026-12-05 第三轮复核修复：这是一次明确的"开工决定"（不管是用户点了"现在建"、还是
+     * [shouldAutoResume] 已经判断过确实该重启），不受失败冷却限制——调用这个函数时顺手清掉这本书
+     * 的冷却记录，当作一次全新的尝试，避免上一轮失败的时间戳一直挡住以后所有的开工。
      */
     fun start(
         bookId: String,
@@ -95,6 +144,7 @@ class BookKnowledgeScheduler @Inject constructor(
         generatorFor: (String) -> TextGenerator,
     ) {
         if (bookId.isBlank() || chapters.isEmpty()) return
+        lastFailureAt.remove(bookId)
         val prevActive = activeBookId.getAndSet(bookId)
         if (prevActive != null && prevActive != bookId) {
             jobs[prevActive]?.cancel()
@@ -182,6 +232,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 consecutiveFailures++
                 updateProgress(bookId) { it.copy(failedChapters = failedCount, errorMessage = result.errorMessage) }
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    lastFailureAt[bookId] = System.currentTimeMillis()
                     updateProgress(bookId) { it.copy(phase = KnowledgeBuildPhase.FAILED) }
                     return
                 }
@@ -217,6 +268,7 @@ class BookKnowledgeScheduler @Inject constructor(
             val result = LayerSummarizer.summarize(layerGenerator, title, author, rangeLabel, materials)
             if (!isCurrent()) return
             if (result.failed) {
+                lastFailureAt[bookId] = System.currentTimeMillis()
                 updateProgress(bookId) { it.copy(phase = KnowledgeBuildPhase.FAILED, errorMessage = result.errorMessage) }
                 return
             }
@@ -243,5 +295,10 @@ class BookKnowledgeScheduler @Inject constructor(
         /** 连续失败多少次才判定为系统性问题（比如网络整体断了），让整个任务真的停下来——
          * 单次、偶发的失败不会走到这里，会被记一笔之后继续跑下一章 */
         const val MAX_CONSECUTIVE_FAILURES = 3
+
+        /** 2026-12-05 第三轮复核修复新增：整本任务停摆（FAILED）后的冷却时长——冷却期内
+         * [shouldAutoResume] 会拒绝自动重启，避免用户每问一次问题/翻一次页就重新撞一次同样的错误；
+         * 用户显式触发的开工（直接调 [start]）不受这个限制。 */
+        const val FAILURE_COOLDOWN_MS = 30_000L
     }
 }

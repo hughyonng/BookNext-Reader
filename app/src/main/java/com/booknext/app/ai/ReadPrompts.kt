@@ -177,18 +177,40 @@ object ReadPrompts {
         excerpts: List<Passage>,
         history: List<Pair<String, String>>,
         spoilerGuard: Boolean,
-        /** 2026-12-05 A7 复核修复新增（P2）：问题被判定为"整体性问题"时，从知识库拼来的辅助材料
-         * （分层摘要/前情提要文字，见 AskIntent.Route.OVERVIEW）；不传就是空列表，和之前行为完全一致 */
+        /** 2026-12-05 A7 复核修复新增（P2）：问题被判定为"整体性问题"/"范围型问题"时，从知识库拼来的
+         * 辅助材料（分层摘要/前情提要文字，或范围内的逐章摘要）；不传就是空列表，和之前行为完全一致 */
         knowledgeContext: List<String> = emptyList(),
+        /** 2026-12-05 第三轮复核修复新增（漏项一）：[knowledgeContext] 的覆盖范围说明，例如
+         * "基于已整理的第1~2章"——之前 KnowledgeCoverage.evaluate 算出来的这句话被直接扔掉了，
+         * 没有告诉模型知识库材料覆盖到哪里，模型因此可能把"只有前两章的摘要"误当成"全书材料"
+         * 一样使用。非空时会拼进【已整理的全书材料】标题里，强制模型看到覆盖边界。 */
+        knowledgeCoverageNote: String = "",
+        /** 2026-12-05 第三轮复核修复新增（漏项一）：问题看起来需要通览全书才能回答（人物一生、
+         * 最终结局等），但知识库覆盖判定不够时置 true——不是直接拒答，而是在系统提示词里明确要求
+         * 模型不能假装已经读完全书，涉及需要全书视角的结论必须说明信息不足。 */
+        overviewInsufficientCoverage: Boolean = false,
     ): List<ChatMessage> {
         val sys = buildString {
             append(SYS)
             append("\n你会收到从书里检索出来的【原文摘录】，每段前面有编号。请只根据摘录和对话回答问题；")
             append("引用某段时在句末用方括号标出编号，例如 [2]，可以标多个 [1][3]；")
-            append("摘录里找不到答案时直接说「书里")
-            if (spoilerGuard) append("（你已读的部分）")
-            append("没有提到」，再给出一般性的说明，并标明那是书外的常识。")
-            if (spoilerGuard) append("用户只读到摘录所在的位置，绝对不要提后面的情节或结论。")
+            if (spoilerGuard) {
+                // 2026-12-05 第三轮复核修复（漏项二）：防剧透开启时绝对禁止自动用书外常识/预训练印象
+                // 补答案——这正是南宫婉、厉飞雨被模型凭错误常识编造身份和结局的入口，旧版"再给出一般性
+                // 说明，并标明那是书外的常识"这句话不分防剧透开没开都生效，没有守住这个边界。
+                append("摘录里找不到答案时直接说「书里（你已读的部分）没有提到」，禁止用书外知识、预训练常识")
+                append("或你自己对这本书的既有印象去补充或猜测——这是小说类内容，防剧透开着时任何补充都可能")
+                append("提前泄露后续情节。只有用户明确要求「用书外知识回答」时才可以回答书外内容，并且要清楚")
+                append("标明那是书外内容，不能和书里的内容混在一段里。用户只读到摘录所在的位置，绝对不要提")
+                append("后面的情节或结论。")
+            } else {
+                append("摘录里找不到答案时直接说「书里没有提到」，再给出一般性的说明，并标明那是书外的常识。")
+            }
+            if (overviewInsufficientCoverage) {
+                append("\n这个问题看起来需要通览全书才能回答，但知识库目前覆盖范围不够（见下面的覆盖范围说明，")
+                append("如果没有就是还没整理到当前阅读位置附近）。不要假装已经读完全书，涉及最终结局、人物最终")
+                append("命运等需要全书视角才能下结论的内容时，必须明确说明信息不足，不能给出确定性答案。")
+            }
         }
         val msgs = ArrayList<ChatMessage>()
         msgs.add(ChatMessage("system", sys))
@@ -199,7 +221,9 @@ object ReadPrompts {
         val user = buildString {
             bookHeader(title, author, "")
             if (knowledgeContext.isNotEmpty()) {
-                append("\n【已整理的全书材料】（这是程序整理好的逐章摘要，不是原文逐字逐句，回答时可以参考但不要当成原文引用）\n")
+                append("\n【已整理的全书材料")
+                if (knowledgeCoverageNote.isNotBlank()) append("，$knowledgeCoverageNote")
+                append("】（这是程序整理好的逐章摘要，不是原文逐字逐句，回答时可以参考但不要当成原文引用）\n")
                 knowledgeContext.forEach { append(it.trim()).append("\n\n") }
             }
             if (excerpts.isEmpty()) append("\n【原文摘录】\n（没有检索到相关段落）\n")

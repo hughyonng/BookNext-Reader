@@ -5,6 +5,7 @@ import android.net.Uri
 import com.booknext.app.ai.DiagnosticsExport
 import com.booknext.app.ai.RequestLog
 import com.booknext.app.data.local.db.BookDao
+import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ class DiagnosticsExportService @Inject constructor(
     @ApplicationContext private val ctx: Context,
     private val bookDao: BookDao,
     private val chapterKnowledge: ChapterKnowledgeRepository,
+    private val chapterRepository: ChapterRepository,
 ) {
     data class Summary(val books: Int, val chapters: Int, val requests: Int)
 
@@ -43,6 +45,9 @@ class DiagnosticsExportService @Inject constructor(
                 author = b.author,
                 statuses = chapterKnowledge.statusesFor(b.bookId),
                 revision = chapterKnowledge.revisionFor(b.bookId),
+                // 2026-12-05 第三轮复核修复新增：异常章节检测顺带补一次——这样"打开诊断时"也能
+                // 看到旧书的检测结果，不用非得重新打开那本书的阅读页才能触发
+                abnormalChapters = ChapterRepository.findAbnormalChapters(chapterRepository.chaptersFor(b.bookId)),
             )
         }
         val requestLog = RequestLog.recent()

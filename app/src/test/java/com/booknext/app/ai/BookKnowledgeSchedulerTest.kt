@@ -506,4 +506,97 @@ class BookKnowledgeSchedulerTest {
         assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
         assertEquals(9, finished.continuousCoverageEnd) // 全部跑完后，连续覆盖到最后一章
     }
+
+    // ── 2026-12-05 第三轮复核修复新增：hasRemainingWork / shouldAutoResume / 失败冷却 ──
+    // B10 验收实测发现：同一阅读位置连续提问时，旧版"位置是否等于上次开工锚点"判断让自愈重启永久
+    // 停摆。新判断权完全交给调度器直接查数据库，不受进度条目被 cancel()/pauseForUserRequest() 清空影响。
+
+    @Test fun hasRemainingWorkIsTrueForFreshBook() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        assertTrue(runBlocking { scheduler.hasRemainingWork("book1", chapters(5), BookScale.REGULAR) })
+    }
+
+    @Test fun hasRemainingWorkIsFalseAfterAllChaptersDoneForRegularBook() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { ScriptedGenerator("本机", "摘要") }
+        awaitFinished(scheduler, "book1")
+        // 任务跑完后进度条目还在（DONE），但即便被 cancel() 清空进度条目，hasRemainingWork 直接查数据库，
+        // 不受影响
+        scheduler.cancel("book1")
+        assertFalse(runBlocking { scheduler.hasRemainingWork("book1", chapters(3), BookScale.REGULAR) })
+    }
+
+    @Test fun hasRemainingWorkIsTrueWhenMoreChaptersAddedAfterCompletion() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { ScriptedGenerator("本机", "摘要") }
+        awaitFinished(scheduler, "book1")
+        // 用户继续往后读，章节数变多——旧的3章已完成，但新增的2章还没做
+        assertTrue(runBlocking { scheduler.hasRemainingWork("book1", chapters(5), BookScale.REGULAR) })
+    }
+
+    @Test fun shouldAutoResumeFalseWhileRunning() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val slowGen = object : TextGenerator {
+            override val label = "慢"
+            override val cacheTag = "fake/slow"
+            override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+                delay(300)
+                emit(AiChunk.Text("SUMMARY: 摘要\nCHARS: 无"))
+                emit(AiChunk.Done)
+            }
+        }
+        scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { slowGen }
+        assertFalse(runBlocking { scheduler.shouldAutoResume("book1", chapters(3), BookScale.REGULAR) })
+    }
+
+    @Test fun shouldAutoResumeTrueAfterPauseForUserRequestWithRemainingWork() {
+        // 这是 B10 实测 bug 的核心场景：用户问完问题后 pauseForUserRequest 取消了任务（清空进度条目），
+        // 调用方不该再比较阅读位置，应该直接问 shouldAutoResume——确实还有活没做完，应该返回 true
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val slowGen = object : TextGenerator {
+            override val label = "慢"
+            override val cacheTag = "fake/slow"
+            override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = flow {
+                delay(300)
+                emit(AiChunk.Text("SUMMARY: 摘要\nCHARS: 无"))
+                emit(AiChunk.Done)
+            }
+        }
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { slowGen }
+        scheduler.pauseForUserRequest("book1")
+        assertNull(scheduler.progressFor("book1")) // 进度条目确实被清空了
+        assertTrue(runBlocking { scheduler.shouldAutoResume("book1", chapters(5), BookScale.REGULAR) })
+    }
+
+    @Test fun shouldAutoResumeFalseWhenBookAlreadyFullyDone() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        scheduler.start("book1", "测试书", "作者", chapters(3), BookScale.REGULAR) { ScriptedGenerator("本机", "摘要") }
+        awaitFinished(scheduler, "book1")
+        assertFalse(runBlocking { scheduler.shouldAutoResume("book1", chapters(3), BookScale.REGULAR) })
+    }
+
+    @Test fun failureCooldownBlocksAutoResumeButNotExplicitStart() {
+        val (repo, _, _) = newRepository()
+        val scheduler = BookKnowledgeScheduler(repo)
+        val chapterGen = ScriptedGenerator("本机", "摘要", failOnCalls = setOf(1, 2, 3)) // 连续失败触发整本停摆
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { chapterGen }
+        val finished = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.FAILED, finished.phase)
+
+        assertTrue(scheduler.isInFailureCooldown("book1"))
+        assertFalse(runBlocking { scheduler.shouldAutoResume("book1", chapters(5), BookScale.REGULAR) })
+
+        // 用户显式触发的开工（直接调 start，不经过 shouldAutoResume）不受冷却限制——换个不会失败的生成器重开，
+        // 应该能正常跑完，并且这次重开本身会清掉冷却记录
+        scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { ScriptedGenerator("本机", "重试后摘要") }
+        val retried = awaitFinished(scheduler, "book1")
+        assertEquals(KnowledgeBuildPhase.DONE, retried.phase)
+        assertFalse(scheduler.isInFailureCooldown("book1"))
+    }
 }

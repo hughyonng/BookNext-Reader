@@ -154,6 +154,92 @@ class BookCorpusTest {
         assertFalse(BookCorpus.isChapterTitleLine("一、开篇"))
         assertFalse(BookCorpus.isChapterTitleLine(""))
     }
+
+    // ── 2026-12-05 第三轮复核修复新增：章节标题反查真实下标 + 位置型定位的就近回退 ──
+
+    @Test fun chineseNumeralParsesCommonForms() {
+        assertEquals(15, ChineseNumeral.parse("十五"))
+        assertEquals(23, ChineseNumeral.parse("二十三"))
+        assertEquals(1999, ChineseNumeral.parse("一千九百九十九"))
+        assertEquals(1500, ChineseNumeral.parse("一千五百"))
+        assertEquals(117, ChineseNumeral.parse("一百十七"))
+        assertEquals(107, ChineseNumeral.parse("107"))
+        assertEquals(0, ChineseNumeral.parse("零"))
+        assertEquals(null, ChineseNumeral.parse(""))
+        assertEquals(null, ChineseNumeral.parse("abc"))
+    }
+
+    @Test fun parseChapterTitleNumberHandlesArabicAndChinese() {
+        assertEquals(107, BookCorpus.parseChapterTitleNumber("第107章 风起"))
+        assertEquals(1999, BookCorpus.parseChapterTitleNumber("第一千九百九十九章"))
+        assertEquals(23, BookCorpus.parseChapterTitleNumber("第二十三回"))
+        assertEquals(null, BookCorpus.parseChapterTitleNumber("序章"))
+        assertEquals(null, BookCorpus.parseChapterTitleNumber("风起云涌"))
+    }
+
+    @Test fun findChapterIndexByNumberPrefersTitleParseOverPositionalGuess() {
+        // 真实案例：基督山伯爵因为前面插了扉页/版权页，"第一章"的下标是4不是0，偏移量还随章节递增
+        val chapters = listOf(
+            BookChapter(0, "扉页", ""), BookChapter(1, "版权页", ""), BookChapter(2, "译者序", ""), BookChapter(3, "目录", ""),
+            BookChapter(4, "第一章 马赛来客", ""), BookChapter(5, "第二章 父与子", ""),
+        )
+        assertEquals(4, BookCorpus.findChapterIndexByNumber(chapters, 1))
+        assertEquals(5, BookCorpus.findChapterIndexByNumber(chapters, 2))
+        assertEquals(null, BookCorpus.findChapterIndexByNumber(chapters, 99))
+    }
+
+    @Test fun isThinOrNonContentDetectsEmptyShortAndNonContentTitles() {
+        val thin = listOf(Passage(0, 0, "第一章", 0, "字".repeat(50), 50))
+        assertTrue(BookCorpus.isThinOrNonContent(thin, "第一章"))
+        assertTrue(BookCorpus.isThinOrNonContent(emptyList(), "第一章"))
+        val thick = listOf(Passage(0, 0, "第一章", 0, "字".repeat(400), 400))
+        assertFalse(BookCorpus.isThinOrNonContent(thick, "第一章"))
+        // 内容本身足够长，但标题是非正文板块——译后记这个真实案例（基督山伯爵"结局有何不同"误取到这里）
+        assertTrue(BookCorpus.isThinOrNonContent(thick, "译后记"))
+        assertTrue(BookCorpus.isThinOrNonContent(thick, "版权声明"))
+        assertTrue(BookCorpus.isThinOrNonContent(thick, "附录一"))
+    }
+
+    @Test fun chapterMaterialWithFallbackReturnsTargetWhenItHasContent() {
+        val chapters = (0..5).map { BookChapter(it, "第${it + 1}章", "正文".repeat(200)) }
+        val ps = BookCorpus.split(chapters)
+        val m = BookCorpus.chapterMaterialWithFallback(ps, chapters, 2, BookCorpus.RetreatDirection.DECREASING_ONLY, null, 4000)
+        assertNotNull(m)
+        assertTrue(m!!.all { it.chapter == 2 })
+    }
+
+    @Test fun chapterMaterialWithFallbackRetreatsWhenTargetIsThin() {
+        // 第3章（下标2）是空的版权页性质章节，往前退应该找到第2章（下标1）
+        val chapters = listOf(
+            BookChapter(0, "第一章", "正文".repeat(200)),
+            BookChapter(1, "第二章", "正文".repeat(200)),
+            BookChapter(2, "版权声明", ""),
+        )
+        val ps = BookCorpus.split(chapters)
+        val m = BookCorpus.chapterMaterialWithFallback(ps, chapters, 2, BookCorpus.RetreatDirection.DECREASING_ONLY, null, 4000)
+        assertNotNull(m)
+        assertTrue(m!!.all { it.chapter == 1 })
+    }
+
+    @Test fun chapterMaterialWithFallbackRespectsGuardLimit() {
+        // 防剧透：已读到第1章（下标0），目标在第3章（下标2）且是薄内容——往后找不能越过 guardLimit
+        val chapters = listOf(
+            BookChapter(0, "第一章", "正文".repeat(200)),
+            BookChapter(1, "第二章", ""),
+            BookChapter(2, "第三章", "正文".repeat(200)),
+        )
+        val ps = BookCorpus.split(chapters)
+        val m = BookCorpus.chapterMaterialWithFallback(ps, chapters, 1, BookCorpus.RetreatDirection.INCREASING_ONLY, 0, 4000)
+        assertNull(m) // 第三章内容虽然够，但越过了已读边界（guardLimit=0），不能用
+    }
+
+    @Test fun chapterMaterialWithFallbackReturnsNullWhenRadiusExhausted() {
+        // 全部章节都是薄内容，回退半径（5章）内找不到，应该返回 null 而不是拼出不相关的结果
+        val chapters = (0..3).map { BookChapter(it, "第${it + 1}章", "") }
+        val ps = BookCorpus.split(chapters)
+        val m = BookCorpus.chapterMaterialWithFallback(ps, chapters, 1, BookCorpus.RetreatDirection.DECREASING_THEN_INCREASING, null, 4000)
+        assertNull(m)
+    }
 }
 
 class AiCorpusTest {
@@ -287,6 +373,38 @@ class ReadPromptsTest {
         assertTrue(user.contains("已整理的全书材料"))
         assertTrue(user.contains("第一层综合摘要"))
         assertTrue(user.contains("第二层综合摘要"))
+    }
+
+    // ── 2026-12-05 第三轮复核修复新增：覆盖范围说明 + 全书性问题覆盖不足提示 + 防剧透禁止书外常识 ──
+
+    @Test fun askBookMessagesIncludesCoverageNoteWhenProvided() {
+        val m = ReadPrompts.askBookMessages("凡人修仙传", "忘语", "从头到尾讲了什么",
+            emptyList(), emptyList(), spoilerGuard = true, knowledgeContext = listOf("第一章摘要"),
+            knowledgeCoverageNote = "基于已整理的第1~2章")
+        val user = m.last().content
+        assertTrue(user.contains("基于已整理的第1~2章"))
+    }
+
+    @Test fun askBookMessagesWarnsModelWhenOverviewCoverageInsufficient() {
+        val m = ReadPrompts.askBookMessages("凡人修仙传", "忘语", "韩立最后的结局是什么",
+            emptyList(), emptyList(), spoilerGuard = true, overviewInsufficientCoverage = true)
+        assertTrue(m[0].content.contains("不能给出确定性答案"))
+    }
+
+    @Test fun askBookMessagesOmitsOverviewWarningByDefault() {
+        val m = ReadPrompts.askBookMessages("", "", "q", emptyList(), emptyList(), spoilerGuard = true)
+        assertFalse(m[0].content.contains("不能给出确定性答案"))
+    }
+
+    @Test fun askBookMessagesForbidsOutsideKnowledgeWhenSpoilerGuardOn() {
+        // 2026-12-05 第三轮复核修复（漏项二）：防剧透开启时绝对禁止书外常识补答案——这是南宫婉/厉飞雨
+        // 被模型凭预训练常识编造身份和结局的入口，旧版"再给出一般性说明，并标明那是书外的常识"不分
+        // 防剧透开没开都生效，没有守住这个边界
+        val guarded = ReadPrompts.askBookMessages("", "", "q", emptyList(), emptyList(), spoilerGuard = true)
+        assertTrue(guarded[0].content.contains("禁止用书外知识"))
+        assertFalse(guarded[0].content.contains("再给出一般性的说明，并标明那是书外的常识"))
+        val open = ReadPrompts.askBookMessages("", "", "q", emptyList(), emptyList(), spoilerGuard = false)
+        assertTrue(open[0].content.contains("再给出一般性的说明，并标明那是书外的常识"))
     }
 
     @Test fun toolMessagesIncludeMaterial() {

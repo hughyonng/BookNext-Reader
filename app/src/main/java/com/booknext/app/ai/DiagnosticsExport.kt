@@ -2,6 +2,8 @@ package com.booknext.app.ai
 
 import com.booknext.app.data.local.db.ChapterKnowledgeStatus
 import com.booknext.app.data.local.db.ChapterKnowledgeStatusEntity
+import com.booknext.app.data.repository.AbnormalChapter
+import com.booknext.app.data.repository.ChapterRepository
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +37,9 @@ object DiagnosticsExport {
         /** 这本书全部章节的知识库状态记录（未必覆盖到全书——没抽取过的章节不会出现在这里） */
         val statuses: List<ChapterKnowledgeStatusEntity>,
         val revision: Long,
+        /** 2026-12-05 第三轮复核修复新增：检测到的异常章节（疑似章节合并/切分异常），见
+         * [ChapterRepository.findAbnormalChapters]；不传就是空列表，和之前导出的报告格式兼容 */
+        val abnormalChapters: List<AbnormalChapter> = emptyList(),
     )
 
     private val FMT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
@@ -79,6 +84,15 @@ object DiagnosticsExport {
             }
             val lastUpdated = byChapter.maxOfOrNull { it.updatedAt }
             sb.append("最后更新时间：").append(lastUpdated?.let { FMT.format(Date(it)) } ?: "无").append("\n\n")
+            if (b.abnormalChapters.isNotEmpty()) {
+                sb.append("疑似章节合并/切分异常，具体原因待确认：\n")
+                b.abnormalChapters.forEach {
+                    sb.append("- 第${it.chapterIndex + 1}章「").append(it.title).append("」：")
+                        .append(it.charCount).append(" 字，是全书中位数（").append(it.medianCharCount)
+                        .append(" 字）的 ").append(String.format(Locale.CHINA, "%.1f", it.ratio)).append(" 倍\n")
+                }
+                sb.append('\n')
+            }
         }
 
         sb.append("## 最近 AI 请求记录（最多200条，按时间从早到晚）\n\n")

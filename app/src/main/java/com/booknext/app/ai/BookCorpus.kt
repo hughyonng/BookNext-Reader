@@ -34,6 +34,38 @@ data class Passage(
 data class ReadPos(val chapter: Int, val progression: Double)
 
 /**
+ * 把形如"一千九百九十九""一百十六""十五"这样的中文数字（限 0~9999，只用十/百/千组合，不含万/亿——
+ * 章节号基本不会超过这个范围）解析成整数；已经是纯阿拉伯数字直接转换；解析失败（不是合法写法）返回 null。
+ *
+ * 2026-12-05 第三轮复核修复新增：章节标题反查真实下标（[BookCorpus.findChapterIndexByNumber]）要用到
+ * ——很多书（含本轮三本测试书）的章节标题用的是中文数字（"第一千九百九十九章"），不是阿拉伯数字，
+ * 用户问"第1999章"时要能对上。
+ */
+object ChineseNumeral {
+    private val DIGITS = mapOf('零' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4, '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+    private val UNITS = mapOf('十' to 10, '百' to 100, '千' to 1000)
+
+    fun parse(text: String): Int? {
+        val t = text.trim()
+        if (t.isEmpty()) return null
+        if (t.all { it in '0'..'9' }) return t.toIntOrNull()
+        // "十"开头省略"一"的写法：十五 -> 一十五
+        val normalized = if (t[0] == '十') "一$t" else t
+        var total = 0
+        var current = 0
+        for (c in normalized) {
+            val d = DIGITS[c]
+            if (d != null) { current = d; continue }
+            val unit = UNITS[c] ?: return null
+            total += (if (current == 0) 1 else current) * unit
+            current = 0
+        }
+        total += current
+        return total.takeIf { it in 0..9999 }
+    }
+}
+
+/**
  * 「问这本书」和章节工具用的纯函数（可单元测试）：
  * 切段、判断是否已读（防剧透）、本地关键词检索（中文按两个字一组、外文按单词，BM25 打分）、按预算均匀取样。
  */
@@ -63,6 +95,24 @@ object BookCorpus {
 
     /** [line] 去掉首尾空白后是否像一行章节标题；外层自己再按长度等场景需要加别的过滤 */
     fun isChapterTitleLine(line: String): Boolean = CHAPTER_TITLE_REGEX.matches(line.trim())
+
+    /** 解析章节标题里"第N章/回/节"的数字部分（阿拉伯数字或中文数字都认），没有这种模式返回 null */
+    private val CHAPTER_NUMBER_REGEX = Regex("""第\s*([0-9〇一二三四五六七八九十百千两]+)\s*[章回节]""")
+
+    fun parseChapterTitleNumber(title: String): Int? {
+        val raw = CHAPTER_NUMBER_REGEX.find(title)?.groupValues?.get(1) ?: return null
+        return ChineseNumeral.parse(raw)
+    }
+
+    /**
+     * 2026-12-05 第三轮复核修复新增：按"第N章"这个逻辑编号反查书里真正对应的下标（0-based）——
+     * EPUB 的阅读顺序下标（Readium spine 顺序）常常因为前面插了扉页/目录/版权页/卷标题，和逻辑
+     * 章节号不是简单的"下标=N-1"关系（实测《基督山伯爵》"第一章"在下标4、"第一百十七章"在下标126，
+     * 偏移量还是全书递增的，不是固定值）。优先精确匹配章节标题里解析出的编号，找不到（比如这本书的
+     * 标题根本没带数字、或者是 TXT 小说按行数切块）才让调用方退回"数字减一"的旧算法兜底。
+     */
+    fun findChapterIndexByNumber(chapters: List<BookChapter>, number: Int): Int? =
+        chapters.firstOrNull { parseChapterTitleNumber(it.title) == number }?.index
 
     private val ENTITIES = mapOf(
         "&nbsp;" to " ", "&amp;" to "&", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&apos;" to "'",
@@ -243,6 +293,65 @@ object BookCorpus {
         val inChapter = passages.filter { it.chapter == chapter }
         val usable = if (pos != null && pos.chapter == chapter) inChapter.filter { isRead(it, pos) } else inChapter
         return sampleEvenly(usable, max)
+    }
+
+    /** 2026-12-05 第三轮复核修复新增：非正文板块标题关键词——目录、版权页、封面说明、译后记、附录等，
+     * 就近回退时应该跳过，不能把这类板块当成"结局"或"开头"正文（基督山伯爵"结局有何不同"这题答案
+     * 唯一引用来源是"译后记"，就是这个问题的真实案例）。 */
+    private val NON_CONTENT_TITLE_KEYWORDS = listOf("目录", "版权", "封面", "出版说明", "译后记", "后记", "附录", "扉页", "献词", "前言", "编者按", "译者序")
+
+    /** 一段材料是否"内容稀薄"——完全为空，或字数太少不足以支撑任何实质性回答证据，或落在非正文板块上。 */
+    const val THIN_CONTENT_CHAR_THRESHOLD = 300
+
+    fun isThinOrNonContent(passages: List<Passage>, chapterTitle: String): Boolean {
+        if (NON_CONTENT_TITLE_KEYWORDS.any { chapterTitle.contains(it) }) return true
+        val totalChars = passages.sumOf { it.text.length }
+        return totalChars < THIN_CONTENT_CHAR_THRESHOLD
+    }
+
+    /** [chapterMaterialWithFallback] 回退时尝试的方向：优先往下标减小（更靠前）、减小方向、还是两边都试 */
+    enum class RetreatDirection { DECREASING_ONLY, INCREASING_ONLY, DECREASING_THEN_INCREASING }
+
+    /** 回退最多这么多章，找不到就明确告诉用户，不退回全书无约束检索（避免大段连续空洞章节、或章节
+     * 划分异常的书把回退拖得没有意义）。 */
+    const val RETREAT_RADIUS = 5
+
+    /**
+     * 2026-12-05 第三轮复核修复新增：位置型定位（"开头/结尾/第N章"）的材料获取——目标章节内容稀薄
+     * （空、太短、或是目录/版权/译后记这类非正文板块）时，按 [direction] 指定的方向就近回退最多
+     * [RETREAT_RADIUS] 章，找到第一个有实质内容的章节；[guardLimit] 非空时是防剧透场景下不能越过的
+     * 已读边界（0-based 最后一章下标），回退时超过这个边界就停止，不会把还没读到的内容当成"就近找到
+     * 的结果"泄露出去。返回 null 表示 [RETREAT_RADIUS] 章内都没找到可用内容，调用方应该明确告知用户
+     * "定位附近没有足够正文"，不要退回全书无约束关键词搜索（那样答案会跑到不相关的章节去）。
+     */
+    fun chapterMaterialWithFallback(
+        passages: List<Passage>,
+        chapters: List<BookChapter>,
+        targetChapter: Int,
+        direction: RetreatDirection,
+        guardLimit: Int?,
+        max: Int,
+    ): List<Passage>? {
+        fun titleOf(idx: Int) = chapters.firstOrNull { it.index == idx }?.title.orEmpty()
+        fun tryChapter(idx: Int): List<Passage>? {
+            if (idx < 0) return null
+            if (guardLimit != null && idx > guardLimit) return null
+            if (chapters.none { it.index == idx }) return null
+            val material = chapterMaterial(passages, idx, null, max)
+            return material.takeIf { !isThinOrNonContent(it, titleOf(idx)) }
+        }
+        tryChapter(targetChapter)?.let { return it }
+        for (step in 1..RETREAT_RADIUS) {
+            when (direction) {
+                RetreatDirection.DECREASING_ONLY -> tryChapter(targetChapter - step)?.let { return it }
+                RetreatDirection.INCREASING_ONLY -> tryChapter(targetChapter + step)?.let { return it }
+                RetreatDirection.DECREASING_THEN_INCREASING -> {
+                    tryChapter(targetChapter - step)?.let { return it }
+                    tryChapter(targetChapter + step)?.let { return it }
+                }
+            }
+        }
+        return null
     }
 
     // ── TXT：没有分章文件，按每 [TXT_BLOCK] 行切成一块当作「一章」，章名取这一块开头所在的目录标题 ──

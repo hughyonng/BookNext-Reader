@@ -332,6 +332,16 @@ class ReaderViewModel @Inject constructor(
     private val _sessions = MutableStateFlow<List<ReadingSessionEntity>>(emptyList())
     val sessions: StateFlow<List<ReadingSessionEntity>> = _sessions
 
+    /** 2026-12-05 第三轮复核修复新增：这本书检测到的异常章节（疑似章节合并/切分异常，见
+     * [ChapterRepository.findAbnormalChapters]）——每次打开书（AiCorpus 发布新章节列表后）都会重新
+     * 检测一次，不管是新导入的书还是很久以前导入的旧书，所以旧书也能在下次打开时看到。 */
+    private val _abnormalChapters = MutableStateFlow<List<ChapterRepository.AbnormalChapter>>(emptyList())
+    val abnormalChapters: StateFlow<List<ChapterRepository.AbnormalChapter>> = _abnormalChapters
+    /** 非空时界面应该弹一次非阻塞提示；用户确认后调 [dismissAbnormalChapterAlert] 置空，这本书这次
+     * 不再重复弹（持久化在 SharedPreferences，见该函数）。 */
+    private val _abnormalChapterAlert = MutableStateFlow<List<ChapterRepository.AbnormalChapter>?>(null)
+    val abnormalChapterAlert: StateFlow<List<ChapterRepository.AbnormalChapter>?> = _abnormalChapterAlert
+
     private var annotationsJob: Job? = null
     private var sessionsJob: Job? = null
     private var sessionStartMs: Long = 0L
@@ -487,13 +497,43 @@ class ReaderViewModel @Inject constructor(
                 // 离开阅读页 viewModelScope 取消，这个收集自动停止，不用手动管理。
                 launch {
                     com.booknext.app.ai.AiCorpus.state.collect { snap ->
-                        if (snap != null && snap.bookKey == bookId) chapterRepository.saveFrom(bookId, snap.chapters)
+                        if (snap != null && snap.bookKey == bookId) {
+                            chapterRepository.saveFrom(bookId, snap.chapters)
+                            checkAbnormalChapters(bookId)
+                        }
                     }
                 }
             } catch (e: Exception) {
                 _state.value = ReaderState.Error(e.message ?: "加载失败")
             }
         }
+    }
+
+    /** 2026-12-05 第三轮复核修复新增：检测这本书是否有异常章节（疑似章节合并/切分异常），每次打开书
+     * 都会重新查一次——不只是新导入的书，很久以前导入的旧书下次打开也能补上这次检测（不需要重新导入）。
+     * 检测结果始终存一份到 [_abnormalChapters] 给诊断信息用；只有这本书还没对这批异常章节弹过提示时
+     * （按 SharedPreferences 里记的"已提示过的章节指纹"判断）才触发 [_abnormalChapterAlert]，
+     * 避免每次打开书都重复弹同一个提示。 */
+    private fun checkAbnormalChapters(bookId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val entities = chapterRepository.chaptersFor(bookId)
+            val abnormal = ChapterRepository.findAbnormalChapters(entities)
+            _abnormalChapters.value = abnormal
+            if (abnormal.isEmpty()) return@launch
+            val prefs = appContext.getSharedPreferences("abnormal_chapter_prefs", android.content.Context.MODE_PRIVATE)
+            val fingerprint = abnormal.joinToString(",") { it.chapterIndex.toString() }
+            if (prefs.getString("warned_$bookId", null) != fingerprint) _abnormalChapterAlert.value = abnormal
+        }
+    }
+
+    /** 用户在一次性提示里点了"知道了"——这本书这一批异常章节不再重复弹；如果以后重新导入、章节
+     * 发生变化（指纹不同），还是会再提示一次。 */
+    fun dismissAbnormalChapterAlert() {
+        val bid = _book.value?.bookId ?: return
+        val abnormal = _abnormalChapterAlert.value ?: return
+        val prefs = appContext.getSharedPreferences("abnormal_chapter_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("warned_$bid", abnormal.joinToString(",") { it.chapterIndex.toString() }).apply()
+        _abnormalChapterAlert.value = null
     }
 
     fun toggleBookmark(page: Int) {

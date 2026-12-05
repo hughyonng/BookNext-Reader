@@ -65,6 +65,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -125,12 +129,20 @@ class AiBookViewModel @Inject constructor(
         // B7：B6 后台调度的真正触发点——AI 读书页打开后，全文切好段落（AiCorpus 发出非空 chapters）
         // 就顺手把这本书的知识库建起来；只在离线自动开工（计划书 17.2 原文"离线后台低优先级；
         // 在线先确认章数/费用"），在线场景的确认对话框是以后的事，这里先不自动跑，避免打开书就
-        // 莫名其妙消耗在线额度。[restartKnowledgeBuildIfIdle] 内部按"调度器当前没在跑这本书 +
-        // 阅读位置和上次开工锚点不同"判断要不要重开，不会把正在跑的任务反复取消重开
-        // （2026-12-05 第二轮复核修复：原来用 knowledgeKicked 布尔值挡，细节见该字段的注释）。
+        // 莫名其妙消耗在线额度。
         viewModelScope.launch {
             corpus.collect { snap ->
                 if (snap != null && snap.bookKey == bookId && snap.chapters.isNotEmpty()) maybeStartKnowledgeBuild(snap.chapters)
+            }
+        }
+        // 2026-12-05 第三轮复核修复新增：翻页/阅读位置变化时的自愈重启——只订阅"章节号"这一个维度并
+        // distinctUntilChanged，章内滚动（同一章节号内进度百分比变化）不会触发，不会每帧都查一次数据库。
+        // 判断权完全交给调度器（见 [maybeResumeOnReadingPositionChange]），不再用"位置是否等于上次
+        // 开工锚点"这种一次性标记——那个标记在 B10 实测中就是"同一阅读位置连续提问，后台知识库建设
+        // 永久停摆"这个 bug 的根因。
+        viewModelScope.launch {
+            corpus.filterNotNull().filter { it.bookKey == bookId }.map { it.pos.chapter }.distinctUntilChanged().collect {
+                corpus.value?.takeIf { s -> s.bookKey == bookId && s.chapters.isNotEmpty() }?.let { maybeResumeOnReadingPositionChange(it.chapters) }
             }
         }
     }
@@ -187,7 +199,6 @@ class AiBookViewModel @Inject constructor(
         // 2026-12-05 第二轮复核修复：旧引擎可能还在跑后台抽取——start()时已经把具体的TextGenerator
         // 绑定死，不会跟着_source实时切换，明确取消，避免用户已经切到在线、本机任务还占着模型锁继续跑
         bookKey().takeIf { it.isNotBlank() }?.let { knowledgeScheduler.cancel(it) }
-        lastKnowledgeAnchorChapter = -1
         // B7：切到离线 AI 时也补一次自动开工检查（例如这本书刚打开时还是在线，没有自动建知识库）
         corpus.value?.takeIf { it.bookKey == bookId && it.chapters.isNotEmpty() }?.let { maybeStartKnowledgeBuild(it.chapters) }
     }
@@ -198,12 +209,6 @@ class AiBookViewModel @Inject constructor(
     private var chatId = AiChats.newId()
     private var askJob: Job? = null
     private val toolJobs = HashMap<String, Job>()
-    /** 2026-12-05 第二轮复核修复：原来用 knowledgeKicked 布尔值"只触发一次就永远不管"，有个真实缺陷——
-     * 用户问一次问题后 [pauseForUserRequest] 取消了后台任务，但没有任何代码把它重新捡起来，这本书的
-     * 后台知识库建设就永久停了。改成记录"上次开工时锚定的阅读章节"，[restartKnowledgeBuildIfIdle] 按
-     * "调度器当前没在跑这本书 + 阅读位置比上次开工时的锚点挪动了"判断要不要重新开工——自愈式，覆盖
-     * 两种场景：pauseForUserRequest 之后自动恢复；用户持续往后读、后台还停留在旧锚点时自动追上去。 */
-    private var lastKnowledgeAnchorChapter = -1
     /** 2026-12-05 A7 复核修复新增：在线场景下这本书这次打开后有没有问过用户"要不要建知识库"——
      * 挡住 corpus 每次阅读位置变化都重新弹确认，只问一次；用户换了引擎（setSource）会重新允许问 */
     private var knowledgeOfferAsked = false
@@ -212,7 +217,7 @@ class AiBookViewModel @Inject constructor(
         if (this.bookId != bookId) {
             askJob?.cancel(); toolJobs.values.forEach { it.cancel() }; toolJobs.clear()
             _turns.value = emptyList(); _tools.value = emptyMap(); chatId = AiChats.newId()
-            lastKnowledgeAnchorChapter = -1; knowledgeOfferAsked = false; _knowledgeOffer.value = null
+            knowledgeOfferAsked = false; _knowledgeOffer.value = null
         }
         this.bookId = bookId; this.title = title; this.author = author
         _source.value = AiSource.of(settings.bookSource)
@@ -227,8 +232,8 @@ class AiBookViewModel @Inject constructor(
 
     /**
      * B7：真正触发 B6 后台调度的地方。只有离线 AI 才自动开工（在线场景的确认章数/费用对话框留给以后，
-     * 这里先不跑，避免用户还没点任何东西就在线花钱）；具体开不开工的节流判断交给
-     * [restartKnowledgeBuildIfIdle]（离线分支）——重复调用（阅读位置变化、手动切引擎）不会把正在跑
+     * 这里先不跑，避免用户还没点任何东西就在线花钱）；具体开不开工的判断交给
+     * [tryAutoResume]（离线分支）——重复调用（阅读位置变化、手动切引擎）不会把正在跑
      * 的任务反复取消重开。
      *
      * 2026-12-05 A7 复核修复：在线场景不再永远不管——补上"先问要不要建"的入口（见类注释里
@@ -240,7 +245,7 @@ class AiBookViewModel @Inject constructor(
         val bid = bookKey()
         if (bid.isBlank()) return
         if (BookKnowledgeAutoStartPolicy.shouldAutoStart(_source.value)) {
-            restartKnowledgeBuildIfIdle(chapters)
+            tryAutoResume(chapters)
         } else if (!knowledgeOfferAsked) {
             knowledgeOfferAsked = true
             viewModelScope.launch {
@@ -250,37 +255,44 @@ class AiBookViewModel @Inject constructor(
         }
     }
 
-    /** 实际调用 scheduler.start() 并记下这次用的锚点章节——被 [restartKnowledgeBuildIfIdle] 和
-     * [confirmKnowledgeBuild] 共用，避免两处各写一份几乎一样的开工逻辑 */
+    /** 实际调用 scheduler.start()——被 [tryAutoResume] 和 [confirmKnowledgeBuild] 共用，
+     * 避免两处各写一份几乎一样的开工逻辑 */
     private fun doStartKnowledgeBuild(bid: String, chapters: List<BookChapter>) {
         val scale = BookScale.of(chapters.size)
         val currentChapter = corpus.value?.pos?.chapter ?: 0
-        lastKnowledgeAnchorChapter = currentChapter
         knowledgeScheduler.start(bid, title, author, chapters, scale, currentChapter) { feature ->
             engine.chat(_source.value, feature = feature, bookKey = bid)
         }
     }
 
     /**
-     * 2026-12-05 第二轮复核修复新增：自愈式重启——只要满足「离线引擎 + 调度器当前没在跑这本书 +
-     * 阅读位置比上次开工时的锚点挪动了」就重新 start()，用最新阅读位置当新锚点。解决两个问题：
-     * 1）[pauseForUserRequest] 取消后台任务后，没人把它重新捡起来，相当于"问一次问题，这本书的
-     *    后台知识库建设就永久停了"；
-     * 2）[AnchorOrder] 只在 start() 那一刻读一次阅读位置，用户持续往后读、后台还在埋头处理很久以前
-     *    排好的顺序——这里在每次用户提问/工具调用结束、以及每次阅读位置变化时都重新锚定一次，足够
-     *    频繁地把注意力拉回当前阅读位置附近。真正逐章动态重排（调度器内部循环每跑完一章都检查一次
-     *    最新位置）复杂度更高、收益边际递减（关键场景已经被这里覆盖），本轮不做。
-     * 调度器当前在跑就不打断（避免频繁的小幅度阅读位置变化导致任务反复重启、一章都抽不完）。
+     * 2026-12-05 第三轮复核修复：自愈式重启的共用实现——判断权完全交给
+     * [BookKnowledgeScheduler.shouldAutoResume]（没在跑 + 数据库里确实还有活没做完 + 不在失败冷却期），
+     * 不再比较"阅读位置是否等于上次开工锚点"这种一次性标记。这解决了 B10 验收实测到的真实 bug：
+     * 旧版"位置没变就不重启"在"同一阅读位置连续提问"这个最常见的使用场景下必然触发、无一例外——
+     * [pauseForUserRequest] 取消后台任务时会把 [BookKnowledgeScheduler] 里这本书的进度条目直接清空，
+     * 旧判断方式因此也读不到可靠的阶段信息；新判断方式直接查数据库，不受这个影响。
+     * 被两个语义不同但判断逻辑完全一样的触发点共用（见 [resumeAfterUserRequest]/
+     * [maybeResumeOnReadingPositionChange]），避免同一段判断逻辑抄两份。
      */
-    private fun restartKnowledgeBuildIfIdle(chapters: List<BookChapter>) {
+    private fun tryAutoResume(chapters: List<BookChapter>) {
         if (!BookKnowledgeAutoStartPolicy.shouldAutoStart(_source.value)) return
         val bid = bookKey()
         if (bid.isBlank() || chapters.isEmpty()) return
-        if (knowledgeScheduler.isRunning(bid)) return
-        val currentChapter = corpus.value?.pos?.chapter ?: 0
-        if (currentChapter == lastKnowledgeAnchorChapter) return
-        doStartKnowledgeBuild(bid, chapters)
+        viewModelScope.launch {
+            val scale = BookScale.of(chapters.size)
+            if (knowledgeScheduler.shouldAutoResume(bid, chapters, scale)) doStartKnowledgeBuild(bid, chapters)
+        }
     }
+
+    /** 用户发起的实时请求（问这本书/用完章节工具）结束后调用——不看阶段、不看位置，无条件尝试续上
+     * （调度器内部会自己查数据库判断是否真的还有活要做，见 [tryAutoResume]）。解决"问一次问题，
+     * 这本书的后台知识库建设就永久停了"这个 bug 的核心触发点。 */
+    private fun resumeAfterUserRequest(chapters: List<BookChapter>) = tryAutoResume(chapters)
+
+    /** 阅读位置（章节号）变化时调用——只在章节号真的变了才触发（见 init 块里的
+     * `distinctUntilChanged`，章内滚动不算），带节流性质，避免每帧都查数据库。 */
+    private fun maybeResumeOnReadingPositionChange(chapters: List<BookChapter>) = tryAutoResume(chapters)
 
     /** 用户在在线确认行里点了"现在建"——真正开工，逻辑和离线自动开工一致 */
     fun confirmKnowledgeBuild(chapters: List<BookChapter>) {
@@ -290,8 +302,7 @@ class AiBookViewModel @Inject constructor(
         doStartKnowledgeBuild(bid, chapters)
     }
 
-    /** 用户在在线确认行里点了"不用"——只是关掉这条提示，不阻止下次打开这本书时再问一次
-     * （不动 lastKnowledgeAnchorChapter，下次位置变化仍会按正常自愈逻辑重新评估） */
+    /** 用户在在线确认行里点了"不用"——只是关掉这条提示，不阻止下次打开这本书时再问一次 */
     fun dismissKnowledgeOffer() { _knowledgeOffer.value = null }
 
     fun selectTab(t: String) { _tab.value = t }
@@ -331,49 +342,125 @@ class AiBookViewModel @Inject constructor(
             // 2026-12-05 A7 复核修复：用户发起的实时请求优先——让这本书的后台知识库抽取任务立刻让路，
             // 不会让这次提问排在后台一长串还没发出去的调用后面才轮到
             if (bid.isNotBlank()) knowledgeScheduler.pauseForUserRequest(bid)
+            // 2026-12-05 第三轮复核修复：知识库辅助材料（OVERVIEW/RANGE 两种路由都可能用到）和覆盖范围
+            // 说明，在下面的 withContext 块里按路由分别填充，统一传给 askBookMessages
+            var knowledgeContext: List<String> = emptyList()
+            var knowledgeCoverageNote = ""
+            var overviewInsufficient = false
             // 超长篇问这本书要重新给全书分词打分，放主线程会卡住界面甚至触发系统 ANR
             // （2026-12-03 真机复现：凡人修仙传读到第1999章时，问这本书点发送后主线程卡在
             //  BookCorpus.search 里的 ArrayList.contains，5 秒无响应被系统判定 ANR 强制关闭）
             val excerpts = withContext(Dispatchers.Default) {
                 // 2026-12-05 A7 复核修复：轻量意图路由（AskIntent）——"开头/结尾/第N章"这类位置词
-                // 直接定位到那段材料，不靠关键词在全书里广撒网搜索；其余维持原来的 BM25 检索
-                val route = AskIntent.route(q)
-                if (route == AskIntent.Route.POSITIONAL) {
-                    val explicitIdx = AskIntent.explicitChapterIndex(q)
-                    val targetIdx = explicitIdx
-                        ?: if (AskIntent.wantsOpening(q)) 0
-                        else if (AskIntent.wantsEnding(q)) (if (guard) snap.pos.chapter else snap.chapters.size - 1)
-                        else null
-                    // 防剧透开着时，目标章节不能超过已读位置——超过了说明这个定位本身就不该生效，退回普通检索
-                    val positional = targetIdx?.takeIf { !guard || it <= snap.pos.chapter }
-                        ?.let { BookCorpus.chapterMaterial(snap.passages, it, if (guard) snap.pos else null, 4000) }
-                        ?.takeIf { it.isNotEmpty() }
-                    positional ?: run {
-                        val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
-                        BookCorpus.search(q, pool, 6).ifEmpty { BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6) }
+                // 直接定位到那段材料；2026-12-05 第三轮复核修复新增范围型（"N章之后/以前"）限定在
+                // 范围内检索；其余维持原来的 BM25 检索
+                when (val route = AskIntent.route(q)) {
+                    AskIntent.Route.RANGE -> {
+                        val rangeRef = AskIntent.rangeRef(q)
+                        if (rangeRef == null) {
+                            // 理论不会发生：route 判定为 RANGE 但解析不出范围，退回常规检索保险
+                            val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
+                            BookCorpus.search(q, pool, 6).ifEmpty { BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6) }
+                        } else {
+                            // 反查"第N章"真正对应的下标——优先用标题里解析出的编号精确匹配，找不到才退回
+                            // "数字减一"的旧算法兜底（见 BookCorpus.findChapterIndexByNumber 的类注释）
+                            val lastChapterIdx = snap.chapters.maxOfOrNull { it.index } ?: 0
+                            val anchorIdx = (BookCorpus.findChapterIndexByNumber(snap.chapters, rangeRef.number) ?: (rangeRef.number - 1))
+                                .coerceIn(0, lastChapterIdx)
+                            val readLimit = snap.pos.chapter
+                            val rangeStart: Int
+                            val rangeEnd: Int
+                            val outOfBounds: Boolean
+                            when (rangeRef.direction) {
+                                AskIntent.RangeDirection.AFTER -> {
+                                    val start = anchorIdx + 1
+                                    if (guard && start > readLimit) { rangeStart = 0; rangeEnd = -1; outOfBounds = true }
+                                    else {
+                                        rangeStart = start
+                                        rangeEnd = if (guard) readLimit else lastChapterIdx
+                                        outOfBounds = rangeStart > rangeEnd
+                                    }
+                                }
+                                AskIntent.RangeDirection.BEFORE -> {
+                                    val end = (anchorIdx - 1).coerceAtMost(if (guard) readLimit else lastChapterIdx)
+                                    rangeStart = 0; rangeEnd = end; outOfBounds = end < 0
+                                }
+                            }
+                            if (outOfBounds) {
+                                // 任何越界情况都不退回全书检索或书外常识——直接明确"超出已读范围"
+                                emptyList()
+                            } else {
+                                if (bid.isNotBlank()) {
+                                    val rangeSummaries = chapterKnowledge.summariesFor(bid)
+                                        .filter { it.chapterIndex in rangeStart..rangeEnd }.sortedBy { it.chapterIndex }
+                                    if (rangeSummaries.isNotEmpty()) {
+                                        knowledgeContext = rangeSummaries.map { it.summary }
+                                        knowledgeCoverageNote = "基于第${rangeStart + 1}~${rangeEnd + 1}章范围内已整理的材料，范围内还有未整理的章节不代表没有内容"
+                                    }
+                                }
+                                val rangePool = (if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages)
+                                    .filter { it.chapter in rangeStart..rangeEnd }
+                                // 范围内先查知识库材料（已经拼进上面的 knowledgeContext），BM25 仍为空就在
+                                // 范围内均匀取样，不整体兜底到全书——这是"1500章之后的重要人物"这类问题
+                                // 之前会答偏到全书任意位置的根因
+                                BookCorpus.search(q, rangePool, 6).ifEmpty { BookCorpus.sampleEvenly(rangePool, 2400) }
+                            }
+                        }
                     }
-                } else {
-                    val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
-                    var e = BookCorpus.search(q, pool, 6)
-                    // 追问常常省略主语：搜不到时带上上一个问题再搜一次
-                    if (e.isEmpty() && history.isNotEmpty()) e = BookCorpus.search(history.last().first + " " + q, pool, 6)
-                    // 还是搜不到（笼统的问题，比如「到目前为止讲了什么？」）：用读到的位置附近、最近读过的几段，回答才有出处可跳
-                    if (e.isEmpty()) e = BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6)
-                    e
+                    AskIntent.Route.POSITIONAL -> {
+                        val explicitNumber = AskIntent.explicitChapterNumber(q)
+                        val explicitIdx = explicitNumber?.let { n -> BookCorpus.findChapterIndexByNumber(snap.chapters, n) ?: (n - 1) }
+                        val wantsOpening = AskIntent.wantsOpening(q)
+                        val wantsEnding = AskIntent.wantsEnding(q)
+                        val targetIdx = explicitIdx
+                            ?: if (wantsOpening) 0
+                            else if (wantsEnding) (if (guard) snap.pos.chapter else snap.chapters.size - 1)
+                            else null
+                        if (targetIdx == null) {
+                            val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
+                            BookCorpus.search(q, pool, 6).ifEmpty { BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6) }
+                        } else if (guard && targetIdx > snap.pos.chapter) {
+                            // 明确越界：问的位置超出已读范围，不能借"就近回退"或全书检索绕过防剧透
+                            emptyList()
+                        } else {
+                            // 2026-12-05 第三轮复核修复：目标章节内容稀薄（空/太短/目录版权译后记等非正文板块）
+                            // 时按方向就近回退最多 5 章，找不到就明确告知用户，不退回全书无约束检索
+                            // （基督山伯爵"结局有何不同"这题答案唯一引用来源是"译后记"，就是这个问题的真实案例）
+                            val guardLimit = if (guard) snap.pos.chapter else null
+                            val direction = when {
+                                explicitIdx != null -> BookCorpus.RetreatDirection.DECREASING_THEN_INCREASING
+                                wantsEnding -> BookCorpus.RetreatDirection.DECREASING_ONLY
+                                else -> BookCorpus.RetreatDirection.INCREASING_ONLY
+                            }
+                            BookCorpus.chapterMaterialWithFallback(snap.passages, snap.chapters, targetIdx, direction, guardLimit, 4000).orEmpty()
+                        }
+                    }
+                    else -> {
+                        // OVERVIEW（整体性问题，"从头到尾/主线/人物关系"）才去拼知识库材料——覆盖不够
+                        // （KnowledgeCoverage 判定不行）就不拼，标记 overviewInsufficient 让模型知道不能把
+                        // 当前材料当成已读完全书（2026-12-05 第三轮复核修复：之前覆盖不够时只是静默不拼材料，
+                        // 没有告诉模型"这个问题本来需要全书视角"，模型可能继续凭常识给出确定性结论）
+                        if (route == AskIntent.Route.OVERVIEW && bid.isNotBlank()) {
+                            val completed = chapterKnowledge.summaryCompletedChapterIndices(bid)
+                            val verdict = KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.SUMMARY, completed, snap.pos.chapter)
+                            if (verdict.ok) {
+                                knowledgeContext = chapterKnowledge.recapMaterial(bid, if (guard) snap.pos.chapter else snap.chapters.size - 1)
+                                knowledgeCoverageNote = verdict.note
+                            } else {
+                                overviewInsufficient = true
+                            }
+                        }
+                        val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
+                        var e = BookCorpus.search(q, pool, 6)
+                        // 追问常常省略主语：搜不到时带上上一个问题再搜一次
+                        if (e.isEmpty() && history.isNotEmpty()) e = BookCorpus.search(history.last().first + " " + q, pool, 6)
+                        // 还是搜不到（笼统的问题，比如「到目前为止讲了什么？」）：用读到的位置附近、最近读过的几段，回答才有出处可跳
+                        if (e.isEmpty()) e = BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6)
+                        e
+                    }
                 }
             }
-            // OVERVIEW（整体性问题，"从头到尾/主线/人物关系"）才去拼知识库材料——覆盖不够
-            // （KnowledgeCoverage 判定不行）就不拼，退回只用上面的 excerpts
-            val knowledgeContext = if (AskIntent.route(q) == AskIntent.Route.OVERVIEW && bid.isNotBlank()) {
-                withContext(Dispatchers.Default) {
-                    // 第二轮复核修复：这里只用到摘要/分层摘要（recapMaterial），不涉及人物表，
-                    // 覆盖判定该用摘要专属集合，不该被某一章人物抽取失败连带拖累
-                    val completed = chapterKnowledge.summaryCompletedChapterIndices(bid)
-                    val verdict = KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.SUMMARY, completed, snap.pos.chapter)
-                    if (verdict.ok) chapterKnowledge.recapMaterial(bid, if (guard) snap.pos.chapter else snap.chapters.size - 1) else emptyList()
-                }
-            } else emptyList()
-            val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, guard, knowledgeContext)
+            val msgs = ReadPrompts.askBookMessages(title, author, q, excerpts, history, guard, knowledgeContext, knowledgeCoverageNote, overviewInsufficient)
             val sb = StringBuilder()
             var failed: AiChunk.Failed? = null
             gen.stream(msgs).collect { c ->
@@ -398,9 +485,9 @@ class AiBookViewModel @Inject constructor(
             update(idx) { copy(loading = false, error = f?.message, cites = refs, citesAreRefs = cited.isEmpty(),
                 unreadMentions = unread, uncited = uncited) }
             if (f == null || f.partial) saveChat()
-            // 2026-12-05 第二轮复核修复：用户这次请求结束了，把被 pauseForUserRequest 暂停的后台
-            // 知识库建设按最新阅读位置重新接上，不会因为问了一次问题就让它永久停摆
-            restartKnowledgeBuildIfIdle(snap.chapters)
+            // 2026-12-05 第三轮复核修复：用户这次请求结束了，把被 pauseForUserRequest 暂停的后台
+            // 知识库建设重新接上，不会因为问了一次问题就让它永久停摆
+            resumeAfterUserRequest(snap.chapters)
         }
     }
 
@@ -518,8 +605,8 @@ class AiBookViewModel @Inject constructor(
             val unread = if (guard && bid.isNotBlank() && answer.isNotBlank()) withContext(Dispatchers.Default) { SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bid), pos.chapter) } else emptyList()
             setTool(tool) { copy(loading = false, error = f?.message, unreadMentions = unread) }
             if (f == null && sb.isNotBlank()) cache.put(key, "tool", sb.toString())
-            // 2026-12-05 第二轮复核修复：同上，章节工具用完后也把后台知识库建设接回去
-            restartKnowledgeBuildIfIdle(snap.chapters)
+            // 2026-12-05 第三轮复核修复：同上，章节工具用完后也把后台知识库建设接回去
+            resumeAfterUserRequest(snap.chapters)
         }
     }
 

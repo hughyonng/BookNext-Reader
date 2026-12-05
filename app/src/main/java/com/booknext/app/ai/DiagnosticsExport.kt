@@ -2,6 +2,7 @@ package com.booknext.app.ai
 
 import com.booknext.app.data.local.db.ChapterKnowledgeStatus
 import com.booknext.app.data.local.db.ChapterKnowledgeStatusEntity
+import com.booknext.app.data.repository.AbnormalChapter
 import com.booknext.app.data.repository.ChapterRepository
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,7 +39,7 @@ object DiagnosticsExport {
         val revision: Long,
         /** 2026-12-05 第三轮复核修复新增：检测到的异常章节（疑似章节合并/切分异常），见
          * [ChapterRepository.findAbnormalChapters]；不传就是空列表，和之前导出的报告格式兼容 */
-        val abnormalChapters: List<ChapterRepository.AbnormalChapter> = emptyList(),
+        val abnormalChapters: List<AbnormalChapter> = emptyList(),
     )
 
     private val FMT = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)

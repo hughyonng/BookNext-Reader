@@ -7,6 +7,23 @@ import com.booknext.app.data.local.db.ChapterEntity
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** 一章字数远超全书水平——疑似章节合并/切分异常。[chapterIndex]/[title] 定位是哪一章，
+ * [charCount] 是实际字数，[medianCharCount] 是这本书全部章节的字数中位数，[ratio] 是倍数。
+ *
+ * 2026-12-05 第三轮复核修复：这个类必须声明在顶层（不能嵌套在 [ChapterRepository] 的
+ * `companion object` 里）——companion object 里的函数/常量可以直接用 `ChapterRepository.xxx`
+ * 调用（Kotlin 对伴生对象成员的语法糖），但嵌套**类型**声明不享受这个语法糖，仍然只能通过
+ * `ChapterRepository.Companion.AbnormalChapter` 访问。第一版写在companion object里导致
+ * 其他文件（DiagnosticsExport.kt、ReaderViewModel.kt）引用`ChapterRepository.AbnormalChapter`
+ * 编译失败（Unresolved reference），这里改成顶层类型修复。 */
+data class AbnormalChapter(
+    val chapterIndex: Int,
+    val title: String,
+    val charCount: Int,
+    val medianCharCount: Int,
+    val ratio: Double,
+)
+
 /**
  * B1 新增：把内存里的 [BookChapter] 列表（来自 [com.booknext.app.ai.AiCorpus.Snapshot]）落进
  * 持久化的 `chapters` 表，并提供按书查询章节数/判定量级的方法。
@@ -48,16 +65,6 @@ class ChapterRepository @Inject constructor(
                     charCount = ch.text.length,
                 )
             }
-
-        /** 一章字数远超全书水平——疑似章节合并/切分异常。[chapterIndex]/[title] 定位是哪一章，
-         * [charCount] 是实际字数，[medianCharCount] 是这本书全部章节的字数中位数，[ratio] 是倍数。 */
-        data class AbnormalChapter(
-            val chapterIndex: Int,
-            val title: String,
-            val charCount: Int,
-            val medianCharCount: Int,
-            val ratio: Double,
-        )
 
         /** 判定阈值：绝对字数超过 5 万字 **且** 超过全书中位数的 20 倍，两条都满足才算异常——
          * 只用"中位数的N倍"单一条件在章节本来就短（比如大量目录项、短页）的书上容易把中位数拉得很低

@@ -11,6 +11,7 @@ import com.booknext.app.data.remote.TranslatorService
 import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.ChapterRepository
+import com.booknext.app.data.repository.AbnormalChapter
 import com.booknext.app.data.repository.PreparedBook
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.ui.reader.options.ControlOptions
@@ -335,12 +336,12 @@ class ReaderViewModel @Inject constructor(
     /** 2026-12-05 第三轮复核修复新增：这本书检测到的异常章节（疑似章节合并/切分异常，见
      * [ChapterRepository.findAbnormalChapters]）——每次打开书（AiCorpus 发布新章节列表后）都会重新
      * 检测一次，不管是新导入的书还是很久以前导入的旧书，所以旧书也能在下次打开时看到。 */
-    private val _abnormalChapters = MutableStateFlow<List<ChapterRepository.AbnormalChapter>>(emptyList())
-    val abnormalChapters: StateFlow<List<ChapterRepository.AbnormalChapter>> = _abnormalChapters
+    private val _abnormalChapters = MutableStateFlow<List<AbnormalChapter>>(emptyList())
+    val abnormalChapters: StateFlow<List<AbnormalChapter>> = _abnormalChapters
     /** 非空时界面应该弹一次非阻塞提示；用户确认后调 [dismissAbnormalChapterAlert] 置空，这本书这次
      * 不再重复弹（持久化在 SharedPreferences，见该函数）。 */
-    private val _abnormalChapterAlert = MutableStateFlow<List<ChapterRepository.AbnormalChapter>?>(null)
-    val abnormalChapterAlert: StateFlow<List<ChapterRepository.AbnormalChapter>?> = _abnormalChapterAlert
+    private val _abnormalChapterAlert = MutableStateFlow<List<AbnormalChapter>?>(null)
+    val abnormalChapterAlert: StateFlow<List<AbnormalChapter>?> = _abnormalChapterAlert
 
     private var annotationsJob: Job? = null
     private var sessionsJob: Job? = null

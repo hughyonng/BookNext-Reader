@@ -30,6 +30,7 @@ import androidx.lifecycle.viewModelScope
 import com.booknext.app.BuildConfig
 import com.booknext.app.Overlay
 import com.booknext.app.data.backup.BackupService
+import com.booknext.app.data.backup.DiagnosticsExportService
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.ui.home.MeRow
 import com.booknext.app.ui.reader.look.Look
@@ -51,6 +52,7 @@ class AppSettingsViewModel @Inject constructor(
     private val lookStore: LookStore,
     private val uiPrefs: UiPrefs,
     private val backup: BackupService,
+    private val diagnostics: DiagnosticsExportService,
     @ApplicationContext private val ctx: Context,
 ) : ViewModel() {
     val look: StateFlow<Look> = lookStore.look
@@ -93,6 +95,16 @@ class AppSettingsViewModel @Inject constructor(
     fun exportNotes(uri: Uri, done: (String) -> Unit) = viewModelScope.launch {
         val r = runCatching { backup.exportNotesMarkdown(uri) }
         done(r.fold({ "已导出 $it 条笔记" }, { "导出失败：${it.message}" }))
+    }
+
+    /** 2026-12-05 B10验收用新增：一键导出诊断信息（知识库覆盖状态 + 最近AI请求记录），
+     * 存成纯文本文件，不用再手动导数据库查表，见 [DiagnosticsExportService]。 */
+    fun exportDiagnostics(uri: Uri, done: (String) -> Unit) = viewModelScope.launch {
+        val r = runCatching { diagnostics.export(uri) }
+        done(r.fold(
+            { "已导出诊断信息：${it.books} 本书、${it.chapters} 条章节知识库记录、${it.requests} 条最近请求记录" },
+            { "导出失败：${it.message}" },
+        ))
     }
 }
 
@@ -195,6 +207,9 @@ fun BackupScreen(onBack: () -> Unit, vm: AppSettingsViewModel = hiltViewModel())
     val notes = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
         if (uri != null) vm.exportNotes(uri, toast)
     }
+    val diag = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) { busy = true; vm.exportDiagnostics(uri, toast) }
+    }
     Page("备份与恢复", onBack) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Group("导出") {
@@ -206,6 +221,11 @@ fun BackupScreen(onBack: () -> Unit, vm: AppSettingsViewModel = hiltViewModel())
         }
         Group("恢复") {
             MeRow(Icons.Default.Download, "从备份恢复", "可以选择合并或覆盖") { importer.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+        }
+        Group("诊断") {
+            MeRow(Icons.Default.BugReport, "导出诊断信息", "每本书知识库整理到哪一章、最近的AI请求耗时——测试或排查问题时用") {
+                diag.launch("BookNext 诊断 ${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.CHINA).format(java.util.Date())}.txt")
+            }
         }
         Text("另外，系统的「自动备份」（Google 账号）会备份书目、进度、笔记和设置，但不备份书文件。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(4.dp))

@@ -16,17 +16,31 @@ data class CiteRef(val n: Int, val chapter: Int, val progression: Double, val ti
 /** 问这本书的一问一答；[engine] 是回答用的 AI 引擎（第八批，老记录里没有 = 空） */
 data class ChatTurn(val question: String, val answer: String, val cites: List<CiteRef> = emptyList(), val engine: String = "")
 
+/** 通用聊天全局共享；书籍问答按书保存。 */
+enum class ChatKind(val key: String) {
+    GENERAL("general"),
+    BOOK("book");
+
+    companion object {
+        fun of(value: String?): ChatKind = entries.firstOrNull { it.key == value } ?: BOOK
+    }
+}
+
 /** 保存下来的一次对话 */
 data class SavedChat(
     val id: String,
     val title: String,
     val turns: List<ChatTurn>,
     val updatedAt: Long = System.currentTimeMillis(),
+    /** 老书籍对话没有这个字段，读取时默认 BOOK。 */
+    val kind: ChatKind = ChatKind.BOOK,
 )
 
 /** 「问这本书」对话的存取格式（纯函数，可单元测试） */
 object AiChats {
     const val KEEP = 30
+    /** 通用聊天共用一个全局文件；书籍问答仍按 bookKey 分开。 */
+    const val GENERAL_STORE_KEY = "__general_chat__"
 
     fun newId(): String = UUID.randomUUID().toString().take(12)
 
@@ -39,6 +53,7 @@ object AiChats {
     fun encode(list: List<SavedChat>): String = MiniJson.write(list.map { c ->
         mapOf(
             "id" to c.id, "title" to c.title, "updatedAt" to c.updatedAt,
+            "kind" to c.kind.key,
             "turns" to c.turns.map { t ->
                 mapOf(
                     "q" to t.question, "a" to t.answer, "e" to t.engine,
@@ -71,7 +86,7 @@ object AiChats {
             }
             if (turns.isEmpty()) null
             else SavedChat(id, MiniJson.str(m["title"]).orEmpty().ifEmpty { titleFor(turns.first().question) }, turns,
-                (m["updatedAt"] as? Number)?.toLong() ?: 0L)
+                (m["updatedAt"] as? Number)?.toLong() ?: 0L, ChatKind.of(MiniJson.str(m["kind"])))
         }
     }
 

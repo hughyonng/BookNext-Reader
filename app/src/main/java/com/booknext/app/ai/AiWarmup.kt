@@ -18,8 +18,14 @@ enum class WarmupTarget { NONE, LOCAL_AI, HUNYUAN }
  * 3. 都不是本机 / 离线 → 不预热，避免白白加载一个用户这次大概率不会用的模型。
  */
 object WarmupPlanner {
-    fun plan(explainSource: AiSource, bookSource: AiSource, engine: TrEngine, bilingualEngine: TrEngine): WarmupTarget = when {
-        explainSource == AiSource.LOCAL || bookSource == AiSource.LOCAL -> WarmupTarget.LOCAL_AI
+    fun plan(
+        explainSource: AiSource,
+        bookSource: AiSource,
+        engine: TrEngine,
+        bilingualEngine: TrEngine,
+        localUsesGpu: Boolean = false,
+    ): WarmupTarget = when {
+        (explainSource == AiSource.LOCAL || bookSource == AiSource.LOCAL) && !localUsesGpu -> WarmupTarget.LOCAL_AI
         engine == TrEngine.HUNYUAN || bilingualEngine == TrEngine.HUNYUAN -> WarmupTarget.HUNYUAN
         else -> WarmupTarget.NONE
     }
@@ -38,6 +44,9 @@ class AiWarmup @Inject constructor(
             bookSource = AiSource.of(settings.bookSource),
             engine = TrEngine.of(settings.engine),
             bilingualEngine = TrEngine.of(settings.bilingualEngine),
+            // LiteRT GPU 初始化会和阅读页绘制争用显卡 fence，点开 AI 读书时可能直接 ANR。
+            // GPU 模型只在用户真正发起请求时加载；阅读页只预热不会占显卡的处理器模型。
+            localUsesGpu = settings.localComputeMode.useGpu(local.model),
         )
         when (target) {
             WarmupTarget.LOCAL_AI -> local.warmUp()

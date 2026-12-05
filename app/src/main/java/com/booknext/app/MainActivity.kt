@@ -20,8 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -232,7 +234,8 @@ private data class TabItem(val key: String, val label: String, val icon: ImageVe
 
 private val TABS = listOf(
     TabItem("shelf", "书架", Icons.AutoMirrored.Outlined.MenuBook, Icons.AutoMirrored.Filled.MenuBook),
-    TabItem("ai", "AI 助手", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
+    TabItem("chat", "AI 助手", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
+    TabItem("tools", "阅读工具", Icons.Outlined.Build, Icons.Filled.Build),
     TabItem("me", "我的", Icons.Outlined.Person, Icons.Filled.Person),
 )
 
@@ -283,7 +286,10 @@ fun MainShell(
         Box(m) {
             AnimatedContent(targetState = tab, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) }, label = "tab") { t ->
                 when (t) {
-                    "ai" -> com.booknext.app.ui.ai.AiAssistantHomeScreen(
+                    "chat" -> com.booknext.app.ui.ai.AiChatScreen(
+                        onOpenSettings = { push(Overlay.AiAssistant) },
+                    )
+                    "tools" -> com.booknext.app.ui.ai.ReaderToolsScreen(
                         onOpenBook = { push(Overlay.Reader(it)) },
                         onOpenSettings = { push(Overlay.AiAssistant) },
                     )

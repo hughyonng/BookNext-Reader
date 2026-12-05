@@ -159,7 +159,8 @@ fun SelectionMenuSettingsScreen(onBack: () -> Unit) {
                 }
             }
             TextButton(onClick = {
-                order = MenuAction.entries.toList(); hidden = emptySet(); prefs.order = order; prefs.hidden = hidden
+                order = MenuAction.defaultOrder; hidden = MenuAction.defaultHidden
+                prefs.order = order; prefs.hidden = hidden
             }) { Text("恢复默认顺序") }
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {

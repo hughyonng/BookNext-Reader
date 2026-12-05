@@ -13,6 +13,7 @@
 
 AI 助手直接读这些文件看结果，不用下载。
 """
+import glob
 import json
 import os
 import re
@@ -24,12 +25,15 @@ import urllib.request
 import zipfile
 from datetime import datetime
 
-SDK = r"G:\Android\Sdk"
-JAVA_HOME = r"G:\code\Android studio\jbr"
-AVD_HOME = r"G:\Android\avd"
-AVD = "BN_pixel6_api34"
-IMAGE = "system-images;android-34;google_apis;x86_64"
+BUILD_TOOLS = r"G:\code\android-build"
+SDK = os.environ.get("ANDROID_SDK_ROOT") or r"C:\Users\hyonn\AppData\Local\Android\Sdk"
+CMDLINE_TOOLS = os.path.join(SDK, "cmdline-tools", "latest", "bin")
+JAVA_HOME = os.path.join(BUILD_TOOLS, "jdk", "jdk-21.0.2+13")
+AVD_HOME = r"C:\Users\hyonn\.android\avd"
+AVD = "BN_pixel6_api37"
+IMAGE = "system-images;android-37.0;google_apis_playstore;x86_64"
 PKG = "com.booknext.app"
+DEVICE = ""
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPTS = os.path.join(REPO, ".github", "scripts")
@@ -40,8 +44,8 @@ SETUP_LOG = os.path.join(LOCAL, "setup.log")
 
 ADB = os.path.join(SDK, "platform-tools", "adb.exe")
 EMU = os.path.join(SDK, "emulator", "emulator.exe")
-SDKMANAGER = os.path.join(SDK, "cmdline-tools", "latest", "bin", "sdkmanager.bat")
-AVDMANAGER = os.path.join(SDK, "cmdline-tools", "latest", "bin", "avdmanager.bat")
+SDKMANAGER = os.path.join(CMDLINE_TOOLS, "sdkmanager.bat")
+AVDMANAGER = os.path.join(CMDLINE_TOOLS, "avdmanager.bat")
 
 os.makedirs(LOCAL, exist_ok=True)
 
@@ -64,6 +68,8 @@ def env():
     e["PYTHONUTF8"] = "1"
     e["PYTHONIOENCODING"] = "utf-8"
     e["FAKE_AI_HOST"] = "127.0.0.1"
+    if DEVICE:
+        e["ANDROID_SERIAL"] = DEVICE
     return e
 
 
@@ -97,8 +103,13 @@ def fail(msg):
     log("【停下】" + msg)
     with open(os.path.join(LOCAL, "setup-error.txt"), "w", encoding="utf-8") as f:
         f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\n{msg}\n")
-    input("\n按回车关闭窗口……")
+    pause()
     sys.exit(1)
+
+
+def pause():
+    if sys.stdin.isatty() and os.environ.get("BOOKNEXT_NONINTERACTIVE") != "1":
+        input("\n按回车关闭窗口……")
 
 
 # ---------------------------------------------------------------- 1. SDK 组件
@@ -197,10 +208,16 @@ def check_accel():
 
 
 def device_online():
-    return "\tdevice" in adb("devices")
+    global DEVICE
+    for line in adb("devices").splitlines():
+        if "\tdevice" in line and line.startswith("emulator-"):
+            DEVICE = line.split()[0]
+            return True
+    return False
 
 
 def start_emulator():
+    global DEVICE
     if device_online():
         log("虚拟手机已经开着，直接用")
         return
@@ -234,12 +251,17 @@ def prepare_device():
 
 # ---------------------------------------------------------------- 3. 跑测试
 def run_smoke(only=""):
-    if not os.path.exists(DEBUG_APK):
-        fail(f"没有测试版安装包：{DEBUG_APK}\n（AI 助手会从 GitHub 下载最新的 debug-apk 放到这里）")
+    apk = os.environ.get("BOOKNEXT_DEBUG_APK", "")
+    if not apk:
+        generated = os.path.join(REPO, "app", "build", "outputs", "apk", "debug")
+        candidates = glob.glob(os.path.join(generated, "*.apk"))
+        apk = max(candidates, key=os.path.getmtime) if candidates else DEBUG_APK
+    if not os.path.exists(apk):
+        fail(f"没有测试版安装包：{apk}\n请先运行 gradle assembleDebug，或把 APK 放到 {DEBUG_APK}")
     stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-只测" + re.sub(r"[^0-9a-z,-]", "", only.replace(" ", ","))[:40] if only else "")
     rd = os.path.join(LOCAL, stamp)
     os.makedirs(os.path.join(rd, "debug"), exist_ok=True)
-    shutil.copy(DEBUG_APK, os.path.join(rd, "debug", "BookNext-debug.apk"))
+    shutil.copy(apk, os.path.join(rd, "debug", "BookNext-debug.apk"))
     # 指定单项测试默认只装 debug；完整测试才同时验证 release。可用 INCLUDE_RELEASE=1 强制包含。
     include_release = (not only) or os.environ.get("INCLUDE_RELEASE") == "1"
     if include_release and os.path.exists(RELEASE_TEST_APK):
@@ -247,7 +269,7 @@ def run_smoke(only=""):
         shutil.copy(RELEASE_TEST_APK, os.path.join(rd, "out", "BookNext-x86_64.apk"))
     open(os.path.join(LOCAL, "latest.txt"), "w", encoding="utf-8").write(stamp + "\n")
     status = {"state": "running", "only": only or "全部", "start": datetime.now().isoformat(timespec="seconds"),
-              "apk_size": os.path.getsize(DEBUG_APK), "apk_time": datetime.fromtimestamp(os.path.getmtime(DEBUG_APK)).isoformat(timespec="seconds")}
+              "apk_size": os.path.getsize(apk), "apk_time": datetime.fromtimestamp(os.path.getmtime(apk)).isoformat(timespec="seconds")}
     sp = os.path.join(rd, "status.json")
     json.dump(status, open(sp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
@@ -287,14 +309,15 @@ def main():
     if "--setup-only" in sys.argv:
         start_emulator()
         log("准备完成：虚拟手机能开机了。以后双击「本机测试.bat」就直接跑测试")
-        input("\n按回车关闭窗口……")
+        pause()
         return
     # 其余参数是要测的项目编号：本机测试.bat 72 124 127  或  本机测试.bat 80-92
     only = ",".join(a for a in sys.argv[1:] if not a.startswith("--"))
     start_emulator()
     prepare_device()
     run_smoke(only)
-    input("\n测试结束，按回车关闭窗口（虚拟手机不会关，下次直接用）……")
+    if sys.stdin.isatty() and os.environ.get("BOOKNEXT_NONINTERACTIVE") != "1":
+        input("\n测试结束，按回车关闭窗口（虚拟手机不会关，下次直接用）……")
 
 
 if __name__ == "__main__":

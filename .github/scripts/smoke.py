@@ -338,13 +338,13 @@ def set_rotation(r):
 
 
 # ================================================================ App 里的导航
-NAV = ["书架", "AI 助手", "我的"]
+NAV = ["书架", "AI 助手", "阅读工具", "我的"]
 OLD = ["登录我的云端书库", "离线模式", "服务器地址", "访问密钥", "我的云盘", "网上书库"]
 ERR_WORDS = ["失败", "找不到这本书", "不支持", "无法打开", "打不开", "DRM", "出错"]
 
 
 def on_home(root=None):
-    """在主界面（底部 / 侧边有 书架 · AI 助手 · 我的）"""
+    """在主界面（底部 / 侧边有 书架 · AI 助手 · 阅读工具 · 我的）"""
     root = root if root is not None else dump()
     return all(nav_item(t, root) for t in NAV)
 
@@ -386,7 +386,9 @@ def open_notes_home():
     if p is None:
         return False
     tap(p, 2)
-    return wait_any(["还没有书签和划线", "BookNext 笔记"], timeout=6) is not None
+    # 有内容时页面标题是「笔记」，第一张书卡会带「条划线和想法」；
+    # 空状态才是「还没有书签和划线」。旧脚本只等空状态，导致 25/52/99 假警告。
+    return wait_any(["还没有书签和划线", "条划线和想法"], timeout=8) is not None
 
 
 def in_reader(root=None):
@@ -576,7 +578,7 @@ adb("logcat", "-c")
 adb("logcat", "-b", "crash", "-c")
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 ok = wait_any(["书架还是空的", "导入书"], timeout=45) is not None
-check("01-启动直接进书架", ok and on_home(), "启动后没看到书架和底部三个标签", fatal=True)
+check("01-启动直接进书架", ok and on_home(), "启动后没看到书架和底部四个标签", fatal=True)
 if failures:
     finish()
 
@@ -587,7 +589,11 @@ check("02-空书架", has_any(["书架还是空的"]) and has_any(["导入书"])
       "空书架缺少「书架还是空的 / 导入书 / 扫描下载文件夹」")
 
 go_tab("AI 助手")
-check("03-AI助手主页", wait_any(["当前 AI", "阅读工具"], timeout=6) is not None)
+check("03-AI助手-通用聊天", wait_any(["AI Chat", "输入消息…"], timeout=6) is not None,
+      "AI 助手页不是全屏通用聊天")
+go_tab("阅读工具")
+check("03b-阅读工具主页", wait_any(["当前 AI", "常用工具"], timeout=6) is not None,
+      "阅读工具页没有当前 AI 状态和常用工具")
 go_tab("我的")
 check("04-我的标签", wait_any(["阅读统计"], timeout=6) is not None and has_any(["备份与恢复"]) and has_any(["设置"]),
       "「我的」里缺少 阅读统计 / 设置 / 备份与恢复")
@@ -1037,7 +1043,7 @@ adb("shell", "settings", "put", "system", "font_scale", "2.0")
 time.sleep(5)
 go_home()
 go_tab("书架")
-check("60-200%字号-书架", on_home(), "200% 字号下底部三个标签显示不全")
+check("60-200%字号-书架", on_home(), "200% 字号下底部四个标签显示不全")
 go_tab("我的")
 shot("61-200%字号-我的")
 open_book("62-200%字号-阅读页", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
@@ -1258,7 +1264,15 @@ check("81-长按菜单-只有一个（EPUB）", ok and no_system_menu(),
 shot("81-长按菜单-浅色")
 if ok:
     root = dump()
-    miss = [x for x in ["写想法", "复制", "翻译", "AI 解读", "金句卡片"] if not find(text=x, root=root)]
+    labels = ["批注（写想法）", "复制", "选中本段", "翻译", "AI解读", "朗读", "收藏（金句卡片）"]
+    miss = [x for x in labels if not find(text=x, root=root)]
+    if miss:
+        n = find_node(desc="长按菜单", root=root)
+        if n is not None:
+            x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+            swipe(x2 - 40, y2 - 50, x1 + 40, y2 - 50, 300)
+            root = dump()
+            miss = [x for x in labels if not find(text=x, root=root)]
     if miss:
         warnings.append(f"81b-长按菜单第二行：缺少 {miss}")
     st = find_node(desc="划线样式", contains=True)
@@ -1369,7 +1383,7 @@ if select_text(body_point()):
 
 # ---- 91. 从这里朗读 + 迷你播放条
 if select_text(body_point()):
-    menu_action("从这里朗读")
+    menu_action("朗读")
     bar = wait_for(desc="朗读播放条", timeout=10)
     shot("91-从这里朗读")
     check("91-从这里朗读-迷你播放条", bar is not None, "没出现迷你播放条（模拟器可能没有朗读引擎，看截图）")
@@ -1381,7 +1395,7 @@ if select_text(body_point()):
 # ---- 92. AI 解读：面板里三步配置连到假服务
 c0 = dict(fake_ai.COUNTS)
 if select_text(body_point()):
-    menu_action("AI 解读")
+    menu_action("AI解读")
     setup = wait_any(["连接在线 AI，三步就好"], timeout=8)
     shot("92-AI解读-三步配置")
     check("92-AI解读-没配置时显示三步配置", setup is not None, "没配置 AI 时解读页签没显示三步配置")
@@ -1479,7 +1493,7 @@ if select_text(body_point()):
     # 第二次：直接显示上次的结果，不再请求
     hide_toolbar()
     if select_text(body_point()):
-        menu_action("AI 解读")
+        menu_action("AI解读")
         cached = wait_any(["上次的结果"], timeout=6)
         if cached is None:
             # 11-27 起面板先停在半屏，「上次的结果」可能在下面：在面板里往上拖（先把面板拉到全屏）再找
@@ -1514,14 +1528,14 @@ if select_text(body_point()):
         check("98-查词-用AI", wait_any(["【查词】"], timeout=20) is not None, "AI 引擎选了在线 AI 后查词没有用 AI")
         shot("98-查词-AI")
         close_sheet()
-check("99-我的笔记-AI解读", open_notes_home() and wait_any(["AI 解读："], timeout=8) is not None,
+check("99-我的笔记-AI解读", open_notes_home() and wait_any(["AI 解读", "AI解读"], timeout=12) is not None,
       "「我的 → 笔记与书签」里没有「AI 解读」的想法")
 
 # ---- 100. AI 助手设置页
 if open_settings():
-    p = scroll_find("连接你自己的 AI 服务", contains=True)
+    p = scroll_find("AI 助手", contains=False)
     tap(p, 2)
-    if wait_any(["连接你自己的 AI 服务"], timeout=6):
+    if wait_any(["连接你自己的 AI 服务"], timeout=8):
         shot("100-AI助手设置")
         tap_text("DeepSeek", contains=True, wait=1.5)
         tap(find(desc="展开高级选项"), 1.5)
@@ -1539,13 +1553,13 @@ if open_settings():
         shot("102-模型列表")
         back()
     else:
-        check("100-AI助手设置", False, "设置里找不到「AI 助手」页")
+        check("100-AI助手设置", False, "设置里没有可打开的「AI 助手」入口")
     go_home()
 
 # ---- 103. 金句卡片：3 种版式、保存到相册
 open_book("103-打开EPUB-金句卡片", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
 if select_text(body_point()):
-    menu_action("金句卡片")
+    menu_action("收藏（金句卡片）")
     ok = wait_any(["保存到相册"], timeout=8) is not None
     check("103-金句卡片", ok, "没弹出金句卡片")
     for i, name in enumerate(["简洁", "书页", "封面"]):
@@ -1580,29 +1594,31 @@ ok = select_text(body_point(("天下大势",)))
 check("106-长按菜单-只有一个（TXT）", ok and no_system_menu(), "TXT 长按后没有我们的菜单，或还有系统菜单")
 go_home()
 
-# ---- 107. 第 3 轮：长按菜单设置改成按住拖动排序（默认顺序：写想法、复制、翻译、AI 解读……）
+# ---- 107. 长按菜单默认顺序：复制、选中本段、翻译、AI解读、朗读、收藏、批注
 if open_settings():
     tap(scroll_find("长按菜单"), 2)
     hc = wait_for(desc="按住拖动调整「复制」的位置", timeout=6)
-    ha = find(desc="按住拖动调整「AI 解读」的位置")
+    ha = find(desc="按住拖动调整「AI解读」的位置")
     check("107-长按菜单设置-拖动把手", hc is not None and ha is not None, "长按菜单设置里没有拖动把手")
     if hc and ha:
-        # 把「复制」拖到「AI 解读」下面一点：应排到「AI 解读」后面
+        # 把「复制」拖到「AI解读」下面一点：应排到「AI解读」后面
         swipe(hc[0], hc[1], hc[0], ha[1] + (ha[1] - hc[1]) // 4, 1500)
         shot("107-长按菜单设置-拖动后")
         hc2 = find(desc="按住拖动调整「复制」的位置")
-        ha2 = find(desc="按住拖动调整「AI 解读」的位置")
-        check("107b-拖动排序生效", hc2 is not None and ha2 is not None and hc2[1] > ha2[1], f"拖动后顺序没变（复制 {hc2}，AI 解读 {ha2}）")
+        ha2 = find(desc="按住拖动调整「AI解读」的位置")
+        check("107b-拖动排序生效", hc2 is not None and ha2 is not None and hc2[1] > ha2[1], f"拖动后顺序没变（复制 {hc2}，AI解读 {ha2}）")
         tap_text("恢复默认顺序", wait=1.5)
     go_home()
 
-# ---- 108～111. 第 3 轮第二批：AI 读书（问这本书 / 本章要点 / 前情提要 / 人物关系），AI 已在 92 连上假服务
+# ---- 108～111. AI 读书：书籍问答统一时间线 + 三个快捷问题 + 通用聊天
 open_book("108-打开EPUB-AI读书", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
 time.sleep(4)
-if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=False, timeout=10):
+if toolbar_tool("108-AI读书-打开面板", "AI读书", ["书籍问答", "通用聊天"], then_back=False, timeout=10):
     shot("108-AI读书")
+    check("108a-AI读书-两个模式", find(text="书籍问答") is not None and find(text="通用聊天") is not None,
+          "AI 读书没有「书籍问答 / 通用聊天」两个模式")
     check("108b-AI读书-AI引擎两个按钮", find(text="在线 AI") is not None and find(text="离线 AI") is not None,
-          "AI 读书页签下面没有「在线 AI / 离线 AI」两个按钮")
+          "AI 读书下面没有「在线 AI / 离线 AI」两个按钮")
     c0 = dict(fake_ai.COUNTS)
     tap(sheet_find("到目前为止讲了什么？"), 1)
     ans = wait_any(["答案在这里"], timeout=20)
@@ -1619,17 +1635,22 @@ if toolbar_tool("108-AI读书-打开面板", "AI", ["问这本书"], then_back=F
     if cite:
         tap(cite, 3)
         check("109b-问这本书-点出处回到正文", in_reader() and find(text="问这本书") is None and not record_crash("109b"), "点出处后没有回到正文")
-    if toolbar_tool("110-AI读书-再次打开", "AI", ["问这本书"], then_back=False, timeout=10):
-        check("110-问这本书-历史对话", wait_any(["历史对话（1）"], timeout=5) is not None, "问过一次后历史对话里没有记录")
-        # ---- 130. 11-27：AI 读书顶上的 4 个页签以前排不下，「人物关系」被截成「人物关」。现在等宽、字号自动缩小
-        n = find_node(text="人物关系")
-        if n is not None:
-            x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
-            check("130-AI读书-人物关系页签完整显示", x1 >= 0 and x2 <= W and (x2 - x1) > 20, f"「人物关系」页签位置 [{x1},{x2}]，超出了屏幕宽度 {W}")
-        else:
-            check("130-AI读书-人物关系页签完整显示", False, "AI 读书顶上找不到「人物关系」页签")
+    if toolbar_tool("110-AI读书-再次打开", "AI读书", ["书籍问答", "通用聊天"], then_back=False, timeout=10):
+        tap_text("历史", wait=1)
+        check("110-书籍问答-历史对话", wait_any(["历史对话"], timeout=5) is not None, "历史对话里没有记录")
+        tap_text("关闭", wait=1)
+        # ---- 130. 新结构检查：两个模式、三个快捷按钮都完整显示
+        check(
+            "130-AI读书-模式和快捷按钮",
+            all(find(text=x) is not None for x in ["书籍问答", "通用聊天", "本章要点", "前情提要", "人物关系"]),
+            "AI 读书缺少两个模式或三个快捷问题",
+        )
+        tap_text("通用聊天", wait=1)
+        check("130b-AI读书-通用聊天", wait_any(["AI Chat", "输入消息…"], timeout=5) is not None,
+              "切到通用聊天后没有显示通用聊天界面")
+        tap_text("书籍问答", wait=1)
         for tab, step in [("本章要点", "111a"), ("前情提要", "111b"), ("人物关系", "111c")]:
-            tap(find(text=tab), 1)
+            tap(sheet_find(tab), 1)
             ok = wait_any(["【工具完】"], timeout=20) is not None
             shot(f"{step}-AI读书-{tab}")
             check(f"{step}-AI读书-{tab}", ok and not record_crash(step), f"「{tab}」没有生成结果")
@@ -1833,7 +1854,7 @@ if open_settings():
     # 解读页选「离线 AI」但本机模型没下载 → 说明「离线 AI 还没准备好」，不闪退；再换回在线 AI（记住选择，不影响后面的测试）
     open_book("125-本机模型-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
     if select_text(body_point()):
-        menu_action("AI 解读")
+        menu_action("AI解读")
         wait_any(["阅读助手"], timeout=8)
         pick_engine("离线 AI")
         hint = wait_any(["离线 AI 还没准备好"], timeout=10)

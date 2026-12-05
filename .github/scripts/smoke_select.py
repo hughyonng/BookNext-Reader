@@ -12,6 +12,7 @@
   - 选中的段照原顺序跑；没选中的段只保留里面定义的函数、import 和不调用函数的常量，测试动作不执行
   - 依赖会自动补上：
       11～25（阅读页工具栏、Aa、书签、翻页、搜索……）要先打开 EPUB → 自动加上 10「导入 EPUB」
+      25、52（笔记里要有书签）会先自动加上 18「加书签」
       85～99（深色菜单、查词、整段翻译、朗读、AI 解读）要 EPUB 已打开 → 没选 80 时自动先打开 EPUB
       108～111、127（AI 读书、AI 高级选项）要 AI 已连上假服务 → 自动加上 92「AI 解读三步配置」
       140～149（双语正式功能）要在线 AI 已连上假服务 → 自动加上 92
@@ -70,10 +71,14 @@ def plan(secs, want):
             always.add(i)
     chosen = {i for i, s in enumerate(secs) if s["items"] & want}
     sec80, sec92 = find_sec(secs, 80), find_sec(secs, 92)
+    sec18 = find_sec(secs, 18)
     for i in list(chosen):
         its = secs[i]["items"]
         if its & set(range(11, 26)) and sec10 is not None:
             chosen.add(sec10)
+        # 25 和 52 都要求先真的加过一个书签；只选这两项时自动补上 18。
+        if its & {25, 52} and sec18 is not None:
+            chosen.add(sec18)
         if its & ({108, 109, 110, 111, 127}) and sec92 is not None:
             chosen.add(sec92)
         if its & set(range(140, 150)) and sec92 is not None:

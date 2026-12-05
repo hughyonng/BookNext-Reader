@@ -294,6 +294,11 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         get() = prefs.getString("src.book", "cloud") ?: "cloud"
         set(v) { prefs.edit().putString("src.book", v).apply() }
 
+    /** 全屏 AI 助手和 AI 读书内的通用聊天共用这个引擎选择。 */
+    var generalSource: String
+        get() = prefs.getString("src.general_chat", "cloud") ?: "cloud"
+        set(v) { prefs.edit().putString("src.general_chat", v).apply() }
+
     /** 在线翻译先用哪一家：microsoft（默认，国内一般不用代理）/ google（要能访问 Google） */
     var onlineService: String
         get() = prefs.getString("online.service", "microsoft") ?: "microsoft"

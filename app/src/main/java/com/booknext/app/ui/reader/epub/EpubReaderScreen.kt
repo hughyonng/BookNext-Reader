@@ -1231,12 +1231,14 @@ fun EpubReaderScreen(
                 containerSize = areaSize,
                 kind = existing?.let { MarkKind.of(it.type) } ?: menuKind,
                 existing = existing,
-                actions = if (existing != null) {
-                    menuPrefs.visible.filter { it != MenuAction.PARAGRAPH && it != MenuAction.TTS && it != MenuAction.BILINGUAL_RETRANSLATE }
-                } else {
-                    menuPrefs.visible.filter {
-                        it != MenuAction.BILINGUAL_RETRANSLATE || bilingualUi.mode != BilingualMode.ORIGINAL
-                    }
+                actions = run {
+                    val visible = menuPrefs.visible
+                    val bilingualExtra = if (bilingualUi.mode != BilingualMode.ORIGINAL && MenuAction.BILINGUAL_RETRANSLATE !in visible) {
+                        listOf(MenuAction.BILINGUAL_RETRANSLATE)
+                    } else emptyList()
+                    val all = visible + bilingualExtra
+                    if (existing != null) all.filter { it != MenuAction.PARAGRAPH && it != MenuAction.TTS }
+                    else all
                 },
                 night = night,
                 onKindChange = { k ->

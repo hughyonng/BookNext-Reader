@@ -536,6 +536,16 @@ class AiChatsTest {
         assertEquals("", AiChats.decode("""[{"id":"x","turns":[{"q":"问","a":"答"}]}]""").first().turns.first().engine)
     }
 
+    @Test fun roundTripKeepsKindAndOldRecordsDefaultToBook() {
+        val general = SavedChat(
+            "g1", "普通聊天", listOf(ChatTurn("你好", "你好")), 1L, ChatKind.GENERAL,
+        )
+        assertEquals(ChatKind.GENERAL, AiChats.decode(AiChats.encode(listOf(general))).first().kind)
+
+        val old = AiChats.decode("""[{"id":"x","turns":[{"q":"问","a":"答"}]}]""").first()
+        assertEquals(ChatKind.BOOK, old.kind)
+    }
+
     @Test fun decodeGarbage() {
         assertTrue(AiChats.decode(null).isEmpty())
         assertTrue(AiChats.decode("{}").isEmpty())

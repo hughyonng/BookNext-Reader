@@ -111,10 +111,19 @@ class BookKnowledgeProgressTest {
     // ── BookKnowledgeAutoStartPolicy ──
 
     @Test fun localSourceAutoStarts() {
-        assertTrue(BookKnowledgeAutoStartPolicy.shouldAutoStart(AiSource.LOCAL))
+        assertTrue(BookKnowledgeAutoStartPolicy.shouldAutoStart(AiSource.LOCAL, localUsesGpu = false))
     }
 
     @Test fun cloudSourceDoesNotAutoStart() {
-        assertFalse(BookKnowledgeAutoStartPolicy.shouldAutoStart(AiSource.CLOUD))
+        assertFalse(BookKnowledgeAutoStartPolicy.shouldAutoStart(AiSource.CLOUD, localUsesGpu = false))
+    }
+
+    @Test fun gpuBackedLocalSourceDoesNotAutoStartInBackground() {
+        // GPU 模型在后台自动跑会和阅读页绘制争用显卡；必须等用户主动发起请求。
+        assertFalse(BookKnowledgeAutoStartPolicy.shouldAutoStart(AiSource.LOCAL, localUsesGpu = true))
+    }
+
+    @Test fun gpuBackedPolicyDoesNotChangeCloudDecision() {
+        assertFalse(BookKnowledgeAutoStartPolicy.shouldAutoStart(AiSource.CLOUD, localUsesGpu = true))
     }
 }

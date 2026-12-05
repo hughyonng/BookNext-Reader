@@ -9,7 +9,14 @@ import org.junit.Test
 
 class SelectionMenuTest {
     @Test fun defaultOrderAndNewActionsAppended() {
-        assertEquals(listOf("note", "copy", "translate", "ai", "quote", "para", "tts", "retranslate"), SelectionMenuPrefs.parseOrder(null).map { it.key })
+        assertEquals(
+            listOf("copy", "para", "translate", "ai", "tts", "quote", "note", "retranslate"),
+            SelectionMenuPrefs.parseOrder(null).map { it.key },
+        )
+        assertEquals(
+            listOf("复制", "选中本段", "翻译", "AI解读", "朗读", "收藏（金句卡片）", "批注（写想法）"),
+            MenuAction.defaultOrder.filter { it !in MenuAction.defaultHidden }.map { it.label },
+        )
         val o = SelectionMenuPrefs.parseOrder("tts,copy,bogus,copy")
         assertEquals(MenuAction.TTS, o[0])
         assertEquals(MenuAction.COPY, o[1])

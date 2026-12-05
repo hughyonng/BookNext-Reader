@@ -76,11 +76,13 @@ class NotesViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            combine(bookDao.observeAll(), annotationDao.observeAll()) { b, a -> b to a }.collect { (books, anns) ->
+            combine(bookDao.observeAll(), annotationDao.observeAll(), uiPrefs.allBookmarks) { b, a, marks ->
+                Triple(b, a, marks)
+            }.collect { (books, anns, allMarks) ->
                 val byBook = anns.groupBy { it.bookId }
                 val out = ArrayList<NoteGroup>()
                 for (book in books.sortedByDescending { it.lastReadAt }) {
-                    val marks = uiPrefs.observeBookmarks(book.bookId).first()
+                    val marks = allMarks[book.bookId].orEmpty()
                     val notes = byBook[book.bookId].orEmpty().sortedBy { it.createdAt }
                     if (marks.isEmpty() && notes.isEmpty()) continue
                     if (book.format.equals("pdf", true) && notes.isNotEmpty()) {

@@ -83,5 +83,6 @@ object KnowledgeBuildEstimate {
  * 看一眼 [KnowledgeBuildEstimate.pendingChapters] 再决定要不要跑。
  */
 object BookKnowledgeAutoStartPolicy {
-    fun shouldAutoStart(source: AiSource): Boolean = source == AiSource.LOCAL
+    fun shouldAutoStart(source: AiSource, localUsesGpu: Boolean = false): Boolean =
+        source == AiSource.LOCAL && !localUsesGpu
 }

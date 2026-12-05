@@ -31,18 +31,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.booknext.app.data.local.db.AnnotationEntity
 
-/** 长按菜单第二行的功能（设计文档第一节），默认按常用程度排序 */
+/** 长按菜单第二行的功能。默认顺序由 [companion.defaultOrder] 固定。 */
 enum class MenuAction(val key: String, val label: String, val icon: ImageVector) {
-    NOTE("note", "写想法", Icons.Default.EditNote),
     COPY("copy", "复制", Icons.Default.ContentCopy),
-    TRANSLATE("translate", "翻译", Icons.Default.Translate),
-    AI("ai", "AI 解读", Icons.Default.AutoAwesome),
-    QUOTE("quote", "金句卡片", Icons.Default.FormatQuote),
     PARAGRAPH("para", "选中本段", Icons.Default.ViewHeadline),
-    TTS("tts", "从这里朗读", Icons.Default.RecordVoiceOver),
+    TRANSLATE("translate", "翻译", Icons.Default.Translate),
+    AI("ai", "AI解读", Icons.Default.AutoAwesome),
+    TTS("tts", "朗读", Icons.Default.RecordVoiceOver),
+    QUOTE("quote", "收藏（金句卡片）", Icons.Default.Star),
+    NOTE("note", "批注（写想法）", Icons.Default.EditNote),
     BILINGUAL_RETRANSLATE("retranslate", "换引擎重翻", Icons.Default.Refresh);
 
     companion object {
+        val defaultOrder = listOf(COPY, PARAGRAPH, TRANSLATE, AI, TTS, QUOTE, NOTE, BILINGUAL_RETRANSLATE)
+        val defaultHidden = setOf(BILINGUAL_RETRANSLATE)
         fun byKey(k: String): MenuAction? = entries.firstOrNull { it.key == k }
     }
 }
@@ -53,6 +55,17 @@ enum class MenuAction(val key: String, val label: String, val icon: ImageVector)
  */
 class SelectionMenuPrefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("selection_menu", Context.MODE_PRIVATE)
+    init {
+        // 2026-12-06：菜单改成七项固定名称和顺序。旧版本保存的顺序要迁移一次，
+        // 否则用户永远看不到新默认值。
+        if (p.getInt("menu_version", 0) < 2) {
+            p.edit()
+                .putString("order", MenuAction.defaultOrder.joinToString(",") { it.key })
+                .putString("hidden", MenuAction.defaultHidden.joinToString(",") { it.key })
+                .putInt("menu_version", 2)
+                .apply()
+        }
+    }
 
     /** 全部功能按用户排好的顺序（新增的功能排到最后） */
     var order: List<MenuAction>
@@ -91,7 +104,7 @@ class SelectionMenuPrefs(ctx: Context) {
     companion object {
         fun parseOrder(s: String?): List<MenuAction> {
             val saved = (s ?: "").split(',').mapNotNull { MenuAction.byKey(it.trim()) }.distinct()
-            return saved + MenuAction.entries.filter { it !in saved }
+            return saved + MenuAction.defaultOrder.filter { it !in saved }
         }
     }
 }
@@ -217,8 +230,12 @@ fun SelectionMenu(
             // 第二行：功能（可左右滑）
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp)) {
                 actions.forEach { a ->
+                    val itemWidth = when (a) {
+                        MenuAction.TTS, MenuAction.QUOTE, MenuAction.NOTE -> 96.dp
+                        else -> 64.dp
+                    }
                     Column(
-                        Modifier.width(64.dp).clip(RoundedCornerShape(10.dp)).clickable { onAction(a) }.padding(vertical = 6.dp),
+                        Modifier.width(itemWidth).clip(RoundedCornerShape(10.dp)).clickable { onAction(a) }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(a.icon, null, Modifier.size(22.dp))

@@ -51,4 +51,33 @@ class WarmupPlannerTest {
             WarmupPlanner.plan(AiSource.LOCAL, AiSource.CLOUD, TrEngine.HUNYUAN, TrEngine.GENERAL),
         )
     }
+
+    @Test fun gpuBackedLocalAiIsNotPrewarmedOnReadingEntry() {
+        // 真机日志确认：LiteRT GPU 初始化和阅读页绘制争用显卡 fence，点开 AI 读书时会把
+        // UI 线程卡到 ANR。GPU 模型只能等用户真正发起请求时再加载。
+        assertEquals(
+            WarmupTarget.NONE,
+            WarmupPlanner.plan(
+                AiSource.LOCAL, AiSource.CLOUD, TrEngine.GENERAL, TrEngine.GENERAL,
+                localUsesGpu = true,
+            ),
+        )
+        assertEquals(
+            WarmupTarget.NONE,
+            WarmupPlanner.plan(
+                AiSource.CLOUD, AiSource.LOCAL, TrEngine.GENERAL, TrEngine.GENERAL,
+                localUsesGpu = true,
+            ),
+        )
+    }
+
+    @Test fun gpuBackedLocalAiStillAllowsHunyuanPrewarm() {
+        assertEquals(
+            WarmupTarget.HUNYUAN,
+            WarmupPlanner.plan(
+                AiSource.LOCAL, AiSource.CLOUD, TrEngine.HUNYUAN, TrEngine.GENERAL,
+                localUsesGpu = true,
+            ),
+        )
+    }
 }

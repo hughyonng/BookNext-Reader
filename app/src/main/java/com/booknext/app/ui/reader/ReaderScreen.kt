@@ -35,7 +35,7 @@ fun ReaderScreen(
     onOpenAiSettings: () -> Unit = {},
     viewModel: ReaderViewModel = hiltViewModel(),
     assistant: AssistantViewModel = hiltViewModel(),
-    aiBook: AiBookViewModel = hiltViewModel(),
+    aiBook: AiBookSessionViewModel = hiltViewModel(),
     bilingual: BilingualViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()

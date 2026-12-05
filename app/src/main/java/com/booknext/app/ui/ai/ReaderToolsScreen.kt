@@ -51,7 +51,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 
 @HiltViewModel
-class AiAssistantHomeViewModel @Inject constructor(
+class ReaderToolsViewModel @Inject constructor(
     settings: AiSettings,
     bookDao: BookDao,
 ) : ViewModel() {
@@ -62,10 +62,10 @@ class AiAssistantHomeViewModel @Inject constructor(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiAssistantHomeScreen(
+fun ReaderToolsScreen(
     onOpenBook: (String) -> Unit,
     onOpenSettings: () -> Unit,
-    vm: AiAssistantHomeViewModel = hiltViewModel(),
+    vm: ReaderToolsViewModel = hiltViewModel(),
 ) {
     val config by vm.config.collectAsState()
     val recent by vm.recentBooks.collectAsState()
@@ -75,7 +75,7 @@ fun AiAssistantHomeScreen(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text("AI 助手", style = MaterialTheme.typography.headlineMedium) },
+                title = { Text("阅读工具", style = MaterialTheme.typography.headlineMedium) },
                 actions = {
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "AI 设置")
@@ -94,7 +94,7 @@ fun AiAssistantHomeScreen(
         ) {
             AssistantStatus(config)
 
-            Text("阅读工具", style = MaterialTheme.typography.titleMedium)
+            Text("常用工具", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AssistantAction(
                     icon = Icons.Default.Translate,

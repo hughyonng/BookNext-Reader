@@ -68,6 +68,17 @@ class UiPrefs @Inject constructor(
             ?.mapNotNull { it.toIntOrNull() } ?: emptyList()
     }
 
+    /** 笔记页一次订阅全部书签；新增、删除和恢复备份后不需要重新创建页面就能刷新。 */
+    val allBookmarks: Flow<Map<String, List<Int>>> = context.dataStore.data.map { prefs ->
+        prefs.asMap().mapNotNull { (key, value) ->
+            val name = key.name
+            if (!name.startsWith("bookmarks_")) return@mapNotNull null
+            val id = name.removePrefix("bookmarks_")
+            val pages = (value as? String)?.split(",")?.mapNotNull { it.toIntOrNull() }.orEmpty()
+            if (id.isBlank() || pages.isEmpty()) null else id to pages
+        }.toMap()
+    }
+
     suspend fun saveBookmarks(bookId: String, pages: List<Int>) {
         context.dataStore.edit {
             if (pages.isEmpty()) it.remove(stringPreferencesKey("bookmarks_$bookId"))

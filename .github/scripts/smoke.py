@@ -591,6 +591,9 @@ check("02-空书架", has_any(["书架还是空的"]) and has_any(["导入书"])
 go_tab("AI 助手")
 check("03-AI助手-通用聊天", wait_any(["AI Chat", "输入消息…"], timeout=6) is not None,
       "AI 助手页不是全屏通用聊天")
+check("03a-AI助手-多模态入口",
+      all(find(desc=x) is not None for x in ["添加文档", "添加图片", "语音输入", "发送"]),
+      "AI 助手输入区缺少文档 / 图片 / 语音 / 发送入口")
 go_tab("阅读工具")
 check("03b-阅读工具主页", wait_any(["当前 AI", "常用工具"], timeout=6) is not None,
       "阅读工具页没有当前 AI 状态和常用工具")
@@ -612,6 +615,15 @@ def open_ai_settings():
     if not ok:
         print("进 AI 助手设置失败", flush=True)
     return ok
+
+
+def pick_ai_tab(label):
+    """AI 助手设置现在是四个页签；切换后等目标页标题出现。"""
+    p = find(text=label) or find(desc=label)
+    if p is None:
+        return False
+    tap(p, 1.5)
+    return True
 
 
 def open_settings():
@@ -707,8 +719,13 @@ toolbar_tool("12-目录面板", "目录", ["第一章 开端", "第二章 风起
 
 # ---- Aa：排版页 + 6 套正文主题
 if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
-    ok = wait_any(["字号"], timeout=6) is not None and has_any(["排版"]) and has_any(["模式"])
-    check("13-Aa面板-排版", ok, "Aa 面板里没有 排版 / 模式 / 字号")
+    ok = wait_any(["字号"], timeout=6) is not None and all(
+        find(text=x) is not None for x in ["文字", "配色", "版式", "场景"]
+    )
+    check("13-Aa面板-四页签", ok, "Aa 面板里没有 文字 / 配色 / 版式 / 场景 / 字号")
+    tap(find(text="配色"), 1)
+    for _ in range(3):
+        swipe(W // 2, int(H * 0.35), W // 2, int(H * 0.8))
     for name in ["素白", "宣纸", "青瓷", "暮色", "墨夜", "纯黑"]:
         p = find(desc="正文主题 " + name) or find(text=name)
         if not p:
@@ -721,16 +738,19 @@ if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
             check(f"14-正文主题-{name}", False, f"Aa 面板里找不到主题「{name}」")
     # 回到素白
     tap(find(desc="正文主题 素白") or find(text="素白"))
-    for label in ["竖排", "上下滚动", "更多设置"]:
+    tap(find(text="版式"), 1)
+    for _ in range(3):
+        swipe(W // 2, int(H * 0.35), W // 2, int(H * 0.8))
+    for label in ["翻页方式", "上下滚动", "页边距", "屏幕方向"]:
         if not scroll_find(label, tries=4):
             warnings.append(f"13b-Aa面板-版式：找不到「{label}」")
     shot("13b-Aa面板-版式")
-    # 模式页：点「模式」后把面板内容滚回顶部
-    if tap_text("模式"):
+    # 场景页：点「场景」后把面板内容滚回顶部
+    if tap_text("场景"):
         for _ in range(3):
             swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
         ok = wait_any(["夜读"], timeout=5) is not None and has_any(["墨水屏"]) and has_any(["沉浸"])
-        check("15-Aa面板-模式", ok, "「模式」页缺少 夜读 / 墨水屏 / 沉浸")
+        check("15-Aa面板-场景", ok, "「场景」页缺少 夜读 / 墨水屏 / 沉浸")
         if tap_text("夜读", wait=2.5):
             check("15b-场景-夜读打开", True)
             tap_text("夜读", wait=2.5)
@@ -741,7 +761,7 @@ if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
                 tap_text(label, wait=2)
         record_crash("15-场景开关")
     else:
-        check("15-Aa面板-模式", False, "Aa 面板里没有「模式」页")
+        check("15-Aa面板-场景", False, "Aa 面板里没有「场景」页")
     back()
 else:
     check("13-Aa面板-排版", False, "呼不出工具栏或底栏没有 Aa")
@@ -1327,7 +1347,7 @@ if ok:
 # ---- 85. 深色下的两行菜单（正文主题换成「墨夜」，测完换回「素白」）
 def set_theme(name):
     if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
-        tap_text("排版", wait=1)
+        tap_text("配色", wait=1)
         p = find(desc="正文主题 " + name) or find(text=name)
         if not p:
             swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.6))
@@ -1560,7 +1580,7 @@ if open_settings():
 open_book("103-打开EPUB-金句卡片", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
 if select_text(body_point()):
     menu_action("收藏")
-    ok = wait_any(["保存到相册"], timeout=8) is not None
+    ok = wait_any(["金句卡片", "保存"], timeout=8) is not None
     check("103-金句卡片", ok, "没弹出金句卡片")
     for i, name in enumerate(["简洁", "书页", "封面"]):
         shot(f"104-金句卡片-{name}")
@@ -1582,10 +1602,16 @@ if select_text(body_point()):
     check("104b-金句卡片-比例和日期", not miss and dt is not None and not record_crash("104b"), f"缺少比例 {miss} 或「显示日期」")
     tap(dt, 1.0)  # 换回不显示日期
     adb("shell", "rm", "-rf", "/sdcard/Pictures/BookNext")
-    tap_text("保存到相册", wait=4)
+    tap_text("保存", wait=4)
     ls = adb("shell", "ls", "/sdcard/Pictures/BookNext")
     check("105-金句卡片-保存到相册", ".png" in ls, f"相册目录里没有图片（{ls.strip()[:80]}）")
-    close_sheet()
+    tap_text("收藏", wait=2)
+    check(
+        "105b-金句卡片-收藏进笔记",
+        open_notes_home() and wait_any(["金句收藏"], timeout=8) is not None,
+        "金句卡片点收藏后，笔记与书签里没有「金句收藏」",
+    )
+    go_home()
 
 # ---- 106. TXT（转成电子书后同样只有一个菜单）
 go_home()
@@ -1620,7 +1646,7 @@ if toolbar_tool("108-AI读书-打开面板", "AI读书", ["书籍问答", "通�
     check("108b-AI读书-AI引擎两个按钮", find(text="在线 AI") is not None and find(text="离线 AI") is not None,
           "AI 读书下面没有「在线 AI / 离线 AI」两个按钮")
     c0 = dict(fake_ai.COUNTS)
-    tap(sheet_find("到目前为止讲了什么？"), 1)
+    tap(sheet_find("目前剧情"), 1)
     ans = wait_any(["答案在这里"], timeout=20)
     wait_any(["【问书完】"], timeout=15)
     time.sleep(2)
@@ -1661,6 +1687,8 @@ go_home()
 # ---- 112. AI 助手设置：解读面板里的指令（新建 / 排序 / 删除）
 if open_settings():
     open_ai_settings()
+    pick_ai_tab("翻译")
+    pick_ai_tab("解读指令")
     sec = scroll_find("解读面板里的指令")
     check("112-AI设置-指令管理", sec is not None and scroll_find("新建指令") is not None and find(desc="指令 说得更简单") is not None,
           "AI 助手设置里没有指令管理")
@@ -1671,7 +1699,9 @@ if open_settings():
 # 用假 AI 服务记下的最后一次请求（fake_ai.LAST）核对：翻译请求用的是单独的模型，解读请求带上了自定义要求和「详细」的字数要求
 if open_settings():
     open_ai_settings()
-    tap(scroll_find("展开高级选项"), 1.5)
+    pick_ai_tab("在线 AI")
+    adv = find(desc="展开高级选项") or scroll_find("高级", contains=False)
+    tap(adv, 1.5)
     # run 60（W3～W5）：打完「翻译用的模型」键盘没收，后面点「详细」「自定义解读要求」都落在键盘上，
     # 「TESTCUSTOM-history」被打进了「翻译用的模型」（截图 127），所以 127b～127d 测的其实是没设好的状态。
     # 改为每个输入框单独填、收键盘、读回核对；设置没填上时单独报出来，不和 App 的问题混在一起
@@ -1717,7 +1747,7 @@ if open_settings():
     # 改回去，免得影响后面的测试
     if open_settings():
         open_ai_settings()
-        tap(scroll_find("展开高级选项"), 1.5)
+        tap(find(desc="收起高级选项"), 1.5)
         fill_field("翻译用的模型", "")
         hide_keyboard()
         tap(scroll_find_visible("简要"), 1.5)
@@ -1750,7 +1780,7 @@ if open_settings():
             sec = find(desc="通用翻译设置")
             if sec:
                 break
-    ms = scroll_find("微软翻译（默认）")
+    ms = scroll_find("微软翻译", contains=False)
     check("128-AI设置-通用翻译一节", sec is not None and ms is not None and find(text="谷歌翻译") is not None,
           "AI 助手设置里没有「通用翻译（微软 / 谷歌）」或微软 / 谷歌两个选项")
     tap(scroll_find_visible("测速"), 1)
@@ -1800,6 +1830,7 @@ def guide_find(text, desc=False, contains=True, tries=6):
 
 if open_settings():
     open_ai_settings()
+    pick_ai_tab("本机模型")
     sec = scroll_find("本机模型设置")
     e4b = scroll_find("Gemma 4 E4B", contains=True)
     shot("121-AI设置-本机模型")
@@ -1810,6 +1841,8 @@ if open_settings():
           and scroll_find("下载Gemma 4 E4B", tries=3) is not None and not record_crash("121c"),
           "本机模型一节还有「用本机模型」开关，或没下载时没有下载按钮")
     # 本机模型的说明页
+    expand = scroll_find("自己下载模型", contains=False)
+    tap(expand, 1.5)
     g = scroll_find_visible("本机模型：自己下载模型 说明", tries=10)
     check("122-本机模型说明页-能打开", g is not None, "没有把「怎么自己下载」按钮滚到可点击位置")
     tap(g, 2)
@@ -1836,6 +1869,9 @@ if open_settings():
             break
         back()
         time.sleep(1.5)
+    pick_ai_tab("翻译")
+    expand2 = scroll_find("自己下载模型", contains=False)
+    tap(expand2, 1.5)
     ok2 = None
     for _ in range(2):
         g2 = scroll_find_visible("混元翻译：自己下载模型 说明")
@@ -1973,7 +2009,14 @@ def bilingual_pick(label):
     """打开顶栏双语菜单并选一项（显示方式或 AI 引擎）。"""
     if not bilingual_open_menu():
         return False
+    tab = wait_any(["阅读模式"], timeout=5, contains=False)
+    if tab is None:
+        back()
+        return False
+    tap(tab, 1)
     target = wait_any([label], timeout=6, contains=False)
+    if target is None:
+        target = scroll_find(label, tries=6, contains=False)
     if target is None:
         back()
         return False
@@ -1988,14 +2031,18 @@ check("140-双语C1-底栏有双语入口", show_toolbar() and (find(desc="双�
 
 # 在线 AI 已在 92 连到假服务；这里验证四个引擎菜单，并选在线 AI 以便稳定快速生成。
 opened = bilingual_open_menu()
+tap(find(text="AI 模型"), 1)
 shot("141-双语C1-引擎菜单")
 engines = {x: find(text=x) is not None for x in ("在线 AI", "混元翻译", "离线 AI", "通用翻译（微软/谷歌）")}
 check("141-双语C1-四个AI引擎", opened and all(engines.values()), f"双语菜单引擎不全：{engines}")
-check("141c-双语-译文颜色入口", find(text="译文颜色") is not None and find(text="暖灰") is not None,
+tap(find(text="在线 AI"), 2)
+tap(find(text="译文排版"), 1)
+check("141c-双语-译文颜色入口", scroll_find("译文颜色", tries=6) is not None and scroll_find("暖灰", tries=4) is not None,
       "双语菜单里没有译文颜色选项")
+tap(find(text="译文管理"), 1)
 check("141d-双语-导出入口", find(text="导出当前章节") is not None and find(text="导出已翻译章节") is not None,
       "双语菜单里没有导出入口")
-tap(find(text="在线 AI"), 2)
+close_sheet()
 translated0 = len(blog("双语翻译队列："))
 applied0 = len(blog("双语C1：应用="))
 check("141-双语C1-切到对照", bilingual_pick("对照"), "双语菜单里没有「对照」")
@@ -2170,7 +2217,7 @@ while time.time() < end:
     time.sleep(1)
 n0 = len(blog("双语C1：应用="))
 if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
-    if tap_text("排版"):
+    if tap_text("版式"):
         p = scroll_find("上下滚动", tries=6)
         if p is not None:
             tap(p, 2)
@@ -2186,7 +2233,7 @@ check(
 )
 shot("149-双语C1-上下滚动")
 if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
-    if tap_text("排版"):
+    if tap_text("版式"):
         scroll_find("翻页", tries=6)
         tap(find(text="翻页"), 2)
     back()

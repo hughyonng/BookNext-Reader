@@ -30,16 +30,17 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.booknext.app.data.local.db.AnnotationEntity
+import com.booknext.app.ui.common.BookNextIcons
 
 /** 长按菜单第二行的功能。默认顺序由 [companion.defaultOrder] 固定。 */
 enum class MenuAction(val key: String, val label: String, val icon: ImageVector) {
     COPY("copy", "复制", Icons.Default.ContentCopy),
     PARAGRAPH("para", "选中本段", Icons.Default.ViewHeadline),
     TRANSLATE("translate", "翻译", Icons.Default.Translate),
-    AI("ai", "AI解读", Icons.Default.AutoAwesome),
+    AI("ai", "AI解读", BookNextIcons.AiAssistant),
     TTS("tts", "朗读", Icons.Default.RecordVoiceOver),
-    QUOTE("quote", "收藏（金句卡片）", Icons.Default.Star),
-    NOTE("note", "批注（写想法）", Icons.Default.EditNote),
+    QUOTE("quote", "收藏", Icons.Default.Star),
+    NOTE("note", "批注", Icons.Default.EditNote),
     BILINGUAL_RETRANSLATE("retranslate", "换引擎重翻", Icons.Default.Refresh);
 
     companion object {
@@ -230,10 +231,7 @@ fun SelectionMenu(
             // 第二行：功能（可左右滑）
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 4.dp)) {
                 actions.forEach { a ->
-                    val itemWidth = when (a) {
-                        MenuAction.TTS, MenuAction.QUOTE, MenuAction.NOTE -> 96.dp
-                        else -> 64.dp
-                    }
+                    val itemWidth = 68.dp
                     Column(
                         Modifier.width(itemWidth).clip(RoundedCornerShape(10.dp)).clickable { onAction(a) }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,

@@ -40,7 +40,7 @@ fun BookCard(
             Card(
                 modifier = cardSizeMod,
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
                 border = if (isSelected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
             ) {
                 if (book.coverPath != null) {

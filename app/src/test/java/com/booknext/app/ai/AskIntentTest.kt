@@ -17,6 +17,8 @@ class AskIntentTest {
         assertEquals(AskIntent.Route.OVERVIEW, AskIntent.route("这本书的主线是什么"))
         assertEquals(AskIntent.Route.OVERVIEW, AskIntent.route("整体人物关系是怎样的"))
         assertEquals(AskIntent.Route.OVERVIEW, AskIntent.route("全书一共多少章"))
+        assertEquals(AskIntent.Route.OVERVIEW, AskIntent.route("到目前为止讲了什么？"))
+        assertEquals(AskIntent.Route.OVERVIEW, AskIntent.route("帮我看看目前剧情"))
     }
 
     @Test fun routesPositionWords() {

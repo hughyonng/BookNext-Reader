@@ -95,4 +95,40 @@ class KnowledgeCoverageTest {
         val v = KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.SUMMARY, setOf(5, 6, 7, 8), currentChapter = 100)
         assertFalse(v.ok)
     }
+
+    @Test fun timelineRequiresCompleteReadRangeAndExplainsPartialMaterial() {
+        val partial = KnowledgeCoverage.evaluate(
+            KnowledgeCoverage.Tool.TIMELINE,
+            (0..5).toSet(),
+            currentChapter = 10,
+        )
+        assertFalse(partial.ok)
+        assertTrue(partial.note.contains("第1~6章"))
+        assertTrue(partial.note.contains("缺少"))
+
+        val complete = KnowledgeCoverage.evaluate(
+            KnowledgeCoverage.Tool.TIMELINE,
+            (0..10).toSet(),
+            currentChapter = 10,
+        )
+        assertTrue(complete.ok)
+        assertEquals("", complete.note)
+    }
+
+    @Test fun mysteryUsesCoverageRatioAndExplainsPartialMaterial() {
+        val partial = KnowledgeCoverage.evaluate(
+            KnowledgeCoverage.Tool.MYSTERY,
+            setOf(0, 1, 2, 10),
+            currentChapter = 10,
+        )
+        assertFalse(partial.ok)
+        assertTrue(partial.note.contains("不完整"))
+
+        val complete = KnowledgeCoverage.evaluate(
+            KnowledgeCoverage.Tool.MYSTERY,
+            (0..10).toSet(),
+            currentChapter = 10,
+        )
+        assertTrue(complete.ok)
+    }
 }

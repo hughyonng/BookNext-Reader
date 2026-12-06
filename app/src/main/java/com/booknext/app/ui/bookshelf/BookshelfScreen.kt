@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.booknext.app.data.local.db.BookEntity
+import com.booknext.app.ui.common.AppUi
 import java.io.File
 
 enum class SortOrder { TITLE, AUTHOR, UPLOAD_TIME, LAST_READ }
@@ -267,7 +268,7 @@ fun BookshelfScreen(
                     } else if (selectedBooks.isNotEmpty()) {
                         Text("已选 ${selectedBooks.size} 本")
                     } else {
-                        Text("书架", maxLines = 1, style = MaterialTheme.typography.headlineMedium)
+                        Text("书架", maxLines = 1, style = MaterialTheme.typography.headlineLarge)
                     }
                 },
                 navigationIcon = {
@@ -407,9 +408,9 @@ fun BookshelfScreen(
                             } else {
                                 LazyVerticalGrid(
                                     columns = columns,
-                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                                    contentPadding = PaddingValues(horizontal = AppUi.PagePadding, vertical = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
                                     itemsIndexed(displayedBooks) { _, book ->
                                         val isSelected = selectedBooks.contains(book.bookId)
@@ -614,9 +615,9 @@ fun ContinueCard(book: BookEntity, onClick: () -> Unit) {
     val container = Color(com.booknext.app.ui.common.BookAccent.container(accentInt, dark))
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(AppUi.CardRadius),
         color = container,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = AppUi.PagePadding, vertical = 8.dp)
             .semantics { contentDescription = "继续阅读 ${book.title}" },
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -632,8 +633,16 @@ fun ContinueCard(book: BookEntity, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(6.dp))
                 val pct = (book.readingPercent * 100).toInt().coerceIn(0, 100)
-                LinearProgressIndicator(progress = { book.readingPercent.coerceIn(0f, 1f) }, color = accent,
-                    trackColor = accent.copy(alpha = 0.18f), modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)))
+                Box(
+                    Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                        .background(accent.copy(alpha = 0.18f)),
+                ) {
+                    Box(
+                        Modifier.fillMaxHeight()
+                            .fillMaxWidth(book.readingPercent.coerceIn(0f, 1f))
+                            .background(accent),
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text("已读 $pct%", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

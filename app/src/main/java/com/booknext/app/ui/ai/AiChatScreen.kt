@@ -2,8 +2,10 @@ package com.booknext.app.ui.ai
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -26,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.booknext.app.ai.AiSource
+import com.booknext.app.ui.common.AppUi
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,7 +44,7 @@ fun AiChatScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("AI 助手", style = MaterialTheme.typography.headlineMedium) },
+                title = { Text("AI 助手", style = MaterialTheme.typography.headlineLarge) },
                 actions = {
                     IconButton(onClick = vm::newChat) { Icon(Icons.Default.Add, "新对话") }
                     IconButton(onClick = { historyOpen = true }) { Icon(Icons.Default.History, "历史对话") }
@@ -50,8 +53,11 @@ fun AiChatScreen(
             )
         },
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()
+                .padding(horizontal = AppUi.PagePadding),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                 EngineMenu(
                     source = source,
                     onlineLabel = if (config.cloudUsable) "${config.provider.name} · ${config.model}" else "尚未配置",

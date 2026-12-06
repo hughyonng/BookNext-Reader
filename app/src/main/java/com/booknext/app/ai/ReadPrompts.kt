@@ -90,6 +90,7 @@ object ReadPrompts {
     }
 
     const val FOLLOW_MARK = "【追问】"
+    private const val FOLLOW_ASK = "回答正文结束后，另起一行写「【追问】」，下面列 2～3 个可以直接点击继续追问的问题，每行以「- 」开头，每个不超过 20 字，只能基于当前已读内容。"
 
     /** AI 解读（完整版）：一句话结论 + 按类型分角度展开 + 3 个追问建议 */
     fun explainMessages(
@@ -232,6 +233,7 @@ object ReadPrompts {
                 excerpts.forEachIndexed { i, p -> append(excerptLine(i + 1, p)).append("\n\n") }
             }
             append("【问题】\n").append(question.trim())
+            append("\n\n").append(FOLLOW_ASK)
         }
         msgs.add(ChatMessage("user", user))
         return msgs
@@ -252,6 +254,8 @@ object ReadPrompts {
         POINTS("points", "本章要点"),
         RECAP("recap", "前情提要"),
         PEOPLE("people", "人物关系"),
+        TIMELINE("timeline", "时间线梳理"),
+        MYSTERY("mystery", "伏笔疑点"),
     }
 
     fun toolMessages(tool: Tool, title: String, author: String, chapter: String, material: List<Passage>): List<ChatMessage> {
@@ -264,10 +268,14 @@ object ReadPrompts {
                 "只讲已读内容，绝对不要提后面的情节。"
             Tool.PEOPLE -> "下面是用户已经读过的《${title.ifBlank { "这本书" }}》内容节选。请整理到目前为止出场的主要人物：" +
                 "用表格列出「人物 | 身份 / 特点 | 和其他人的关系」，最多 12 人；表格后用 2～3 句话说明最重要的几组关系。只根据节选，不要剧透。"
+            Tool.TIMELINE -> "下面是用户已经读过的《${title.ifBlank { "这本书" }}》内容节选。请按事件实际发生的先后顺序整理一条时间线：" +
+                "用 5～10 条说明重要事件和转折，每条写清阶段或章节、发生了什么、造成了什么结果。不要写成人物表，也不要补充后文。"
+            Tool.MYSTERY -> "下面是用户已经读过的《${title.ifBlank { "这本书" }}》内容节选。请整理已经埋下的伏笔、可疑线索和仍未解释的问题：" +
+                "分成「较明确的线索」和「尚不确定的疑点」两部分，每部分用列表说明依据；不要把猜测写成事实，不要补充后文。"
         }
         val user = buildString {
             bookHeader(title, author, "")
-            append('\n').append(ask).append("\n\n【原文】\n").append(body)
+            append('\n').append(ask).append("\n\n").append(FOLLOW_ASK).append("\n\n【原文】\n").append(body)
         }
         return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
     }
@@ -286,7 +294,36 @@ object ReadPrompts {
             "只依据这些摘要，不要补充摘要里没有的细节，绝对不要提后面的情节。"
         val user = buildString {
             bookHeader(title, author, "")
-            append('\n').append(ask).append("\n\n【摘要】\n").append(body)
+            append('\n').append(ask).append("\n\n").append(FOLLOW_ASK).append("\n\n【摘要】\n").append(body)
+        }
+        return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
+    }
+
+    /** 时间线梳理 / 伏笔疑点使用程序整理好的摘要材料，不再重新从原文里抽样。 */
+    fun summaryToolMessages(
+        tool: Tool,
+        title: String,
+        author: String,
+        summaries: List<String>,
+        coverageNote: String = "",
+    ): List<ChatMessage> {
+        require(tool == Tool.TIMELINE || tool == Tool.MYSTERY)
+        val body = summaries.joinToString("\n\n") { it.trim() }
+        val ask = when (tool) {
+            Tool.TIMELINE -> "下面是《${title.ifBlank { "这本书" }}》已读部分按顺序整理好的摘要。" +
+                "请按事件实际发生的先后顺序整理时间线，用 5～10 条说明重要事件、转折和结果；" +
+                "只依据摘要，不补充后文，不要把摘要里没有的因果关系写死。"
+            Tool.MYSTERY -> "下面是《${title.ifBlank { "这本书" }}》已读部分按顺序整理好的摘要。" +
+                "请整理已经埋下的伏笔、可疑线索和仍未解释的问题，分成「较明确的线索」和「尚不确定的疑点」；" +
+                "只依据摘要，不要把猜测写成事实，不补充后文。"
+        }
+        val user = buildString {
+            bookHeader(title, author, "")
+            if (coverageNote.isNotBlank()) {
+                append("\n【材料覆盖范围】\n").append(coverageNote).append('\n')
+            }
+            append('\n').append(ask).append("\n\n").append(FOLLOW_ASK)
+            append("\n\n【摘要】\n").append(body)
         }
         return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
     }
@@ -311,7 +348,7 @@ object ReadPrompts {
             "表格后用 2～3 句话说明最重要的几组关系。只依据给出的记录，不要编造记录之外的细节。"
         val user = buildString {
             bookHeader(title, author, "")
-            append('\n').append(ask).append("\n\n【人物出场记录】\n").append(body)
+            append('\n').append(ask).append("\n\n").append(FOLLOW_ASK).append("\n\n【人物出场记录】\n").append(body)
         }
         return listOf(ChatMessage("system", SYS), ChatMessage("user", user))
     }

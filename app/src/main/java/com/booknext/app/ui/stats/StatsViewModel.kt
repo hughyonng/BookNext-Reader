@@ -13,6 +13,8 @@ data class StatsState(
     val finishedCount: Int = 0,
     val totalBooks: Int = 0,
     val lastBookTitle: String = "",
+    val lastBookAuthor: String = "",
+    val lastBookPercent: Float = 0f,
 )
 
 @HiltViewModel
@@ -26,11 +28,14 @@ class StatsViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             combine(bookDao.observeAll(), bookDao.observeFinished()) { all, finished ->
+                val latest = all.maxByOrNull { it.lastReadAt }
                 StatsState(
                     totalSeconds = all.sumOf { it.totalReadingSeconds },
                     finishedCount = finished.size,
                     totalBooks = all.size,
-                    lastBookTitle = all.maxByOrNull { it.lastReadAt }?.title ?: "",
+                    lastBookTitle = latest?.title ?: "",
+                    lastBookAuthor = latest?.author.orEmpty().takeUnless { it == "未知" }.orEmpty(),
+                    lastBookPercent = latest?.readingPercent?.coerceIn(0f, 1f) ?: 0f,
                 )
             }.collect { _state.value = it }
         }

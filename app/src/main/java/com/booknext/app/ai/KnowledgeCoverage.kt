@@ -13,7 +13,7 @@ package com.booknext.app.ai
  * 这里只做纯计算，不接数据库，方便单元测试。
  */
 object KnowledgeCoverage {
-    enum class Tool { PEOPLE, RECAP, SUMMARY }
+    enum class Tool { PEOPLE, RECAP, SUMMARY, TIMELINE, MYSTERY }
 
     /** [ok]：知识库覆盖得够不够支撑这个工具；[coveredUpTo]：从第0章开始连续覆盖到的最后一章下标
      * （-1 表示连第0章都没覆盖）；[note]：给用户看的措辞，目前只有 SUMMARY 会用到。 */
@@ -56,6 +56,29 @@ object KnowledgeCoverage {
             Tool.SUMMARY -> {
                 val ok = coveredUpTo >= 0
                 Verdict(ok, coveredUpTo, if (ok) "基于已整理的第1~${coveredUpTo + 1}章" else "")
+            }
+            Tool.TIMELINE -> {
+                val readRange = 0..currentChapter.coerceAtLeast(0)
+                val ok = readRange.all { it in completed }
+                val note = when {
+                    ok -> ""
+                    coveredUpTo >= 0 -> "基于已整理的第1~${coveredUpTo + 1}章，时间线可能缺少未整理章节"
+                    else -> "知识库尚未覆盖开头，时间线可能不完整"
+                }
+                Verdict(ok, coveredUpTo, note)
+            }
+            Tool.MYSTERY -> {
+                val readRange = 0..currentChapter.coerceAtLeast(0)
+                val readCount = readRange.count()
+                val coveredCount = readRange.count { it in completed }
+                val ratio = if (readCount == 0) 1.0 else coveredCount.toDouble() / readCount
+                val ok = currentChapter in completed && ratio >= PEOPLE_MIN_COVERAGE_RATIO
+                val note = when {
+                    ok -> ""
+                    coveredUpTo >= 0 -> "基于已整理的第1~${coveredUpTo + 1}章，线索和疑点可能不完整"
+                    else -> "知识库尚未覆盖开头，线索和疑点可能不完整"
+                }
+                Verdict(ok, coveredUpTo, note)
             }
         }
     }

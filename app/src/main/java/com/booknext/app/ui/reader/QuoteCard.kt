@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -265,10 +266,15 @@ object QuoteCards {
     }
 }
 
-/** 金句卡片：从底部弹出预览，3 种版式左右滑，可以加一句想法，保存到相册或分享 */
+/** 金句卡片：从底部弹出预览，3 种版式左右滑，可以加一句想法，保存、分享或收藏到笔记 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: String) -> Unit) {
+fun QuoteCardSheet(
+    data: QuoteData,
+    onDismiss: () -> Unit,
+    onMade: (thought: String) -> Unit,
+    onCollect: (thought: String) -> Unit,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     // 从 AI 解读「做金句卡片」进来时，一句话结论预先填进想法（可以改或关掉）
@@ -327,8 +333,14 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
             if (withThought) OutlinedTextField(value = thought, onValueChange = { thought = it.take(120) }, modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("显示在卡片底部") }, maxLines = 3)
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(enabled = !busy, onClick = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
                     busy = true
                     scope.launch {
                         val b = withContext(Dispatchers.Default) { QuoteCards.render(d, QuoteLayout.entries[pager.currentPage], opts) }
@@ -340,8 +352,11 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
                         Toast.makeText(ctx, if (ok) "已保存到相册（图片/BookNext）" else "保存失败", Toast.LENGTH_SHORT).show()
                         if (ok) onMade(if (withThought) thought else "")
                     }
-                }) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text("保存到相册") }
-                OutlinedButton(enabled = !busy, onClick = {
+                }) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(4.dp)); Text("保存") }
+                OutlinedButton(
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
                     busy = true
                     scope.launch {
                         val b = withContext(Dispatchers.Default) { QuoteCards.render(d, QuoteLayout.entries[pager.currentPage], opts) }
@@ -349,7 +364,21 @@ fun QuoteCardSheet(data: QuoteData, onDismiss: () -> Unit, onMade: (thought: Str
                         runCatching { QuoteCards.share(ctx, b) }.onFailure { Toast.makeText(ctx, "分享失败：${it.message}", Toast.LENGTH_SHORT).show() }
                         onMade(if (withThought) thought else "")
                     }
-                }) { Icon(Icons.Default.Share, null); Spacer(Modifier.width(6.dp)); Text("分享") }
+                }) { Icon(Icons.Default.Share, null); Spacer(Modifier.width(4.dp)); Text("分享") }
+                FilledTonalButton(
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val note = thought.takeIf { withThought }.orEmpty()
+                        onCollect(note)
+                        Toast.makeText(ctx, "已收藏到笔记", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    },
+                ) {
+                    Icon(Icons.Default.Star, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("收藏")
+                }
             }
         }
     }

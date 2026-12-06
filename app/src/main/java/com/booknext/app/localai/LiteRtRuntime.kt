@@ -1,6 +1,7 @@
 package com.booknext.app.localai
 
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -44,7 +45,11 @@ class LiteRtRuntime private constructor(
             val config = EngineConfig(
                 modelPath = modelPath,
                 backend = if (gpu) Backend.GPU() else Backend.CPU(),
+                // 图片会走 Gemma 的视觉执行器。主模型可以用 GPU/CPU，视觉执行器固定用 CPU，
+                // 避免部分手机 OpenCL 初始化成功但视觉后端随后失败。
+                visionBackend = Backend.CPU(),
                 maxNumTokens = maxTokens,
+                maxNumImages = 10,
                 cacheDir = cacheDir,
             )
             val engine = Engine(config)
@@ -62,6 +67,7 @@ class LiteRtRuntime private constructor(
     fun answer(
         parts: LocalPrompt.Parts,
         maxOutput: Int,
+        imageBytes: List<ByteArray> = emptyList(),
         temperature: Double = DEFAULT_TEMPERATURE,
         topK: Int = DEFAULT_TOP_K,
         topP: Double = DEFAULT_TOP_P,
@@ -75,7 +81,13 @@ class LiteRtRuntime private constructor(
             samplerConfig = SamplerConfig(topK = topK, topP = topP, temperature = temperature),
             maxOutputToken = maxOutput,
         )
-        return Answer(engine.createConversation(cfg), parts.last)
+        val question = Contents.of(
+            buildList {
+                add(Content.Text(parts.last))
+                imageBytes.take(10).forEach { add(Content.ImageBytes(it)) }
+            },
+        )
+        return Answer(engine.createConversation(cfg), question)
     }
 
     /** 释放模型（没有在生成的回答时才调用） */
@@ -86,7 +98,7 @@ class LiteRtRuntime private constructor(
     }
 
     /** 一次回答对应一个对话：[stream] 只能收一次；结束后（含取消）调用 [close] */
-    class Answer(private val conv: Conversation, private val question: String) {
+    class Answer(private val conv: Conversation, private val question: Contents) {
         private val finished = AtomicBoolean(false)
         private var closed = false
 

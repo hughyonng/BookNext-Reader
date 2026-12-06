@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import android.util.Base64
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.ChatMessage
@@ -235,6 +236,16 @@ class LocalLlm @Inject constructor(
         Log.i("BookNext", "本机生成：开始，模型=${m.label}，上下文=$effectiveContext，复用=${isModelLoaded(m, effectiveContext)}")
         val maxOut = (maxTokens ?: LocalPrompt.DEFAULT_MAX_OUTPUT).coerceIn(64, effectiveContext / 2)
         val parts = LocalPrompt.fit(LocalPrompt.split(messages), effectiveContext, maxOut)
+        val imageBytes = messages.lastOrNull()?.attachments
+            ?.mapNotNull { it.dataUrl }
+            ?.mapNotNull { url ->
+                runCatching {
+                    Base64.decode(url.substringAfter(',', ""), Base64.DEFAULT)
+                }.getOrNull()
+            }
+            ?.filter { it.isNotEmpty() }
+            ?.take(10)
+            .orEmpty()
         val temp = temperature ?: (if (m.backend == LocalBackend.LLAMA_CPP) SamplerDefaults.TEMPERATURE.toDouble() else LiteRtRuntime.DEFAULT_TEMPERATURE)
         // A0：诊断日志——这次实际送进模型的材料量和采样参数，摸底阶段用来核对"材料量/温度是否合适"
         Log.i(
@@ -278,6 +289,7 @@ class LocalLlm @Inject constructor(
                 val answer = try {
                     rt.answer(
                         parts, maxOut,
+                        imageBytes = imageBytes,
                         temperature = temp,
                         topK = LiteRtRuntime.DEFAULT_TOP_K,
                         topP = LiteRtRuntime.DEFAULT_TOP_P,

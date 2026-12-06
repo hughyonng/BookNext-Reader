@@ -131,17 +131,27 @@ fun BookNextTheme(
 
 private fun uiTypography(scale: Float): Typography {
     val b = Typography()
-    fun TextStyle.s(): TextStyle = copy(fontSize = (fontSize.value * scale).sp, lineHeight = (lineHeight.value * scale).sp, fontFamily = FontFamily.SansSerif)
+    fun TextStyle.s(): TextStyle = copy(
+        fontSize = (fontSize.value * scale).sp,
+        lineHeight = (lineHeight.value * scale).sp,
+        fontFamily = FontFamily.SansSerif,
+    )
     return Typography(
-        displayLarge = b.displayLarge.s(), displayMedium = b.displayMedium.s(), displaySmall = b.displaySmall.s(),
-        // 书架 / 我的 页大标题：28sp 粗体
-        headlineLarge = b.headlineLarge.copy(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold).s(),
-        headlineMedium = b.headlineMedium.copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold).s(),
-        headlineSmall = b.headlineSmall.copy(fontWeight = FontWeight.SemiBold).s(),
-        titleLarge = b.titleLarge.copy(fontWeight = FontWeight.SemiBold).s(),
-        titleMedium = b.titleMedium.copy(fontWeight = FontWeight.SemiBold).s(),
-        titleSmall = b.titleSmall.s(),
-        bodyLarge = b.bodyLarge.s(), bodyMedium = b.bodyMedium.s(), bodySmall = b.bodySmall.s(),
-        labelLarge = b.labelLarge.s(), labelMedium = b.labelMedium.s(), labelSmall = b.labelSmall.s(),
+        displayLarge = b.displayLarge.s(),
+        displayMedium = b.displayMedium.s(),
+        displaySmall = b.displaySmall.s(),
+        // 全 App 统一：页面标题 26 / 分组 13 / 主文字 16 / 说明 13
+        headlineLarge = b.headlineLarge.copy(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold).s(),
+        headlineMedium = b.headlineMedium.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold).s(),
+        headlineSmall = b.headlineSmall.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold).s(),
+        titleLarge = b.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium).s(),
+        titleMedium = b.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold).s(),
+        titleSmall = b.titleSmall.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium).s(),
+        bodyLarge = b.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp).s(),
+        bodyMedium = b.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp).s(),
+        bodySmall = b.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp).s(),
+        labelLarge = b.labelLarge.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium).s(),
+        labelMedium = b.labelMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium).s(),
+        labelSmall = b.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium).s(),
     )
 }

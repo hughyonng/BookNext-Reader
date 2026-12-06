@@ -1158,7 +1158,7 @@ fun CharacterCardBlock(st: PeopleUi, onSummarize: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         if (st.summary.isBlank() && !st.summaryLoading) {
-            TextButton(onClick = onSummarize) { Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("让 AI 总结他到目前为止的经历") }
+            TextButton(onClick = onSummarize) { Icon(com.booknext.app.ui.common.BookNextIcons.AiAssistant, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("让 AI 总结他到目前为止的经历") }
         } else {
             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Column(Modifier.padding(12.dp)) {

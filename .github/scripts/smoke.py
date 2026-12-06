@@ -1264,7 +1264,7 @@ check("81-长按菜单-只有一个（EPUB）", ok and no_system_menu(),
 shot("81-长按菜单-浅色")
 if ok:
     root = dump()
-    labels = ["批注（写想法）", "复制", "选中本段", "翻译", "AI解读", "朗读", "收藏（金句卡片）"]
+    labels = ["批注", "复制", "选中本段", "翻译", "AI解读", "朗读", "收藏"]
     miss = [x for x in labels if not find(text=x, root=root)]
     if miss:
         n = find_node(desc="长按菜单", root=root)
@@ -1559,7 +1559,7 @@ if open_settings():
 # ---- 103. 金句卡片：3 种版式、保存到相册
 open_book("103-打开EPUB-金句卡片", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
 if select_text(body_point()):
-    menu_action("收藏（金句卡片）")
+    menu_action("收藏")
     ok = wait_any(["保存到相册"], timeout=8) is not None
     check("103-金句卡片", ok, "没弹出金句卡片")
     for i, name in enumerate(["简洁", "书页", "封面"]):

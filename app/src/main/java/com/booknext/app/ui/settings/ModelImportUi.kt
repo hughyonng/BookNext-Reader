@@ -9,6 +9,8 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,10 +20,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -146,64 +151,156 @@ fun ModelCardView(
     chosen: Boolean? = null,
     onChoose: () -> Unit = {},
 ) {
-    OutlinedCard(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$descPrefix ${m.label}" }) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val selected = chosen == true && st is ModelState.Ready
+    OutlinedCard(
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            if (selected) 1.5.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$descPrefix ${m.label}" },
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${m.label}（${m.sizeText}）", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                if (m.recommended) Text("推荐", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
-                if (st is ModelState.Ready) { Spacer(Modifier.width(8.dp)); Text("已下载", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+                Text(
+                    "${m.label} · ${m.sizeText}",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (m.recommended) {
+                    ModelStatusTag("推荐", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(6.dp))
+                }
+                when (st) {
+                    is ModelState.Ready -> ModelStatusTag("已下载", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary)
+                    is ModelState.Paused -> ModelStatusTag("已暂停", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                    else -> Unit
+                }
             }
-            Text(m.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                compactModelNote(m),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+            )
             if (!usableHere) {
-                Text("暂不提供：${m.unavailableReason}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "暂不提供：${m.unavailableReason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 return@Column
             }
             when (st) {
                 is ModelState.Downloading -> {
-                    LinearProgressIndicator(progress = { DownloadMath.fraction(st.done, st.total) }, modifier = Modifier.fillMaxWidth())
-                    Text("正在从${st.source}下载 · ${DownloadMath.sizeLine(st.done, st.total)}" + (st.eta?.let { " · 还要$it" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onPause) { Text("暂停") }
-                        TextButton(onClick = onCancel) { Text("取消") }
+                    ModelProgress(DownloadMath.fraction(st.done, st.total))
+                    Text(
+                        "正在从${st.source}下载 · ${DownloadMath.sizeLine(st.done, st.total)}" + (st.eta?.let { " · 还要$it" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = onPause) { Text("暂停") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = onCancel) { Text("取消") }
                     }
                 }
                 is ModelState.Paused -> {
-                    LinearProgressIndicator(progress = { DownloadMath.fraction(st.done, st.total) }, modifier = Modifier.fillMaxWidth())
-                    Text("已暂停 · ${DownloadMath.sizeLine(st.done, st.total)}", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onStart) { Text("继续") }
+                    ModelProgress(DownloadMath.fraction(st.done, st.total))
+                    Text("${DownloadMath.sizeLine(st.done, st.total)}", style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         TextButton(onClick = onCancel) { Text("取消") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = onStart) { Text("继续") }
                     }
                 }
                 is ModelState.Importing -> {
-                    LinearProgressIndicator(progress = { DownloadMath.fraction(st.done, st.total) }, modifier = Modifier.fillMaxWidth())
+                    ModelProgress(DownloadMath.fraction(st.done, st.total))
                     Text("正在导入「${st.fileName}」并校验 · ${DownloadMath.sizeLine(st.done, st.total)}", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = onCancel) { Text("取消导入") }
+                    TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.End)) { Text("取消导入") }
                 }
                 ModelState.Verifying -> {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    ModelProgress(null)
                     Text("正在校验文件…", style = MaterialTheme.typography.bodySmall)
                 }
-                ModelState.Ready -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ModelState.Ready -> Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     when (chosen) {
-                        true -> Text("已选用", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        true -> Text("● 已选用", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         false -> Button(onClick = onChoose) { Text("改用这个") }
-                        null -> Unit
+                        null -> Spacer(Modifier.width(1.dp))
                     }
                     OutlinedButton(onClick = onDelete) { Text("删除模型") }
                 }
                 is ModelState.Failed -> {
                     Text(st.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = onStart) { Text(if (st.done > 0) "继续下载" else "下载") }
+                    OutlinedButton(
+                        onClick = onStart,
+                        modifier = Modifier.align(Alignment.End),
+                    ) { Text(if (st.done > 0) "继续下载" else "下载") }
                 }
-                ModelState.NotDownloaded -> {
-                    Text("会占用${m.sizeText}，下载和校验时建议空出${ModelSizes.gbText(m.needSpaceBytes)}；默认只在 Wi-Fi 下载",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = onStart, modifier = Modifier.semantics { contentDescription = "下载${m.label}" }) { Text("下载（${m.sizeText}）") }
+                ModelState.NotDownloaded -> Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "需空出约 ${ModelSizes.gbText(m.needSpaceBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onStart,
+                        modifier = Modifier.semantics { contentDescription = "下载${m.label}" },
+                    ) { Text("下载") }
                 }
             }
         }
+    }
+}
+
+private fun compactModelNote(model: ModelSpec): String = when (model.id) {
+    "gemma4-e4b" -> "理解和表达更好，用显卡算时占内存约 1 GB"
+    "qwen3.5-4b-q4km" -> "通用理解与翻译更均衡，比 Gemma E2B 大"
+    "gemma4-e2b" -> "更小更快，回答稍简单"
+    "qwen3.5-9b-q4km" -> "高质量选项，加载和推理更慢，需要较多可用内存"
+    "hymt3-1.8b-q8" -> "Hy-MT3 1.8B · Q8_0，翻得更准"
+    "hymt3-1.8b-q4km" -> "Hy-MT3 1.8B · Q4_K_M，更省空间和内存"
+    else -> model.note
+}
+
+@Composable
+private fun ModelStatusTag(text: String, container: androidx.compose.ui.graphics.Color, content: androidx.compose.ui.graphics.Color) {
+    Surface(shape = RoundedCornerShape(999.dp), color = container, contentColor = content) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun ModelProgress(fraction: Float?) {
+    Box(
+        Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+    ) {
+        Box(
+            Modifier.fillMaxHeight()
+                .fillMaxWidth(fraction?.coerceIn(0f, 1f) ?: 0.35f)
+                .background(MaterialTheme.colorScheme.primary),
+        )
     }
 }
 
@@ -212,36 +309,88 @@ fun ModelCardView(
 fun <M : ModelSpec> ModelImportPanel(importer: ModelImporter<M>, guideTitle: String) {
     val ui by importer.ui.collectAsState()
     var guide by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { importer.onFolderPicked(it) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { importer.onFilePicked(it) }
     val ext = importer.formats.joinToString(" / ") { it.ext }
 
-    Text("自己下载模型", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-    Text("网络不好时，可以在电脑或浏览器里下载 $ext 文件，放进手机的 ${ModelImport.FOLDER} 文件夹，再回来导入。",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = { guide = true }, modifier = Modifier.semantics { contentDescription = "$guideTitle 说明" }) { Text("怎么自己下载") }
-        if (ui.folder == null) {
-            Button(onClick = {
-                ModelFolder.ensureFolder()
-                runCatching { folderPicker.launch(ModelFolder.initialUri()) }
-            }) { Text("授权文件夹") }
-        } else {
-            Button(onClick = { importer.rescan() }, enabled = !ui.scanning, modifier = Modifier.semantics { contentDescription = "重新扫描 $ext" }) {
-                Text(if (ui.scanning) "正在扫描…" else "重新扫描")
+    Surface(
+        onClick = { expanded = !expanded },
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("自己下载模型", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "网络不好时，手动导入 $ext 文件",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "收起自己下载模型" else "展开自己下载模型",
+            )
+        }
+    }
+
+    if (expanded) {
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Text(
+                "用电脑或浏览器下载 $ext 文件，放进手机的 ${ModelImport.FOLDER} 文件夹，再回来导入。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = { guide = true },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$guideTitle 说明" },
+            ) { Text("1. 怎么自己下载") }
+            if (ui.folder == null) {
+                Button(
+                    onClick = {
+                        ModelFolder.ensureFolder()
+                        runCatching { folderPicker.launch(ModelFolder.initialUri()) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("2. 授权文件夹") }
+            } else {
+                OutlinedButton(
+                    onClick = { importer.rescan() },
+                    enabled = !ui.scanning,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "重新扫描 $ext" },
+                ) { Text(if (ui.scanning) "正在扫描…" else "2. 重新扫描文件夹") }
+            }
+            OutlinedButton(
+                onClick = { runCatching { filePicker.launch(arrayOf("*/*")) } },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("3. 选择文件导入") }
+            if (ui.folder != null) {
+                TextButton(onClick = { runCatching { folderPicker.launch(ModelFolder.initialUri()) } }) {
+                    Text("换文件夹")
+                }
+            }
+            ui.folder?.let {
+                Text(
+                    "模型文件夹：$it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (ui.scanned && !ui.scanning && ui.rows.isEmpty() && ui.folder != null) {
+                Text(
+                    "文件夹里没有找到 $ext 文件。放好以后点「重新扫描」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            ui.rows.forEach { row -> ScanRowView(row) { importer.import(row) } }
+            ui.message?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { runCatching { filePicker.launch(arrayOf("*/*")) } }) { Text("选择文件导入") }
-        if (ui.folder != null) TextButton(onClick = { runCatching { folderPicker.launch(ModelFolder.initialUri()) } }) { Text("换文件夹") }
-    }
-    ui.folder?.let { Text("模型文件夹：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    if (ui.scanned && !ui.scanning && ui.rows.isEmpty() && ui.folder != null) {
-        Text("文件夹里没有找到 $ext 文件。放好以后点「重新扫描」。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    ui.rows.forEach { row -> ScanRowView(row) { importer.import(row) } }
-    ui.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
 
     if (guide) {
         // P22（run 72 / 75 的 123b）：没授权文件夹时，以前点说明页的「重新扫描」会先关掉说明页，提示写在设置页这一节的最下面，

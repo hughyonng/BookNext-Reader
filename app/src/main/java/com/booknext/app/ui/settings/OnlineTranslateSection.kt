@@ -3,10 +3,12 @@ package com.booknext.app.ui.settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,35 +65,69 @@ fun OnlineTranslateSection(vm: OnlineTranslateViewModel = hiltViewModel()) {
     val testing by vm.testing.collectAsState()
     val results by vm.results.collectAsState()
 
-    Text("通用翻译（微软 / 谷歌）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "通用翻译设置" })
-    Text("免费的基础翻译，不要 Key，日常够用。在翻译页选「通用翻译」时用这里选的那一家；选的那家连不上时，会自动改用另一家，并在译文下面说明。" +
-        "微软翻译（必应）在国内一般不用代理就能用；谷歌翻译要手机能访问 Google。",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Column(Modifier.selectableGroup()) {
-        OnlineService.entries.forEach { s ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .selectable(selected = service == s, onClick = { vm.choose(s) }, role = Role.RadioButton)
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = service == s, onClick = null)
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(s.label + if (s == OnlineService.MICROSOFT) "（默认）" else "", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (s == OnlineService.MICROSOFT) "必应网页翻译，不要 Key，国内一般能直接连" else "国内要开代理才能用",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "通用翻译",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f).semantics { contentDescription = "通用翻译设置" },
+        )
+        OutlinedButton(onClick = { vm.speedTest() }, enabled = !testing) {
+            Text(if (testing) "测速中…" else "测速")
+        }
+    }
+    Text(
+        "免费，不要 Key。首选服务连不上时会自动改用另一家。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.selectableGroup()) {
+            OnlineService.entries.forEachIndexed { index, s ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .selectable(selected = service == s, onClick = { vm.choose(s) }, role = Role.RadioButton)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = service == s, onClick = null)
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(s.label, style = MaterialTheme.typography.bodyLarge)
+                            if (s == OnlineService.MICROSOFT) {
+                                Spacer(Modifier.width(7.dp))
+                                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                    Text(
+                                        "默认",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            if (s == OnlineService.MICROSOFT) "必应网页翻译，国内一般能直接连" else "国内要开代理才能用",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (index < OnlineService.entries.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 50.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant,
                     )
                 }
             }
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = { vm.speedTest() }, enabled = !testing) { Text(if (testing) "正在测速…" else "测速") }
-        Spacer(Modifier.width(12.dp))
-        if (testing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-    }
+    if (testing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
     results.forEach { r ->
         val ok = r.millis != null
         Text(

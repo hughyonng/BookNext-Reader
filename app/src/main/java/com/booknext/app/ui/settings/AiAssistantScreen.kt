@@ -3,9 +3,11 @@ package com.booknext.app.ui.settings
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -13,11 +15,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -34,6 +38,7 @@ import com.booknext.app.ai.ExplainDepth
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.AiSettings
+import com.booknext.app.ui.common.AppUi
 import com.booknext.app.ui.reader.openUrl
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,10 +126,18 @@ class AiAssistantViewModel @Inject constructor(
     fun clearCache(done: () -> Unit) { viewModelScope.launch { cache.clear(); _cacheCount.value = 0; done() } }
 }
 
-/** 我的 → 设置 → AI 助手：一页搞定，点卡片选服务 */
+private enum class AiSettingsTab(val label: String) {
+    ONLINE("在线 AI"),
+    LOCAL("本机模型"),
+    TRANSLATE("翻译"),
+    INSTRUCTIONS("解读指令"),
+}
+
+/** 我的 → 设置 → AI 助手：在线 AI、本机模型、翻译、解读指令四个页签。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewModel()) {
+    var tab by rememberSaveable { mutableStateOf(AiSettingsTab.ONLINE) }
     val cfg by vm.config.collectAsState()
     val status by vm.status.collectAsState()
     val testing by vm.testing.collectAsState()
@@ -152,59 +165,111 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     val p = cfg.provider
 
     Scaffold(topBar = {
-        TopAppBar(title = { Text("AI 助手") }, navigationIcon = {
+        TopAppBar(title = { Text("AI 助手", style = MaterialTheme.typography.headlineLarge) }, navigationIcon = {
             IconButton(onClick = { vm.saveFields(base, model, tmodel); onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
         })
     }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("在线 AI", style = MaterialTheme.typography.titleSmall)
-            Text("连接你自己的 AI 服务（要 API Key）。在翻译、解读、AI 读书页面上选「在线 AI」时用这里连好的服务；" +
-                "选「离线 AI」「混元翻译」「通用翻译」时，用下面各节里选好的。", style = MaterialTheme.typography.bodyLarge)
-            Text("选中的文字只在你点按钮时才发给你选的服务；API Key 只加密保存在这台手机上，不会上传，也不进备份。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("选择服务（点一张卡片）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 「自定义服务」这张模板卡片本身不再出现（点一下改成开新增对话框，见下面的「+ 自定义服务」）；
-                // 唯一例外：如果当前选中的正好是这个模板 id（比如从阅读页的快速三步配置那边选了「自定义服务」
-                // 填过一次，走的是旧的单槛位），还是要显示出来，不然没有一张卡片是选中状态，显得像没选
-                (AiProviders.ALL.filter { it.id != AiProviders.CUSTOM.id || it.id == p.id } + customProviders).forEach { pr ->
-                    val sel = pr.id == p.id
-                    OutlinedCard(
-                        onClick = { vm.saveFields(base, model, tmodel); vm.select(pr) },
-                        border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.semantics { contentDescription = pr.name + if (sel) "（已选）" else "" },
-                    ) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(pr.name, style = MaterialTheme.typography.bodyMedium)
-                            if (sel) { Spacer(Modifier.width(6.dp)); Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) }
-                        }
-                    }
-                }
-                // 新增自定义服务的入口：永远排在最后，点一下是打开新增对话框，不是选中它
-                OutlinedCard(
-                    onClick = { addingCustom = true },
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.semantics { contentDescription = "新增自定义服务" },
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            AiSettingsTabs(tab) { tab = it }
+            when (tab) {
+                AiSettingsTab.ONLINE -> Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("自定义服务", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "连接你自己的 AI 服务，翻译和解读时使用。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text("选择服务", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            val choices: List<AiProvider?> =
+                (AiProviders.ALL.filter { it.id != AiProviders.CUSTOM.id || it.id == p.id } + customProviders) + null
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                choices.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        row.forEach { provider ->
+                            val selected = provider?.id == p.id
+                            val providerName = provider?.name
+                                ?.replace("（电脑上的模型）", "（电脑）")
+                                ?.replace("自定义服务", "自定义")
+                            OutlinedCard(
+                                onClick = {
+                                    if (provider == null) addingCustom = true
+                                    else {
+                                        vm.saveFields(base, model, tmodel)
+                                        vm.select(provider)
+                                    }
+                                },
+                                border = BorderStroke(
+                                    if (selected) 2.dp else 1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .semantics {
+                                        contentDescription = if (provider == null) {
+                                            "新增自定义服务"
+                                        } else {
+                                            providerName + if (selected) "（已选）" else ""
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                                        .padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    if (provider == null) {
+                                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("自定义服务", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    } else {
+                                        Text(
+                                            providerName.orEmpty(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 2,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        )
+                                        if (selected) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                Icons.Default.Check,
+                                                null,
+                                                Modifier.size(15.dp),
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (p.hint.isNotBlank()) Text(p.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (customProviders.any { it.id == p.id })
-                TextButton(onClick = { vm.removeCustom(p.id) }) { Text("删除这个自定义服务", color = MaterialTheme.colorScheme.error) }
-
             if (p.needsKey) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("API Key", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                     if (p.keyUrl.isNotBlank()) TextButton(onClick = { openUrl(ctx, p.keyUrl) }) { Text("去哪里获取 ↗") }
                 }
                 OutlinedTextField(
-                    value = key, onValueChange = { key = it.trim(); vm.saveKey(key) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    value = key, onValueChange = { key = it.trim(); vm.saveKey(key) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 52.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Start),
                     placeholder = { Text("粘贴 API Key") },
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -221,7 +286,10 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             Text(p.modelLabel, style = MaterialTheme.typography.labelLarge)
             Box {
                 OutlinedTextField(
-                    value = model, onValueChange = { model = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    value = model,
+                    onValueChange = { model = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 52.dp),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Start),
                     placeholder = { Text(if (p.id == "doubao") "ep- 开头的接入点 ID" else "模型名") },
                     supportingText = { Text("连接后自动列出可用的${p.modelLabel}，也可以手动输入") },
                     trailingIcon = {
@@ -235,6 +303,9 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 }
             }
             LaunchedEffect(models) { if (models.isNotEmpty() && model.isBlank()) { model = models.first(); vm.saveFields(base, model, tmodel) } }
+            LaunchedEffect(cfg.model) {
+                if (model.isBlank() && cfg.model.isNotBlank()) model = cfg.model
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { vm.test(base, key, model, tmodel) }, enabled = !testing) { Text(if (testing) "正在连接…" else "连接并测试") }
                 Spacer(Modifier.width(12.dp))
@@ -245,10 +316,30 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     cfg.connected -> Text("● 已连接", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
+            Text(
+                "API Key 仅加密保存在本机，不上传、不进入备份。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (customProviders.any { it.id == p.id }) {
+                TextButton(
+                    onClick = { vm.removeCustom(p.id) },
+                    modifier = Modifier.align(Alignment.End),
+                ) { Text("删除这个自定义服务", color = MaterialTheme.colorScheme.error) }
+            }
+                }
+            }
 
             HorizontalDivider()
             Row(Modifier.fillMaxWidth().clickable { advanced = !advanced }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("高级", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("高级", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "接口地址、翻译用的模型",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Icon(if (advanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = if (advanced) "收起高级选项" else "展开高级选项")
             }
             if (advanced) {
@@ -256,20 +347,33 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     label = { Text("接口地址") }, supportingText = { Text("选服务时自动填入，可修改；到 /v1 为止。只有局域网地址可以用 http://") })
                 OutlinedTextField(value = tmodel, onValueChange = { tmodel = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text("翻译用的模型") }, supportingText = { Text("留空 = 跟随上面的模型；可以单独选一个更快更便宜的") })
-                Text("解读默认的详细程度（解读面板里也可以随时切换）", style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ExplainDepth.entries.forEachIndexed { i, d ->
-                        SegmentedButton(selected = depth == d, onClick = { vm.setDepth(d) }, shape = SegmentedButtonDefaults.itemShape(i, ExplainDepth.entries.size)) { Text(d.label) }
-                    }
-                }
-                OutlinedTextField(value = custom, onValueChange = { custom = it; vm.setCustom(it) }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text("自定义解读要求") }, placeholder = { Text("例如：多讲讲历史背景") }, minLines = 2)
-                OutlinedButton(onClick = { vm.clearCache { Toast.makeText(ctx, "已清除", Toast.LENGTH_SHORT).show() } }) {
-                    Text("清除本机缓存的 AI 结果（$cacheCount 条）")
-                }
             }
 
-            HorizontalDivider()
+            Text("解读偏好", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp))
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                ExplainDepth.entries.forEachIndexed { i, d ->
+                    SegmentedButton(selected = depth == d, onClick = { vm.setDepth(d) }, shape = SegmentedButtonDefaults.itemShape(i, ExplainDepth.entries.size)) { Text(d.label) }
+                }
+            }
+            OutlinedTextField(value = custom, onValueChange = { custom = it; vm.setCustom(it) }, modifier = Modifier.fillMaxWidth(),
+                label = { Text("自定义解读要求（选填）") }, placeholder = { Text("例如：多讲讲历史背景") }, minLines = 2)
+            TextButton(
+                onClick = { vm.clearCache { Toast.makeText(ctx, "已清除", Toast.LENGTH_SHORT).show() } },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            ) {
+                Text(
+                    "清除本机缓存的 AI 结果（$cacheCount 条）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+                }
+
+                AiSettingsTab.INSTRUCTIONS -> Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
             Text("解读面板里的指令", style = MaterialTheme.typography.titleSmall)
             Text("解读完以后点一下就能换个角度问。可以新建、修改、删除，用箭头调整顺序。", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -290,16 +394,28 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 if (AiInstructions.BUILTIN.any { b -> instructions.none { it.id == b.id } })
                     TextButton(onClick = { vm.restoreBuiltins() }) { Text("恢复内置指令") }
             }
-            // 本机模型 = 离线 AI（第 3 轮第 8 项）：Gemma 4，在 App 里下载或自己下载后导入
-            HorizontalDivider()
-            LocalModelSection()
-            // 通用翻译（11-27）：微软（默认，国内一般不用代理）/ 谷歌，测速
-            HorizontalDivider()
-            OnlineTranslateSection()
-            // 混元翻译（离线，第 3 轮第 7 项）：选版本、下载、允许流量下载、自己下载后导入
-            HorizontalDivider()
-            OfflineTranslateSection()
-            Spacer(Modifier.height(24.dp))
+                }
+
+                AiSettingsTab.LOCAL -> Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LocalModelSection()
+                    Spacer(Modifier.height(24.dp))
+                }
+
+                AiSettingsTab.TRANSLATE -> Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    OnlineTranslateSection()
+                    HorizontalDivider()
+                    OfflineTranslateSection()
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
         }
     }
     editing?.let { (id, init) ->
@@ -317,6 +433,43 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             advanced = false
             null
         }
+    }
+}
+
+@Composable
+private fun AiSettingsTabs(selected: AiSettingsTab, onSelect: (AiSettingsTab) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+            AiSettingsTab.entries.forEach { tab ->
+                val active = tab == selected
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .selectable(selected = active, role = Role.Tab) { onSelect(tab) }
+                        .padding(top = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        tab.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (active) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(2.dp)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+                                RoundedCornerShape(1.dp),
+                            ),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 

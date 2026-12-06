@@ -14,7 +14,7 @@ class SelectionMenuTest {
             SelectionMenuPrefs.parseOrder(null).map { it.key },
         )
         assertEquals(
-            listOf("复制", "选中本段", "翻译", "AI解读", "朗读", "收藏（金句卡片）", "批注（写想法）"),
+            listOf("复制", "选中本段", "翻译", "AI解读", "朗读", "收藏", "批注"),
             MenuAction.defaultOrder.filter { it !in MenuAction.defaultHidden }.map { it.label },
         )
         val o = SelectionMenuPrefs.parseOrder("tts,copy,bogus,copy")

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,15 +16,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
@@ -43,6 +42,7 @@ import com.booknext.app.update.UpdateDialog
 import com.booknext.app.update.Updater
 import com.booknext.app.data.importer.OpenBookRequest
 import com.booknext.app.data.local.prefs.UiPrefs
+import com.booknext.app.ui.common.BookNextIcons
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.ui.bookshelf.BookshelfScreen
 import com.booknext.app.ui.category.CategoryScreen
@@ -230,15 +230,21 @@ private fun ImportingOverlay() {
     }
 }
 
-private data class TabItem(val key: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector)
-
-private val TABS = listOf(
-    TabItem("shelf", "书架", Icons.AutoMirrored.Outlined.MenuBook, Icons.AutoMirrored.Filled.MenuBook),
-    TabItem("chat", "AI 助手", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
-    TabItem("tools", "阅读工具", Icons.Outlined.Build, Icons.Filled.Build),
-    TabItem("me", "我的", Icons.Outlined.Person, Icons.Filled.Person),
+private data class TabItem(
+    val key: String,
+    val label: String,
+    @DrawableRes val icon: Int,
+    @DrawableRes val selectedIcon: Int,
 )
 
+private val TABS = listOf(
+    TabItem("shelf", "书架", R.drawable.ic_nav_shelf, R.drawable.ic_nav_shelf_filled),
+    TabItem("chat", "AI 助手", R.drawable.ic_nav_ai, R.drawable.ic_nav_ai_filled),
+    TabItem("tools", "阅读工具", R.drawable.ic_nav_tools, R.drawable.ic_nav_tools_filled),
+    TabItem("me", "我的", R.drawable.ic_nav_me, R.drawable.ic_nav_me_filled),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MainShell(
     openRequest: OpenBookRequest? = null,
@@ -247,6 +253,7 @@ fun MainShell(
     var tab by rememberSaveable { mutableStateOf("shelf") }
     var overlayStack by remember { mutableStateOf(listOf<Overlay>()) }
     val currentOverlay = overlayStack.lastOrNull()
+    val imeVisible = WindowInsets.isImeVisible
 
     fun push(o: Overlay) { overlayStack = overlayStack + o }
     fun pop() { overlayStack = overlayStack.dropLast(1) }
@@ -315,8 +322,12 @@ fun MainShell(
                     NavigationRailItem(
                         selected = tab == t.key,
                         onClick = { tab = t.key },
-                        icon = { Icon(if (tab == t.key) t.selectedIcon else t.icon, contentDescription = t.label) },
-                        label = { Text(t.label) },
+                        icon = { Icon(painterResource(if (tab == t.key) t.selectedIcon else t.icon), contentDescription = t.label) },
+                        label = { Text(t.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = NavigationRailItemDefaults.colors(
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                        ),
                     )
                 }
             }
@@ -326,14 +337,25 @@ fun MainShell(
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    TABS.forEach { t ->
-                        NavigationBarItem(
-                            selected = tab == t.key,
-                            onClick = { tab = t.key },
-                            icon = { Icon(if (tab == t.key) t.selectedIcon else t.icon, contentDescription = t.label) },
-                            label = { Text(t.label) },
-                        )
+                if (!imeVisible) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.heightIn(min = 68.dp),
+                    ) {
+                        TABS.forEach { t ->
+                            NavigationBarItem(
+                                selected = tab == t.key,
+                                onClick = { tab = t.key },
+                                icon = { Icon(painterResource(if (tab == t.key) t.selectedIcon else t.icon), contentDescription = t.label) },
+                                label = { Text(t.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                alwaysShowLabel = true,
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                ),
+                            )
+                        }
                     }
                 }
             },

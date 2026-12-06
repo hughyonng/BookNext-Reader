@@ -541,6 +541,37 @@ fun ReaderScreen(
                     ))
                 }
             },
+            onCollect = { thought ->
+                val existing = pl.existing ?: annotations.firstOrNull {
+                    it.locatorJson == pl.locatorJson && it.selectedText == pl.text
+                }
+                if (existing != null) {
+                    viewModel.saveAnnotation(
+                        existing.copy(
+                            type = "quote",
+                            color = com.booknext.app.ui.reader.HighlightStyles.PINK.color,
+                            selectedText = pl.text,
+                            note = thought,
+                            source = "quote",
+                        ),
+                    )
+                } else {
+                    viewModel.saveAnnotation(
+                        com.booknext.app.data.local.db.AnnotationEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            bookId = bookId,
+                            locatorJson = pl.locatorJson,
+                            type = "quote",
+                            color = com.booknext.app.ui.reader.HighlightStyles.PINK.color,
+                            selectedText = pl.text,
+                            note = thought,
+                            source = "quote",
+                        ),
+                    )
+                }
+                quoteFor = null
+                quoteThought = ""
+            },
         )
     }
 }

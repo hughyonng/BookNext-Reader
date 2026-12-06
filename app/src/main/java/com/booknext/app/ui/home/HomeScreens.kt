@@ -39,6 +39,11 @@ import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.ui.common.tnum
+import com.booknext.app.ui.common.AppListRow
+import com.booknext.app.ui.common.AppMetricTile
+import com.booknext.app.ui.common.AppSectionCard
+import com.booknext.app.ui.common.AppSectionTitle
+import com.booknext.app.ui.common.AppUi
 import com.booknext.app.ui.reader.HighlightStyles
 import com.booknext.app.ui.reader.Excerpts
 import com.booknext.app.ui.reader.ReaderJump
@@ -123,7 +128,7 @@ fun NotesScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text("笔记", style = MaterialTheme.typography.headlineMedium) },
+                title = { Text("笔记与书签", style = MaterialTheme.typography.headlineLarge) },
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack) {
@@ -154,7 +159,7 @@ fun NotesScreen(
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(groups, key = { it.book.bookId }) { g ->
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Surface(shape = RoundedCornerShape(AppUi.CardRadius), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Row(
                             Modifier.fillMaxWidth().clickable { onOpenBook(g.book.bookId) }.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -212,7 +217,15 @@ private fun NoteRow(n: AnnotationEntity, onCopy: () -> Unit, onClick: () -> Unit
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             if (n.selectedText.isNotBlank()) Text(n.selectedText, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-            if (n.note.isNotBlank()) Text(HighlightStyles.noteLabel(n) + "：" + n.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            if (n.source == "quote") {
+                Text(
+                    "金句收藏" + if (n.note.isNotBlank()) "：" + n.note else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else if (n.note.isNotBlank()) {
+                Text(HighlightStyles.noteLabel(n) + "：" + n.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
             Text("${style.label} · ${dateFmt.format(Date(n.createdAt))}", style = MaterialTheme.typography.labelSmall.tnum(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -240,54 +253,64 @@ fun MeScreen(onOpen: (Overlay) -> Unit, vm: MeViewModel = hiltViewModel()) {
     val ctx = LocalContext.current
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { TopAppBar(title = { Text("我的", style = MaterialTheme.typography.headlineMedium) }) },
+        topBar = { TopAppBar(title = { Text("我的", style = MaterialTheme.typography.headlineLarge) }) },
     ) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
-                onClick = { onOpen(Overlay.Stats) }) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    val (v, u) = hm(st.totalSeconds)
-                    StatCell(v, "累计$u")
-                    StatCell("${st.books}", "书库")
-                    StatCell("${st.finished}", "读完")
-                    StatCell("${st.notes}", "笔记")
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AppUi.PagePadding, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(AppUi.CardGap),
+        ) {
+            val (v, u) = hm(st.totalSeconds)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppMetricTile(v, "累计$u", Modifier.weight(1f).clickable { onOpen(Overlay.Stats) })
+                AppMetricTile("${st.books}", "书库", Modifier.weight(1f).clickable { onOpen(Overlay.Stats) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppMetricTile("${st.finished}", "读完", Modifier.weight(1f).clickable { onOpen(Overlay.Stats) })
+                AppMetricTile("${st.notes}", "笔记", Modifier.weight(1f).clickable { onOpen(Overlay.Notes) })
+            }
+
+            AppSectionTitle("阅读")
+            AppSectionCard {
+                MeRow(Icons.Default.BarChart, "阅读统计", "累计时长、读书数量和最近阅读") { onOpen(Overlay.Stats) }
+                MeRow(Icons.Default.EditNote, "笔记与书签", "查看所有划线、想法和书签", showDivider = false) { onOpen(Overlay.Notes) }
+            }
+
+            AppSectionTitle("偏好与数据")
+            AppSectionCard {
+                MeRow(Icons.Default.Settings, "设置", "外观、阅读、AI、朗读和存储") { onOpen(Overlay.Settings) }
+                MeRow(Icons.Default.TouchApp, "点击区域", "设置左右或上下翻页区域") { onOpen(Overlay.TapZones) }
+                MeRow(Icons.Default.Backup, "备份与恢复", "导出或恢复书目、进度和笔记", showDivider = false) { onOpen(Overlay.Backup) }
+            }
+
+            AppSectionTitle("关于")
+            AppSectionCard {
+                MeRow(Icons.Default.Info, "关于与开源许可", "BookNext Reader ${BuildConfig.VERSION_NAME}") { onOpen(Overlay.Licenses) }
+                MeRow(Icons.Default.SystemUpdate, "检查更新", "当前版本 ${BuildConfig.VERSION_NAME}", showDivider = false) {
+                    Updater.check(ctx, manual = true)
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Column {
-                    MeRow(Icons.Default.BarChart, "阅读统计") { onOpen(Overlay.Stats) }
-                    MeRow(Icons.Default.EditNote, "笔记与书签", "查看所有划线和想法") { onOpen(Overlay.Notes) }
-                    MeRow(Icons.Default.Settings, "设置", "外观、阅读偏好、朗读、存储") { onOpen(Overlay.Settings) }
-                    MeRow(Icons.Default.TouchApp, "点击区域", "看看点屏幕哪里做什么") { onOpen(Overlay.TapZones) }
-                    MeRow(Icons.Default.Backup, "备份与恢复", "导出 / 导入书目、进度、笔记和设置") { onOpen(Overlay.Backup) }
-                    MeRow(Icons.Default.Info, "关于与开源许可", "版本 ${BuildConfig.VERSION_NAME}") { onOpen(Overlay.Licenses) }
-                    MeRow(Icons.Default.SystemUpdate, "检查更新", "当前版本 ${BuildConfig.VERSION_NAME}") { Updater.check(ctx, manual = true) }
-                }
-            }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
-private fun StatCell(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.headlineMedium.tnum(), color = MaterialTheme.colorScheme.primary)
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-fun MeRow(icon: ImageVector, title: String, sub: String? = null, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+fun MeRow(
+    icon: ImageVector,
+    title: String,
+    sub: String? = null,
+    showDivider: Boolean = true,
+    onClick: () -> Unit,
+) {
+    AppListRow(
+        icon = icon,
+        title = title,
+        subtitle = sub,
+        onClick = onClick,
+        showDivider = showDivider,
+    )
 }

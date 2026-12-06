@@ -45,8 +45,8 @@ fun CategoryScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    if (selectedFolderForEdit != null) Text("已选中 1 项")
-                    else Text(selectedFolder ?: "我的分类")
+                    if (selectedFolderForEdit != null) Text("已选中 1 项", style = MaterialTheme.typography.headlineLarge)
+                    else Text(selectedFolder ?: "我的分类", style = MaterialTheme.typography.headlineLarge)
                 },
                 navigationIcon = {
                     if (selectedFolder != null) {
@@ -96,8 +96,8 @@ fun CategoryScreen(
                             modifier = Modifier.size(64.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(12.dp))
-                        Text("还没有分类")
-                        Text("点击右上角新建文件夹", fontSize = 12.sp,
+                        Text("还没有分类", style = MaterialTheme.typography.titleMedium)
+                        Text("点击右上角新建文件夹", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -160,8 +160,8 @@ fun CategoryScreen(
                             modifier = Modifier.size(64.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(12.dp))
-                        Text("文件夹为空")
-                        Text("点击右上角 + 添加书籍", fontSize = 12.sp,
+                        Text("文件夹为空", style = MaterialTheme.typography.titleMedium)
+                        Text("点击右上角 + 添加书籍", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -277,7 +277,7 @@ fun CategoryScreen(
                                     tint = MaterialTheme.colorScheme.primary)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(book.title, maxLines = 1)
-                                    Text(book.author, fontSize = 12.sp,
+                                    Text(book.author, style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1)
                                 }

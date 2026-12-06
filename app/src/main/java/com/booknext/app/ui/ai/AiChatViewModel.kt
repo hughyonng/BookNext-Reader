@@ -9,6 +9,7 @@ import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiEngine
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.ChatAttachment
 import com.booknext.app.ai.ChatKind
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.GeneralChatPrompts
@@ -87,20 +88,36 @@ class AiChatViewModel @Inject constructor(
         _turns.value = _turns.value.dropLast(1) + last.copy(loading = false)
     }
 
-    fun send(question: String) {
-        val q = question.trim()
-        if (q.isEmpty() || _turns.value.lastOrNull()?.loading == true) return
+    fun send(question: String, attachments: List<ChatAttachment> = emptyList()) {
+        val typed = question.trim()
+        if ((typed.isEmpty() && attachments.isEmpty()) || _turns.value.lastOrNull()?.loading == true) return
+        val visibleQuestion = typed.ifBlank { "请分析这些附件" }
+        val attachmentText = attachments
+            .filter { it.text.isNotBlank() }
+            .joinToString("\n\n") { "[附件：${it.name}]\n${it.text}" }
+        val modelQuestion = if (attachmentText.isBlank()) {
+            visibleQuestion +
+                if (attachments.isNotEmpty()) "\n\n[用户附加了：${attachments.joinToString("、") { it.name }}]" else ""
+        } else {
+            "$visibleQuestion\n\n$attachmentText"
+        }
         val src = _source.value
         val generator = engine.chat(src, feature = "general_chat")
         val history = _turns.value
             .filter { !it.loading && it.error == null && it.answer.isNotBlank() }
             .map { it.question to it.answer }
         val index = _turns.value.size
-        _turns.value = _turns.value + GeneralTurn(q, engine = "${src.label}（${generator.label}）")
+        val shownQuestion = visibleQuestion +
+            if (attachments.isNotEmpty()) "\n附件：${attachments.joinToString("、") { it.name }}" else ""
+        _turns.value = _turns.value + GeneralTurn(shownQuestion, engine = "${src.label}（${generator.label}）")
         sendJob = viewModelScope.launch {
             val sb = StringBuilder()
             var failure: AiChunk.Failed? = null
-            generator.stream(GeneralChatPrompts.messages(history, q)).collect { chunk ->
+            val messages = GeneralChatPrompts.messages(history, modelQuestion).let { list ->
+                if (attachments.isEmpty()) list
+                else list.dropLast(1) + list.last().copy(attachments = attachments)
+            }
+            generator.stream(messages).collect { chunk ->
                 when (chunk) {
                     is AiChunk.Text -> {
                         sb.append(chunk.text)

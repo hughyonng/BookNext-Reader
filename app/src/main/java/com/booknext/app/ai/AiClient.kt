@@ -23,7 +23,20 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.SSLException
 
-data class ChatMessage(val role: String, val content: String)
+data class ChatAttachment(
+    val name: String,
+    val mimeType: String = "",
+    /** 文档正文或图片 OCR 得到的文字 */
+    val text: String = "",
+    /** 图片的 data URL；本机模型不会使用，在线兼容接口会作为 image_url 发送 */
+    val dataUrl: String? = null,
+)
+
+data class ChatMessage(
+    val role: String,
+    val content: String,
+    val attachments: List<ChatAttachment> = emptyList(),
+)
 
 /** 流式返回里的一块 */
 sealed class AiChunk {
@@ -176,7 +189,27 @@ class AiClient @Inject constructor(base: OkHttpClient) {
     ): String {
         val m = LinkedHashMap<String, Any?>()
         m["model"] = model
-        m["messages"] = messages.map { mapOf("role" to it.role, "content" to it.content) }
+        m["messages"] = messages.map { message ->
+            val images = message.attachments.mapNotNull { it.dataUrl }
+            mapOf(
+                "role" to message.role,
+                "content" to if (images.isEmpty()) {
+                    message.content
+                } else {
+                    buildList<Any> {
+                        add(mapOf("type" to "text", "text" to message.content))
+                        images.forEach { url ->
+                            add(
+                                mapOf(
+                                    "type" to "image_url",
+                                    "image_url" to mapOf("url" to url),
+                                ),
+                            )
+                        }
+                    }
+                },
+            )
+        }
         m["stream"] = stream
         m["temperature"] = temperature
         if (maxTokens != null) m["max_tokens"] = maxTokens

@@ -32,6 +32,11 @@ import com.booknext.app.Overlay
 import com.booknext.app.data.backup.BackupService
 import com.booknext.app.data.backup.DiagnosticsExportService
 import com.booknext.app.data.local.prefs.UiPrefs
+import com.booknext.app.ui.common.AppSectionCard
+import com.booknext.app.ui.common.AppSectionTitle
+import com.booknext.app.ui.common.AppSegmented
+import com.booknext.app.ui.common.AppSwitchRow
+import com.booknext.app.ui.common.AppUi
 import com.booknext.app.ui.home.MeRow
 import com.booknext.app.ui.reader.look.Look
 import com.booknext.app.ui.reader.look.LookStore
@@ -112,42 +117,50 @@ class AppSettingsViewModel @Inject constructor(
 @Composable
 private fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Scaffold(topBar = {
-        TopAppBar(title = { Text(title) }, navigationIcon = {
+        TopAppBar(title = { Text(title, style = MaterialTheme.typography.headlineLarge) }, navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
         })
     }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(
+            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())
+                .padding(horizontal = AppUi.PagePadding, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(AppUi.CardGap),
+            content = content,
+        )
     }
 }
 
 @Composable
 private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), content = content)
+    Column {
+        AppSectionTitle(title)
+        AppSectionCard(content = content)
     }
 }
 
 @Composable
-private fun SwitchRow(title: String, sub: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
-    }
+private fun SwitchRow(
+    title: String,
+    sub: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    showDivider: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    AppSwitchRow(
+        title = title,
+        subtitle = sub,
+        checked = checked,
+        enabled = enabled,
+        showDivider = showDivider,
+        onCheckedChange = onChange,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        options.forEachIndexed { i, (k, label) ->
-            SegmentedButton(selected = selected == k, onClick = { onSelect(k) }, shape = SegmentedButtonDefaults.itemShape(i, options.size)) { Text(label) }
-        }
-    }
+    AppSegmented(options, selected, onSelect = onSelect)
 }
 
 @Composable
@@ -162,7 +175,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Overlay) -> Unit = {}, vm: AppSe
             Segmented(listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"), look.appearance) { v -> vm.update { it.copy(appearance = v) } }
             SwitchRow("跟随手机壁纸取色", if (Build.VERSION.SDK_INT >= 31) "只影响书架等界面，不影响正文" else "需要 Android 12 及以上",
                 look.dynamicColor, enabled = Build.VERSION.SDK_INT >= 31) { v -> vm.update { it.copy(dynamicColor = v) } }
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                 Text("界面字号 ${(scale * 100).toInt()}%", style = MaterialTheme.typography.bodyLarge)
                 Slider(value = scale, onValueChange = { vm.setUiFontScale((it * 20).toInt() / 20f) }, valueRange = 0.85f..1.3f, steps = 8)
             }
@@ -173,27 +186,31 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Overlay) -> Unit = {}, vm: AppSe
             SwitchRow("音量键翻页", "只在阅读页里有效", look.volumeKeys) { v -> vm.update { it.copy(volumeKeys = v) } }
             SwitchRow("正文边缘信息", "上下边距里淡色显示章节、时间、电量、进度", look.edgeInfo) { v -> vm.update { it.copy(edgeInfo = v) } }
             MeRow(Icons.Default.TouchApp, "点击区域", if (look.tapMode == "tb") "上 / 中 / 下" else "左 / 中 / 右") { onOpen(Overlay.TapZones) }
-            MeRow(Icons.Default.Menu, "长按菜单", "调整功能顺序、隐藏不用的") { onOpen(Overlay.SelectionMenu) }
+            MeRow(Icons.Default.Menu, "长按菜单", "调整功能顺序、隐藏不用的", showDivider = false) { onOpen(Overlay.SelectionMenu) }
         }
         Group("AI 与翻译") {
             MeRow(
-                Icons.Default.AutoAwesome,
+                com.booknext.app.ui.common.BookNextIcons.AiAssistant,
                 "AI 助手",
                 "在线 AI、通用翻译、解读指令与本机模型",
+                showDivider = false,
             ) { onOpen(Overlay.AiAssistant) }
         }
-        Group("朗读") {
-            MeRow(Icons.Default.RecordVoiceOver, "系统朗读引擎设置", "BookNext Reader 使用手机自带的文字转语音") {
+        Group("系统") {
+            MeRow(Icons.Default.RecordVoiceOver, "系统朗读引擎", "使用手机自带的文字转语音") {
                 try { ctx.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 catch (_: Exception) { Toast.makeText(ctx, "打不开系统朗读设置", Toast.LENGTH_SHORT).show() }
             }
-        }
-        Group("存储") {
             MeRow(Icons.Default.CleaningServices, "清除转换缓存", "PDF 重排、繁简转换、格式转换的结果：$cache（需要时会重新生成）") { vm.clearCache() }
-            MeRow(Icons.Default.Backup, "备份与恢复", null) { onOpen(Overlay.Backup) }
+            MeRow(Icons.Default.Backup, "备份与恢复", "书目、进度、笔记和设置", showDivider = false) { onOpen(Overlay.Backup) }
         }
         Group("关于") {
-            MeRow(Icons.Default.Info, "BookNext Reader ${BuildConfig.VERSION_NAME}", "开源许可与致谢") { onOpen(Overlay.Licenses) }
+            MeRow(
+                Icons.Default.Info,
+                "关于与开源许可",
+                "BookNext Reader ${BuildConfig.VERSION_NAME}",
+                showDivider = false,
+            ) { onOpen(Overlay.Licenses) }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -224,18 +241,26 @@ fun BackupScreen(onBack: () -> Unit, vm: AppSettingsViewModel = hiltViewModel())
             MeRow(Icons.Default.Upload, "导出备份", "书目、进度、书签、划线、想法、分类、统计、设置和导入的字体") {
                 exporter.launch("BookNext 备份 ${java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.CHINA).format(java.util.Date())}.zip")
             }
-            MeRow(Icons.Default.Description, "笔记导出为 Markdown", "按书整理，含时间和划线类型") { notes.launch("BookNext 笔记.md") }
+            MeRow(Icons.Default.Description, "笔记导出为 Markdown", "按书整理，含时间和划线类型", showDivider = false) { notes.launch("BookNext 笔记.md") }
         }
         Group("恢复") {
-            MeRow(Icons.Default.Download, "从备份恢复", "可以选择合并或覆盖") { importer.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            MeRow(Icons.Default.Download, "从备份恢复", "可以选择合并或覆盖", showDivider = false) {
+                importer.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+            }
         }
         Group("诊断") {
-            MeRow(Icons.Default.BugReport, "导出诊断信息", "每本书知识库整理到哪一章、最近的AI请求耗时——测试或排查问题时用") {
+            MeRow(Icons.Default.BugReport, "导出诊断信息", "每本书知识库整理到哪一章、最近的AI请求耗时——测试或排查问题时用", showDivider = false) {
                 diag.launch("BookNext 诊断 ${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.CHINA).format(java.util.Date())}.txt")
             }
         }
-        Text("另外，系统的「自动备份」（Google 账号）会备份书目、进度、笔记和设置，但不备份书文件。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(4.dp))
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Text(
+                "系统的「自动备份」（Google 账号）会备份书目、进度、笔记和设置，但不备份书文件。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+            )
+        }
     }
     val u = pendingImport
     if (u != null && !confirmOverwrite) {
@@ -283,8 +308,14 @@ fun TapZonesScreen(onBack: () -> Unit, vm: AppSettingsViewModel = hiltViewModel(
                 }
             }
         }
-        Text("竖排书从右往左翻：左右两侧的功能会对调。\n打开「单手翻页」后，点任意位置都是下一页，双击呼出菜单，右滑或下滑回上一页。\n正文顶部往下拉可以加 / 取消书签；左边缘上下滑动调亮度。",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Text(
+                "竖排书从右往左翻：左右两侧的功能会对调。\n打开「单手翻页」后，点任意位置都是下一页，双击呼出菜单，右滑或下滑回上一页。\n正文顶部往下拉可以加 / 取消书签；左边缘上下滑动调亮度。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+            )
+        }
     }
 }
 
@@ -307,12 +338,27 @@ fun LicensesScreen(onBack: () -> Unit) {
         "AndroidX / Jetpack Compose / Room / Hilt" to "Apache 2.0",
         "LightRead（yzfly/LightRead）" to "PDF 重排与交互设计参考 · AGPL-3.0；BookNext 只借鉴了设计思路和判定规则，没有使用它的代码",
     )
-    Page("关于与开源许可", onBack) {
-        Text("BookNext Reader ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.headlineSmall)
-        Text("纯本地阅读器：书都存在手机上，不联网也能用（翻译、AI 助手和检查更新除外）。", style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Page("关于与更新", onBack) {
+        Surface(
+            shape = RoundedCornerShape(AppUi.CardRadius),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("BookNext Reader", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "版本 ${BuildConfig.VERSION_NAME} · 纯本地阅读器",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         val ctx = LocalContext.current
-        OutlinedButton(onClick = { com.booknext.app.update.Updater.check(ctx, manual = true) }) { Text("检查更新") }
+        AppSectionTitle("应用")
+        AppSectionCard {
+            MeRow(Icons.Default.SystemUpdate, "检查更新", "当前版本 ${BuildConfig.VERSION_NAME}", showDivider = false) {
+                com.booknext.app.update.Updater.check(ctx, manual = true)
+            }
+        }
         Group("开源组件与致谢") {
             items.forEach { (n, d) ->
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -320,6 +366,14 @@ fun LicensesScreen(onBack: () -> Unit) {
                     Text(d, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Text(
+                "书籍和阅读记录默认只保存在本机。翻译、在线 AI 和检查更新会在点击相应功能时联网。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+            )
         }
     }
 }

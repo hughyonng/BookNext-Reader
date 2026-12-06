@@ -2,6 +2,8 @@ package com.booknext.app.ui.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -71,10 +73,28 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
     var confirmDelete by remember { mutableStateOf<OfflineModel?>(null) }
 
     Text("混元翻译（离线）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "混元翻译设置" })
-    Text("下载腾讯混元 Hy-MT3 翻译模型后，没网也能翻译（支持 102 种语言），文字不离开手机。在翻译页选「混元翻译」时用这里选好的版本；" +
-        "查词时只给译文，读音、例句要用在线 AI 或离线 AI。",
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    vm.engineNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    Text(
+        "下载 Hy-MT3 后，没网也能翻译 102 种语言，文字不离开手机。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    vm.engineNote?.let { note ->
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Default.WarningAmber, null, Modifier.size(17.dp))
+                Text(note, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 
     OfflineModels.ALL.forEach { m ->
         val st by vm.state(m).collectAsState()
@@ -85,12 +105,17 @@ fun OfflineTranslateSection(vm: OfflineTranslateViewModel = hiltViewModel()) {
         )
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
-            Text("默认只在 Wi-Fi 下载，模型有 1～2 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
+                Text("默认只在 Wi-Fi 下载，模型有 1～2 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "允许用移动数据下载" })
         }
-        Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "允许用移动数据下载" })
     }
 
     ModelImportPanel(vm.importer, "混元翻译：自己下载模型")

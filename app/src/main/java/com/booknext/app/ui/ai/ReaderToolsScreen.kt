@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
@@ -44,6 +44,11 @@ import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.BookEntity
+import com.booknext.app.ui.common.AppListRow
+import com.booknext.app.ui.common.AppSectionCard
+import com.booknext.app.ui.common.AppSectionTitle
+import com.booknext.app.ui.common.AppUi
+import com.booknext.app.ui.common.BookNextIcons
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
@@ -75,7 +80,7 @@ fun ReaderToolsScreen(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text("阅读工具", style = MaterialTheme.typography.headlineMedium) },
+                title = { Text("阅读工具", style = MaterialTheme.typography.headlineLarge) },
                 actions = {
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "AI 设置")
@@ -89,12 +94,12 @@ fun ReaderToolsScreen(
                 .fillMaxSize()
                 .padding(pad)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(horizontal = AppUi.PagePadding, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(AppUi.CardGap),
         ) {
             AssistantStatus(config)
 
-            Text("常用工具", style = MaterialTheme.typography.titleMedium)
+            AppSectionTitle("常用工具")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AssistantAction(
                     icon = Icons.Default.Translate,
@@ -103,7 +108,7 @@ fun ReaderToolsScreen(
                     modifier = Modifier.weight(1f),
                 ) { latest?.let { onOpenBook(it.bookId) } }
                 AssistantAction(
-                    icon = Icons.Default.AutoAwesome,
+                    icon = BookNextIcons.AiAssistant,
                     title = "AI 读书",
                     note = if (latest == null) "理解一本书" else "理解 ${latest.title}",
                     modifier = Modifier.weight(1f),
@@ -142,9 +147,12 @@ fun ReaderToolsScreen(
                     }
                 }
             } else {
-                Text("最近阅读", style = MaterialTheme.typography.titleMedium)
-                recent.take(5).forEach { book ->
-                    RecentBook(book) { onOpenBook(book.bookId) }
+                AppSectionTitle("最近阅读")
+                val visible = recent.take(5)
+                AppSectionCard {
+                    visible.forEachIndexed { index, book ->
+                        RecentBook(book, showDivider = index < visible.lastIndex) { onOpenBook(book.bookId) }
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -195,13 +203,17 @@ private fun AssistantAction(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(AppUi.CardRadius),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier.clickable(onClick = onClick),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary)
-            Text(title, style = MaterialTheme.typography.titleSmall)
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 122.dp).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium)
             Text(
                 note,
                 style = MaterialTheme.typography.bodySmall,
@@ -214,27 +226,16 @@ private fun AssistantAction(
 }
 
 @Composable
-private fun RecentBook(book: BookEntity, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    listOfNotNull(
-                        book.author.takeIf { it.isNotBlank() },
-                        "已读 ${(book.readingPercent * 100).toInt()}%",
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+private fun RecentBook(book: BookEntity, showDivider: Boolean, onClick: () -> Unit) {
+    val meta = listOfNotNull(
+        book.author.takeIf { it.isNotBlank() },
+        "已读 ${(book.readingPercent * 100).toInt()}%",
+    ).joinToString(" · ")
+    AppListRow(
+        icon = BookNextIcons.ReadingTools,
+        title = book.title,
+        subtitle = meta,
+        onClick = onClick,
+        showDivider = showDivider,
+    )
 }

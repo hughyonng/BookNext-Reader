@@ -67,7 +67,7 @@ fun BookmarksScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("我的书签") },
+                title = { Text("我的书签", style = MaterialTheme.typography.headlineLarge) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
@@ -94,7 +94,7 @@ fun BookmarksScreen(
                     )
                     Text(
                         "在阅读器底部工具栏长按「书签」按钮可以添加",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp, start = 32.dp, end = 32.dp),
                     )
@@ -125,7 +125,7 @@ fun BookmarksScreen(
                                 )
                                 Text(
                                     "${entry.pages.size} 个书签",
-                                    fontSize = 11.sp,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

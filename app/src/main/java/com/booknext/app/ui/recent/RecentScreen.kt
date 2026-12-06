@@ -124,13 +124,13 @@ fun RecentScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (dateStr.isNotEmpty()) {
                                     Spacer(Modifier.height(2.dp))
-                                    Text(dateStr, fontSize = 11.sp,
+                                    Text(dateStr, style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             FilledTonalButton(onClick = { onBookClick(book.bookId) },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                                Text("继续", fontSize = 13.sp)
+                                Text("继续", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -195,7 +195,7 @@ private fun EntryCard(
                 modifier = Modifier.size(28.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(desc, fontSize = 12.sp,
+                Text(desc, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(Icons.AutoMirrored.Filled.ArrowForward, null,
@@ -215,7 +215,7 @@ private fun RecentDetailPage(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("最近阅读 — 全部") },
+                title = { Text("最近阅读", style = MaterialTheme.typography.headlineLarge) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
@@ -269,7 +269,7 @@ private fun RecentDetailPage(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (dateStr.isNotEmpty()) {
                                     Spacer(Modifier.height(2.dp))
-                                    Text(dateStr, fontSize = 11.sp,
+                                    Text(dateStr, style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }

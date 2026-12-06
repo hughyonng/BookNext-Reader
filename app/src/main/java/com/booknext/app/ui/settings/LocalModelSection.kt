@@ -121,8 +121,8 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     var gpuTick by remember { mutableIntStateOf(0) }
 
     Text("本机模型（离线 AI）", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { contentDescription = "本机模型设置" })
-    Text("在手机上直接跑 Gemma 4 或 Qwen3.5，不联网，选中的文字不离开手机。在翻译、解读、AI 读书页面上选「离线 AI」时，用这里选好的模型；" +
-        "第一次用要加载几秒到十几秒。",
+    Text(
+        "在手机上直接运行，不联网，文字不离开手机。首次加载需要几秒到十几秒。",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
     LocalModels.ALL.forEach { m ->
@@ -150,11 +150,6 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
                 ) { Text(mode.label) }
             }
         }
-        Text(
-            computeMode.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     if (chosenModel.backend == LocalBackend.LLAMA_CPP) {
@@ -168,11 +163,6 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
                 ) { Text(mode.label) }
             }
         }
-        Text(
-            qwenContextMode.description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     // 显卡 / 处理器
@@ -196,12 +186,17 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
         }
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
-            Text("默认只在 Wi-Fi 下载，模型有 2.4～5.7 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("允许用移动数据下载", style = MaterialTheme.typography.bodyMedium)
+                Text("默认只在 Wi-Fi 下载，模型有 2.4～5.7 GB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "本机模型允许用移动数据下载" })
         }
-        Switch(checked = metered, onCheckedChange = { vm.setMetered(it) }, modifier = Modifier.semantics { contentDescription = "本机模型允许用移动数据下载" })
     }
 
     ModelImportPanel(vm.importer, "本机模型：自己下载模型")

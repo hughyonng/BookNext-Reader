@@ -22,6 +22,7 @@ class AiBookMaterialProvider @Inject constructor(
         guard: Boolean,
         history: List<Pair<String, String>>,
         bookKey: String,
+        searchHint: String = question,
     ): AskMaterial {
         var knowledgeContext: List<String> = emptyList()
         var coverageNote = ""
@@ -30,7 +31,7 @@ class AiBookMaterialProvider @Inject constructor(
             AskIntent.Route.RANGE -> {
                 val rangeRef = AskIntent.rangeRef(question)
                 if (rangeRef == null) {
-                    searchPool(question, snap, guard)
+                    searchPool(searchHint, snap, guard)
                 } else {
                     val last = snap.chapters.maxOfOrNull { it.index } ?: 0
                     val anchor = (BookCorpus.findChapterIndexByNumber(snap.chapters, rangeRef.number) ?: (rangeRef.number - 1))
@@ -59,7 +60,7 @@ class AiBookMaterialProvider @Inject constructor(
                         }
                         val pool = (if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages)
                             .filter { it.chapter in start..end }
-                        BookCorpus.search(question, pool, 6).ifEmpty { BookCorpus.sampleEvenly(pool, 2400) }
+                        BookCorpus.search(searchHint, pool, 6).ifEmpty { BookCorpus.sampleEvenly(pool, 2400) }
                     }
                 }
             }
@@ -100,9 +101,9 @@ class AiBookMaterialProvider @Inject constructor(
                     }
                 }
                 val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
-                var found = BookCorpus.search(question, pool, 6)
+                var found = BookCorpus.search(searchHint, pool, 6)
                 if (found.isEmpty() && history.isNotEmpty()) {
-                    found = BookCorpus.search(history.last().first + " " + question, pool, 6)
+                    found = BookCorpus.search(history.last().first + " " + searchHint, pool, 6)
                 }
                 if (found.isEmpty()) found = BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6)
                 found
@@ -129,10 +130,15 @@ class AiBookMaterialProvider @Inject constructor(
         val chapterTitle = snap.chapterTitle(pos.chapter)
         val scope = when (tool) {
             ReadPrompts.Tool.POINTS -> chapterTitle.ifBlank { "本节" }
-            else -> if (tool == ReadPrompts.Tool.PEOPLE && !guard) "全书"
-            else "读到「${chapterTitle.ifBlank { "第 ${pos.chapter + 1} 节" }}」为止"
+            else -> {
+                val wholeBook = tool == ReadPrompts.Tool.PEOPLE ||
+                    tool == ReadPrompts.Tool.TIMELINE ||
+                    tool == ReadPrompts.Tool.MYSTERY
+                if (wholeBook && !guard) "全书" else "读到「${chapterTitle.ifBlank { "第 ${pos.chapter + 1} 节" }}」为止"
+            }
         }
         var peopleViews: List<CharacterCard.View> = emptyList()
+        var coverageNote = ""
         val messages = when (tool) {
             ReadPrompts.Tool.POINTS -> {
                 val material = BookCorpus.chapterMaterial(snap.passages, pos.chapter, if (guard) pos else null, 6000)
@@ -140,15 +146,36 @@ class AiBookMaterialProvider @Inject constructor(
                     ReadPrompts.toolMessages(tool, title, author, chapterTitle, it)
                 }
             }
-            ReadPrompts.Tool.RECAP -> {
-                val covered = bookKey.isNotBlank() && KnowledgeCoverage.evaluate(
-                    KnowledgeCoverage.Tool.RECAP, chapterKnowledge.summaryCompletedChapterIndices(bookKey), pos.chapter,
-                ).ok
-                val summaries = if (covered) chapterKnowledge.recapMaterial(bookKey, pos.chapter) else emptyList()
-                if (summaries.isNotEmpty()) ReadPrompts.recapMessages(title, author, summaries)
-                else BookCorpus.recapMaterial(BookCorpus.readOnly(snap.passages, pos), 7000)
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
+            ReadPrompts.Tool.RECAP, ReadPrompts.Tool.TIMELINE, ReadPrompts.Tool.MYSTERY -> {
+                val coverageTool = when (tool) {
+                    ReadPrompts.Tool.TIMELINE -> KnowledgeCoverage.Tool.TIMELINE
+                    ReadPrompts.Tool.MYSTERY -> KnowledgeCoverage.Tool.MYSTERY
+                    else -> KnowledgeCoverage.Tool.RECAP
+                }
+                val verdict = if (bookKey.isBlank()) {
+                    KnowledgeCoverage.Verdict(false, -1)
+                } else {
+                    KnowledgeCoverage.evaluate(
+                        coverageTool,
+                        chapterKnowledge.summaryCompletedChapterIndices(bookKey),
+                        pos.chapter,
+                    )
+                }
+                val usePartialKnowledge = tool != ReadPrompts.Tool.RECAP && verdict.coveredUpTo >= 0
+                val summaries = if (verdict.ok || usePartialKnowledge) {
+                    chapterKnowledge.recapMaterial(bookKey, pos.chapter)
+                } else emptyList()
+                coverageNote = verdict.note
+                if (summaries.isNotEmpty()) {
+                    if (tool == ReadPrompts.Tool.RECAP) ReadPrompts.recapMessages(title, author, summaries)
+                    else ReadPrompts.summaryToolMessages(tool, title, author, summaries, verdict.note)
+                }
+                else {
+                    coverageNote = "知识库尚未覆盖足够章节，本次使用原文抽样"
+                    BookCorpus.recapMaterial(BookCorpus.readOnly(snap.passages, pos), 7000)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
+                }
             }
             ReadPrompts.Tool.PEOPLE -> {
                 val upper = if (guard) pos.chapter else (snap.chapters.maxOfOrNull { it.index } ?: pos.chapter)
@@ -165,12 +192,13 @@ class AiBookMaterialProvider @Inject constructor(
                     ?.let { ReadPrompts.toolMessages(tool, title, author, chapterTitle, it) }
             }
         } ?: return null
-        val cachePart = if (tool == ReadPrompts.Tool.RECAP || tool == ReadPrompts.Tool.PEOPLE) {
+        val cachePart = if (tool != ReadPrompts.Tool.POINTS) {
             if (bookKey.isBlank()) "0" else chapterKnowledge.revisionFor(bookKey).toString()
         } else {
             ((pos.progression * 10).toInt()).toString()
         }
-        return ToolMaterial(messages, scope, peopleViews, cachePart)
+        val finalScope = if (coverageNote.isBlank()) scope else "$scope · $coverageNote"
+        return ToolMaterial(messages, finalScope, peopleViews, cachePart)
     }
 
     private fun searchPool(question: String, snap: AiCorpus.Snapshot, guard: Boolean): List<com.booknext.app.ai.Passage> {

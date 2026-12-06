@@ -11,6 +11,8 @@ import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiCorpus
 import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiInstruction
+import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.BookAiPolicy
@@ -45,6 +47,7 @@ class AiBookSessionViewModel @Inject constructor(
     private val settings: AiSettings,
     private val cache: AiCache,
     private val chats: AiChatStore,
+    private val instructionStore: AiInstructionStore,
     @ApplicationContext private val context: Context,
     private val chapterKnowledge: ChapterKnowledgeRepository,
     private val knowledge: AiBookKnowledgeCoordinator,
@@ -74,6 +77,7 @@ class AiBookSessionViewModel @Inject constructor(
     val toast: StateFlow<String?> = _toast
     val knowledgeOffer: StateFlow<Int?> = knowledge.offer
     val knowledgeProgress: StateFlow<Map<String, com.booknext.app.ai.KnowledgeBuildProgress>> = knowledge.progress
+    val instructions: StateFlow<List<AiInstruction>> = instructionStore.list
 
     private var bookId = ""
     private var title = ""
@@ -162,11 +166,25 @@ class AiBookSessionViewModel @Inject constructor(
 
     fun ask(question: String) = requestBookChat(question.trim(), tool = null, force = false)
 
+    fun askInstruction(instruction: AiInstruction) = requestBookChat(
+        question = instruction.name,
+        tool = null,
+        force = false,
+        modelQuestion = instruction.prompt,
+        searchHint = _turns.value.lastOrNull { !it.loading && it.answer.isNotBlank() }?.question.orEmpty(),
+    )
+
     fun runTool(tool: ReadPrompts.Tool, force: Boolean = false) {
         requestBookChat(tool.label, tool, force)
     }
 
-    private fun requestBookChat(question: String, tool: ReadPrompts.Tool?, force: Boolean) {
+    private fun requestBookChat(
+        question: String,
+        tool: ReadPrompts.Tool?,
+        force: Boolean,
+        modelQuestion: String = question,
+        searchHint: String = question,
+    ) {
         if (question.isBlank() || _turns.value.lastOrNull()?.loading == true) return
         val snap = corpus.value ?: run {
             _toast.value = "全文还在准备，请稍等几秒再问"
@@ -201,16 +219,20 @@ class AiBookSessionViewModel @Inject constructor(
                 val cached = if (force) null else cache.get(key)
                 if (cached != null) {
                     update(index) { copy(answer = cached, loading = false, scope = prepared.scope, fromCache = true) }
+                    scanUnread(index, cached, bid, snap.pos.chapter)
                     saveChat()
                     knowledge.resumeAfterRequest(snap.chapters, _source.value, snap.pos.chapter)
                     return@launch
                 }
                 stream(index, generator, prepared.messages, prepared.scope)
                 val answer = _turns.value.getOrNull(index)?.answer.orEmpty()
-                if (answer.isNotBlank() && _turns.value.getOrNull(index)?.error == null) cache.put(key, "tool", answer)
+                if (answer.isNotBlank() && _turns.value.getOrNull(index)?.error == null) {
+                    cache.put(key, "tool", answer)
+                    scanUnread(index, answer, bid, snap.pos.chapter)
+                }
             } else {
                 val material = withContext(Dispatchers.Default) {
-                    materials.ask(question, snap, title, author, _guard.value, history, bid)
+                    materials.ask(modelQuestion, snap, title, author, _guard.value, history, bid, searchHint)
                 }
                 stream(index, generator, material.messages, "")
                 val turn = _turns.value.getOrNull(index) ?: return@launch
@@ -256,6 +278,15 @@ class AiBookSessionViewModel @Inject constructor(
             }
         }
         update(index) { copy(loading = false, error = failure?.message) }
+    }
+
+    /** B8：所有书籍工具（包括新增的时间线和伏笔疑点）都必须经过未读实体扫描。 */
+    private suspend fun scanUnread(index: Int, answer: String, bookKey: String, currentChapter: Int) {
+        if (!_guard.value || bookKey.isBlank() || answer.isBlank()) return
+        val unread = withContext(Dispatchers.Default) {
+            SpoilerGuard.unreadMentions(answer, chapterKnowledge.knownEntities(bookKey), currentChapter)
+        }
+        update(index) { copy(unreadMentions = unread) }
     }
 
     private fun update(index: Int, change: BookTurn.() -> BookTurn) {

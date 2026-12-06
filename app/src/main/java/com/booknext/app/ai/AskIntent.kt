@@ -24,7 +24,10 @@ object AskIntent {
      * 用 [BookCorpus.findChapterIndexByNumber] 反查，查不到再退回 `number - 1`）。 */
     data class ChapterRangeRef(val number: Int, val direction: RangeDirection)
 
-    private val OVERVIEW_WORDS = listOf("从头到尾", "整体", "主线", "人物关系", "总的来说", "总体", "全书", "总共", "一共")
+    private val OVERVIEW_WORDS = listOf(
+        "从头到尾", "整体", "主线", "人物关系", "总的来说", "总体", "全书", "总共", "一共",
+        "到目前为止", "目前剧情", "讲到现在", "读到现在",
+    )
     private val OPENING_WORDS = listOf("开头", "开篇", "最开始")
     private val ENDING_WORDS = listOf("结尾", "最后", "结局")
 

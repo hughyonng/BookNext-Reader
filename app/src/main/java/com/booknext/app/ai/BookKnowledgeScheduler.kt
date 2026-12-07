@@ -209,10 +209,18 @@ class BookKnowledgeScheduler @Inject constructor(
         jobs[bookId]?.cancel()
         val generation = (generations[bookId] ?: 0L) + 1
         generations[bookId] = generation
-        val initial = KnowledgeBuildProgress(bookId, scale, KnowledgeBuildPhase.CHAPTERS, chapters.size, 0)
+        val modelLabel = generatorFor(ChapterExtractor.FEATURE).label
+        val initial = KnowledgeBuildProgress(
+            bookId = bookId,
+            scale = scale,
+            phase = KnowledgeBuildPhase.CHAPTERS,
+            totalChapters = chapters.size,
+            activeModel = modelLabel,
+            batchSize = KnowledgeBatchPolicy.sizeFor(modelLabel),
+        )
         setProgress(bookId, initial)
         jobs[bookId] = scope.launch {
-            persistStart(bookId, chapters, currentChapter)
+            persistStart(bookId, chapters, currentChapter, modelLabel)
             run(bookId, generation, title, author, chapters, scale, currentChapter, generatorFor)
         }
     }
@@ -321,6 +329,13 @@ class BookKnowledgeScheduler @Inject constructor(
                     it.index !in alreadyDone || block.blockIndex in staleBlocks
                 }
                 if (pending.isEmpty()) return@forEach
+                updateProgress(bookId) {
+                    it.copy(
+                        currentChapterIndex = pending.last().index,
+                        l1DoneBlocks = blocksDone,
+                        l1TotalBlocks = blocks.size,
+                    )
+                }
                 val result = ingestion.ingest(
                     bookId = bookId,
                     title = title,
@@ -461,7 +476,12 @@ class BookKnowledgeScheduler @Inject constructor(
         updated?.let { persistProgress(bookId, it) }
     }
 
-    private suspend fun persistStart(bookId: String, chapters: List<BookChapter>, currentChapter: Int) {
+    private suspend fun persistStart(
+        bookId: String,
+        chapters: List<BookChapter>,
+        currentChapter: Int,
+        activeModel: String,
+    ) {
         val dao = stateDao ?: return
         val totalChapters = chapters.size
         val identities = ChapterIdentityPlanner.plan(bookId, dao.identitiesFor(bookId), chapters)
@@ -483,6 +503,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 doneChapters = previous?.doneChapters ?: 0,
                 failedChapters = previous?.failedChapters ?: 0,
                 totalChapters = totalChapters,
+                activeModel = activeModel,
                 l1TotalBlocks = blocksOf(totalChapters),
                 continuousCoverageEnd = previous?.continuousCoverageEnd ?: -1,
                 startedAt = startedAt,
@@ -528,6 +549,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 doneChapters = progress.doneChapters,
                 failedChapters = progress.failedChapters,
                 totalChapters = progress.totalChapters,
+                activeModel = progress.activeModel,
                 l1DoneBlocks = maxOf(progress.l1DoneBlocks, progress.doneLayers),
                 l1TotalBlocks = if (progress.l1TotalBlocks > 0) progress.l1TotalBlocks else blocksOf(progress.totalChapters),
                 l2DoneChapters = progress.doneChapters,

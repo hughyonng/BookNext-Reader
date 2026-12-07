@@ -3,6 +3,7 @@ package com.booknext.app.data.repository
 import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.ChapterExtractor
 import com.booknext.app.ai.KnowledgeBlockPlan
+import com.booknext.app.ai.KnowledgeBatchPolicy
 import com.booknext.app.ai.KnowledgeChunkExtractor
 import com.booknext.app.ai.LayerSummarizer
 import com.booknext.app.ai.TextGenerator
@@ -49,10 +50,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         generator: TextGenerator,
         includeBlockSummary: Boolean = true,
     ): BlockResult {
-        val batchLimit = if (generator.label.contains("本机") ||
-            generator.label.contains("Gemma", ignoreCase = true) ||
-            generator.label.contains("Qwen", ignoreCase = true)
-        ) 3 else 8
+        val batchLimit = KnowledgeBatchPolicy.sizeFor(generator.label)
         if (block.chapters.size > batchLimit) {
             val parts = block.chapters.chunked(batchLimit)
             val done = LinkedHashSet<Int>()

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.KnowledgeBuildPhase
 import com.booknext.app.ai.KnowledgeBuildProgressText
+import com.booknext.app.ai.KnowledgeBatchPolicy
 import com.booknext.app.data.local.db.KnowledgeRunEventEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.data.local.db.KnowledgePauseReason
@@ -47,6 +48,17 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
     val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
     val status = persisted?.status
     val v2Finished = total > 0 && done >= total
+    val currentChapter = (persisted?.currentChapterIndex ?: memory?.currentChapterIndex ?: 0) + 1
+    val currentBlockStart = persisted?.currentBlockStart ?: ((currentChapter - 1) / 10 * 10)
+    val currentBlockEnd = persisted?.currentBlockEnd ?: (currentBlockStart + 9).coerceAtMost((total - 1).coerceAtLeast(0))
+    val currentBlockNumber = if (total > 0) currentBlockStart / 10 + 1 else 0
+    val totalBlocks = persisted?.l1TotalBlocks?.takeIf { it > 0 }
+        ?: memory?.l1TotalBlocks?.takeIf { it > 0 }
+        ?: if (total > 0) (total + 9) / 10 else 0
+    val doneBlocks = persisted?.l1DoneBlocks ?: memory?.l1DoneBlocks ?: 0
+    val activeModel = persisted?.activeModel?.takeIf { it.isNotBlank() } ?: memory?.activeModel.orEmpty()
+    val batchSize = memory?.batchSize?.takeIf { it > 0 }
+        ?: KnowledgeBatchPolicy.sizeFor(activeModel)
     val label = when {
         pending != null -> "等待确认"
         status == KnowledgeBuildStatus.RUNNING -> "建立中"
@@ -80,7 +92,13 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
                 Column(Modifier.weight(1f)) {
                     Text("本书知识库", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        if (total > 0) "$label · $done/$total 章" else label,
+                        if (total > 0 && status == KnowledgeBuildStatus.RUNNING) {
+                            "建立中 · 块 $currentBlockNumber/$totalBlocks · 已覆盖 $done/$total 章"
+                        } else if (total > 0) {
+                            "$label · $done/$total 章"
+                        } else {
+                            label
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -110,6 +128,29 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
             }
             if (expanded) {
                 val continuous = persisted?.continuousCoverageEnd ?: memory?.continuousCoverageEnd ?: -1
+                if (status == KnowledgeBuildStatus.RUNNING) {
+                    Text(
+                        "当前处理：第 ${currentBlockStart + 1}–${currentBlockEnd + 1} 章 · 每批最多 $batchSize 章",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "全书记忆覆盖：$done/$total 章 · 知识块：$doneBlocks/$totalBlocks",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (activeModel.isNotBlank()) {
+                        Text(
+                            "当前模型：$activeModel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "当前批次返回前，覆盖章数不会增加；不是任务停住。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(
                     buildString {
                         append("当前：第 ${((persisted?.currentChapterIndex ?: memory?.currentChapterIndex ?: 0) + 1)} 章")

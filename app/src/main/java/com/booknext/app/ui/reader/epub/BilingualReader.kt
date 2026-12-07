@@ -7,7 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.booknext.app.ai.AiCache
 import com.booknext.app.ai.AiCacheKeys
 import com.booknext.app.ai.AiChunk
+import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.AiSettings
@@ -17,7 +19,13 @@ import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.BilingualTranslationEntity
 import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
 import com.booknext.app.data.local.db.BilingualSentenceTranslationEntity
+import com.booknext.app.data.remote.OnlineService
 import com.booknext.app.data.remote.OnlineTranslator
+import com.booknext.app.localai.LocalLlm
+import com.booknext.app.localai.LocalModelManager
+import com.booknext.app.localai.LocalModels
+import com.booknext.app.offline.OfflineModelManager
+import com.booknext.app.offline.OfflineModels
 import com.booknext.app.offline.OfflineTranslator
 import com.booknext.app.offline.TrEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -87,11 +95,27 @@ data class BilingualPages(
     val next: List<BilingualParagraph>,
 )
 
+data class BilingualChoice(
+    val id: String,
+    val label: String,
+    /** 在线服务是否已配置好 Key / 模型；离线模型是否已经下载完成 */
+    val available: Boolean,
+)
+
 data class BilingualUi(
     val mode: BilingualMode = BilingualMode.ORIGINAL,
     val engine: TrEngine = TrEngine.GENERAL,
     val engineLabel: String = TrEngine.GENERAL.label,
     val status: String? = null,
+    /** 四个类别下可以切换的具体服务 / 模型；名字和 AI 助手共用同一份配置 */
+    val onlineProviders: List<BilingualChoice> = emptyList(),
+    val onlineProviderId: String = "",
+    val offlineModels: List<BilingualChoice> = emptyList(),
+    val offlineModelId: String = "",
+    val localModels: List<BilingualChoice> = emptyList(),
+    val localModelId: String = "",
+    val generalServices: List<BilingualChoice> = emptyList(),
+    val generalServiceKey: String = "",
     val done: Int = 0,
     val total: Int = 0,
     val prefetch: BilingualPrefetch = BilingualPrefetch.OFF,
@@ -164,9 +188,14 @@ object BilingualReader {
         return "html:not(.bn-unit-sentence) [data-bn-tr]::after{content:attr(data-bn-tr);display:block;margin-top:.3em;" +
             "font-size:calc(1em * $scale);line-height:$leading;opacity:$alpha;font-family:$family;color:$color;" +
             "text-indent:0;font-style:normal;font-weight:normal;-webkit-user-select:none;user-select:none;}" +
-            "html.bn-only:not(.bn-unit-sentence) [data-bn-tr]{font-size:0!important;}" +
-            "html.bn-only:not(.bn-unit-sentence) [data-bn-tr] *{display:none!important;}" +
-            "html.bn-only:not(.bn-unit-sentence) [data-bn-tr]::after{font-size:var(--bn-fs)!important;opacity:1;}"
+            // 仅译文：连还没有译文的段落也隐藏原文，用「翻译中…」占位，避免半个屏幕还是英文原文
+            "html.bn-only:not(.bn-unit-sentence) [data-bn-key]{font-size:0!important;}" +
+            "html.bn-only:not(.bn-unit-sentence) [data-bn-key] *{display:none!important;}" +
+            "html.bn-only:not(.bn-unit-sentence) [data-bn-tr]::after{font-size:var(--bn-fs)!important;opacity:1;}" +
+            "html.bn-only:not(.bn-unit-sentence) [data-bn-key]:not([data-bn-tr])::after{content:'翻译中…';" +
+            "display:block;margin-top:.3em;font-size:var(--bn-fs)!important;line-height:$leading;opacity:.55;" +
+            "font-family:$family;color:$color;text-indent:0;font-style:normal;font-weight:normal;" +
+            "-webkit-user-select:none;user-select:none;}"
     }
 
     /** 采集当前屏可见段 + 后面 [MAX_AHEAD] 段；返回 JSON 字符串（evaluateJavascript 会再包一层引号）。 */
@@ -322,10 +351,12 @@ return JSON.stringify({key:b.getAttribute('data-bn-key')||'',text:text,page:(b.o
 (function(){try{
 var on=document.documentElement.classList.contains('bn-only');
 var xs=document.querySelectorAll('[data-bn-tr]');
-if(!xs.length)return JSON.stringify({on:on,n:0,ok:false});
-var el=xs[0],cs=getComputedStyle(el),child=el.querySelector('*');
-return JSON.stringify({on:on,n:xs.length,size:cs.fontSize,child:child?getComputedStyle(child).display:'none',
-ok:on&&parseFloat(cs.fontSize)===0&&(!child||getComputedStyle(child).display==='none')});
+var keys=document.querySelectorAll('[data-bn-key]');
+if(!keys.length)return JSON.stringify({on:on,n:xs.length,keyed:0,bad:0,ok:false});
+var bad=0;for(var i=0;i<keys.length;i++){if(parseFloat(getComputedStyle(keys[i]).fontSize)!==0)bad++;}
+var el=xs[0]||keys[0],cs=getComputedStyle(el),child=el.querySelector('*');
+return JSON.stringify({on:on,n:xs.length,keyed:keys.length,bad:bad,size:cs.fontSize,child:child?getComputedStyle(child).display:'none',
+ ok:on&&bad===0&&(!child||getComputedStyle(child).display==='none')});
 }catch(e){return 'false';}})()
 """
 
@@ -394,7 +425,9 @@ function first(){var xs=d.querySelectorAll(sel);for(var i=0;i<xs.length;i++){var
 var anchor=first();var old=anchor?anchor.getBoundingClientRect():null;var beforeKey=anchor?(anchor.getAttribute('data-bn-key')||''):'';var n=0;
 d.documentElement.classList.remove('bn-only');
 var xs=d.querySelectorAll('[data-bn-key]');
-for(var i=0;i<xs.length;i++){var el=xs[i],key=el.getAttribute('data-bn-key')||'',tr=data[key];if(mode!=='original'&&tr){var cs=getComputedStyle(el);el.style.setProperty('--bn-fs',cs.fontSize);el.setAttribute('data-bn-tr',tr);void el.offsetHeight;n++;}else{el.removeAttribute('data-bn-tr');el.style.removeProperty('--bn-fs');}}
+for(var i=0;i<xs.length;i++){var el=xs[i],key=el.getAttribute('data-bn-key')||'',tr=data[key],cs=getComputedStyle(el);
+ el.style.setProperty('--bn-fs',cs.fontSize);
+ if(mode!=='original'&&tr){el.setAttribute('data-bn-tr',tr);void el.offsetHeight;n++;}else{el.removeAttribute('data-bn-tr');}}
 if(mode==='only')d.documentElement.classList.add('bn-only');else d.documentElement.classList.remove('bn-only');
 void (document.body&&document.body.offsetHeight);
 var moved=false;
@@ -473,7 +506,10 @@ class BilingualViewModel @Inject constructor(
     private val settings: AiSettings,
     private val aiEngine: AiEngine,
     private val offline: OfflineTranslator,
+    private val offlineManager: OfflineModelManager,
     private val online: OnlineTranslator,
+    private val localManager: LocalModelManager,
+    private val localLlm: LocalLlm,
     private val cache: AiCache,
     private val store: BilingualTranslationDao,
     private val sentenceStore: BilingualSentenceTranslationDao,
@@ -497,6 +533,23 @@ class BilingualViewModel @Inject constructor(
         ),
     )
     val ui: StateFlow<BilingualUi> = _ui.asStateFlow()
+
+    init {
+        refreshChoices()
+        // AI 助手里换了服务或模型时，双语的引擎标签和服务商列表都要跟着刷新。
+        viewModelScope.launch {
+            settings.config.collect { refreshChoices() }
+        }
+        viewModelScope.launch {
+            settings.customProviders.collect { refreshChoices() }
+        }
+        OfflineModels.ALL.forEach { m ->
+            viewModelScope.launch { offlineManager.state(m).collect { refreshChoices() } }
+        }
+        LocalModels.ALL.forEach { m ->
+            viewModelScope.launch { localManager.state(m).collect { refreshChoices() } }
+        }
+    }
 
     private val _translations = MutableStateFlow<Map<String, String>>(emptyMap())
     val translations: StateFlow<Map<String, String>> = _translations.asStateFlow()
@@ -640,13 +693,22 @@ class BilingualViewModel @Inject constructor(
     }
 
     fun setEngine(engine: TrEngine) {
-        if (engine == _ui.value.engine) return
+        switchEngine(engine, false)
+    }
+
+    /** [force]：类别没变、但具体服务商 / 离线模型变了，也要清掉旧模型生成的译文 */
+    private fun switchEngine(engine: TrEngine, force: Boolean) {
+        if (engine == _ui.value.engine && !force) return
         settings.bilingualEngine = engine.key
         cancelWorker("切换引擎→${engine.label}")
         queue.clear()
         queued.clear()
         prefetchKeys.clear()
+        sentenceQueue.clear()
+        sentenceQueued.clear()
+        sentencePrefetchKeys.clear()
         _translations.value = emptyMap()
+        _sentenceTranslations.value = emptyMap()
         _ui.update {
             it.copy(
                 engine = engine,
@@ -656,11 +718,103 @@ class BilingualViewModel @Inject constructor(
                 total = 0,
                 prefetchDone = 0,
                 prefetchTotal = 0,
+                sentenceDone = 0,
+                sentenceTotal = 0,
+                sentencePrefetchDone = 0,
+                sentencePrefetchTotal = 0,
                 switchingMode = false,
                 revision = it.revision + 1,
             )
         }
     }
+
+    /** 在线 AI：选服务商；配置在 AI 助手那份设置里，这里只切过去 */
+    fun selectOnlineProvider(id: String): Boolean {
+        val cfg = settings.config.value
+        val p = AiProviders.byId(id) ?: settings.customProviders.value.firstOrNull { it.id == id } ?: return false
+        if (!settings.configFor(p).cloudUsable) {
+            _ui.update { it.copy(status = "${displayName(p.name)} 还没配置，去 AI 助手设置里选好模型并填 Key") }
+            return false
+        }
+        val changed = cfg.provider.id != p.id
+        settings.selectProvider(p)
+        switchEngine(TrEngine.CLOUD, force = _ui.value.engine == TrEngine.CLOUD && changed)
+        refreshChoices()
+        return true
+    }
+
+    /** 混元翻译：在标准版 / 更准确版之间切；没下载的只提示，不切换 */
+    fun selectOfflineModel(id: String): Boolean {
+        val m = OfflineModels.byId(id) ?: return false
+        if (!offlineManager.isReady(m)) {
+            _ui.update { it.copy(status = "${m.label} 还没下载，去 AI 助手 → 翻译里下载") }
+            return false
+        }
+        val changed = offline.model.id != m.id
+        settings.offlineModelId = m.id
+        offline.release()
+        switchEngine(TrEngine.HUNYUAN, force = _ui.value.engine == TrEngine.HUNYUAN && changed)
+        refreshChoices()
+        return true
+    }
+
+    /** 离线 AI：选已经下载好的本机模型 */
+    fun selectLocalModel(id: String): Boolean {
+        val m = LocalModels.byId(id) ?: return false
+        if (!localManager.isReady(m)) {
+            _ui.update { it.copy(status = "${m.label} 还没下载，去 AI 助手 → 本机模型里下载") }
+            return false
+        }
+        val changed = localLlm.model.id != m.id
+        settings.localModelId = m.id
+        localLlm.release()
+        switchEngine(TrEngine.LOCAL, force = _ui.value.engine == TrEngine.LOCAL && changed)
+        refreshChoices()
+        return true
+    }
+
+    /** 通用翻译：微软 / 谷歌 */
+    fun selectGeneralService(key: String): Boolean {
+        val svc = OnlineService.of(key)
+        val changed = settings.onlineService != svc.key
+        settings.onlineService = svc.key
+        switchEngine(TrEngine.GENERAL, force = _ui.value.engine == TrEngine.GENERAL && changed)
+        refreshChoices()
+        return true
+    }
+
+    private fun refreshChoices() {
+        val cfg = settings.config.value
+        val online = buildList {
+            AiProviders.ALL.forEach { p ->
+                val c = settings.configFor(p)
+                if (p.id != AiProviders.CUSTOM.id || p.id == cfg.provider.id || c.cloudUsable) {
+                    add(BilingualChoice(p.id, displayName(p.name), c.cloudUsable))
+                }
+            }
+            settings.customProviders.value.forEach { p ->
+                if (none { it.id == p.id }) {
+                    add(BilingualChoice(p.id, p.name, settings.configFor(p).cloudUsable))
+                }
+            }
+        }
+        _ui.update {
+            it.copy(
+                engineLabel = engineLabel(it.engine, cfg),
+                onlineProviders = online,
+                onlineProviderId = cfg.provider.id,
+                offlineModels = OfflineModels.ALL.map { m -> BilingualChoice(m.id, m.label, offlineManager.isReady(m)) },
+                offlineModelId = offline.model.id,
+                localModels = LocalModels.ALL.map { m -> BilingualChoice(m.id, m.label, localManager.isReady(m)) },
+                localModelId = LocalModels.chosen(settings.localModelId).id,
+                generalServices = OnlineService.entries.map { s -> BilingualChoice(s.key, s.label, true) },
+                generalServiceKey = settings.onlineService,
+            )
+        }
+    }
+
+    private fun displayName(name: String): String =
+        name.replace("（电脑上的模型）", "（电脑）").replace("自定义服务", "自定义")
 
     fun request(page: BilingualPage) {
         if (activePage.isNotBlank() && activePage != page.page) {
@@ -1620,8 +1774,7 @@ class BilingualViewModel @Inject constructor(
         }
     }
 
-    private fun engineLabel(engine: TrEngine): String {
-        val cfg = settings.config.value
+    private fun engineLabel(engine: TrEngine, cfg: AiConfig = settings.config.value): String {
         return when (engine) {
             TrEngine.CLOUD -> if (cfg.cloudUsable) "${cfg.provider.name} · ${cfg.effectiveTranslateModel}" else "在线 AI（未配置）"
             TrEngine.LOCAL -> if (cfg.localReady) "本机 ${cfg.localLabel}" else "离线 AI（未下载）"

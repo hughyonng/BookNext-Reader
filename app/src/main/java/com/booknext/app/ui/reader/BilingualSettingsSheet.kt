@@ -26,6 +26,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.booknext.app.offline.TrEngine
+import com.booknext.app.ui.reader.epub.BilingualChoice
 import com.booknext.app.ui.reader.epub.BilingualMode
 import com.booknext.app.ui.reader.epub.BilingualPrefetch
 import com.booknext.app.ui.reader.epub.BilingualUnitMode
@@ -86,6 +88,14 @@ internal fun BilingualControl(
     engine: TrEngine,
     engineLabel: String,
     status: String?,
+    onlineProviders: List<BilingualChoice>,
+    onlineProviderId: String,
+    offlineModels: List<BilingualChoice>,
+    offlineModelId: String,
+    localModels: List<BilingualChoice>,
+    localModelId: String,
+    generalServices: List<BilingualChoice>,
+    generalServiceKey: String,
     prefetch: BilingualPrefetch,
     cacheCount: Int,
     unusableCount: Int,
@@ -98,7 +108,10 @@ internal fun BilingualControl(
     unitMode: BilingualUnitMode,
     onUnitMode: (BilingualUnitMode) -> Unit,
     onMode: (BilingualMode) -> Unit,
-    onEngine: (TrEngine) -> Unit,
+    onOnlineProvider: (String) -> Boolean,
+    onOfflineModel: (String) -> Boolean,
+    onLocalModel: (String) -> Boolean,
+    onGeneralService: (String) -> Boolean,
     onPrefetch: (BilingualPrefetch) -> Unit,
     onClearUnusable: () -> Unit,
     onTranslateCurrentPage: () -> Unit,
@@ -232,10 +245,18 @@ internal fun BilingualControl(
                             BilingualSettingsTab.MODEL -> ModelPanel(
                                 engine = engine,
                                 engineLabel = engineLabel,
-                                onEngine = {
-                                    onEngine(it)
-                                    open = false
-                                },
+                                onlineProviders = onlineProviders,
+                                onlineProviderId = onlineProviderId,
+                                offlineModels = offlineModels,
+                                offlineModelId = offlineModelId,
+                                localModels = localModels,
+                                localModelId = localModelId,
+                                generalServices = generalServices,
+                                generalServiceKey = generalServiceKey,
+                                onOnlineProvider = onOnlineProvider,
+                                onOfflineModel = onOfflineModel,
+                                onLocalModel = onLocalModel,
+                                onGeneralService = onGeneralService,
                             )
 
                             BilingualSettingsTab.SETTINGS -> SettingsPanel(
@@ -513,8 +534,20 @@ private fun ColumnScope.StylePanel(
 private fun ColumnScope.ModelPanel(
     engine: TrEngine,
     engineLabel: String,
-    onEngine: (TrEngine) -> Unit,
+    onlineProviders: List<BilingualChoice>,
+    onlineProviderId: String,
+    offlineModels: List<BilingualChoice>,
+    offlineModelId: String,
+    localModels: List<BilingualChoice>,
+    localModelId: String,
+    generalServices: List<BilingualChoice>,
+    generalServiceKey: String,
+    onOnlineProvider: (String) -> Boolean,
+    onOfflineModel: (String) -> Boolean,
+    onLocalModel: (String) -> Boolean,
+    onGeneralService: (String) -> Boolean,
 ) {
+    var picker by remember { mutableStateOf<TrEngine?>(null) }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
@@ -535,11 +568,83 @@ private fun ColumnScope.ModelPanel(
             ModelRow(
                 engine = item,
                 selected = item == engine,
-                onClick = { onEngine(item) },
+                onClick = { picker = item },
             )
         }
-        Hint("切换模型后，新译文本按当前模型生成；已有译文缓存仍可继续使用。")
+        Hint("点开类别后只选服务商 / 模型名字；具体配置仍在 AI 助手设置里。")
     }
+
+    picker?.let { category ->
+        val spec = when (category) {
+            TrEngine.CLOUD -> PickerSpec("在线 AI 服务", onlineProviders, onlineProviderId, "未配置", onOnlineProvider)
+            TrEngine.HUNYUAN -> PickerSpec("混元翻译模型", offlineModels, offlineModelId, "未下载", onOfflineModel)
+            TrEngine.LOCAL -> PickerSpec("离线 AI 模型", localModels, localModelId, "未下载", onLocalModel)
+            TrEngine.GENERAL -> PickerSpec("通用翻译服务", generalServices, generalServiceKey, "不可用", onGeneralService)
+        }
+        ChoicePickerDialog(
+            spec = spec,
+            onDismiss = { picker = null },
+        )
+    }
+}
+
+private data class PickerSpec(
+    val title: String,
+    val choices: List<BilingualChoice>,
+    val selectedId: String,
+    val unavailableLabel: String,
+    val onPick: (String) -> Boolean,
+)
+
+@Composable
+private fun ChoicePickerDialog(spec: PickerSpec, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(spec.title) },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (spec.choices.isEmpty()) {
+                    Text("暂时没有可选的服务", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                spec.choices.forEach { c ->
+                    val selected = c.id == spec.selectedId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                spec.onPick(c.id)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (selected) {
+                            Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        } else {
+                            Spacer(Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Text(c.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        if (!c.available) {
+                            Text(
+                                spec.unavailableLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }
 
 @Composable
@@ -764,6 +869,7 @@ private fun ModelRow(engine: TrEngine, selected: Boolean, onClick: () -> Unit) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

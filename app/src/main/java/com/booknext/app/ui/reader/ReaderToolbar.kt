@@ -46,6 +46,7 @@ import com.booknext.app.ui.common.InkLight
 import com.booknext.app.ui.common.tnum
 import com.booknext.app.offline.TrEngine
 import com.booknext.app.ui.reader.epub.BilingualMode
+import com.booknext.app.ui.reader.epub.BilingualChoice
 import com.booknext.app.ui.reader.epub.BilingualPrefetch
 import com.booknext.app.ui.reader.epub.BilingualUnitMode
 import com.booknext.app.ui.reader.options.VisualOptions
@@ -83,6 +84,14 @@ data class ReaderToolbarState(
     val bilingualEngine: TrEngine? = null,
     val bilingualEngineLabel: String = "",
     val bilingualStatus: String? = null,
+    val bilingualOnlineProviders: List<BilingualChoice> = emptyList(),
+    val bilingualOnlineProviderId: String = "",
+    val bilingualOfflineModels: List<BilingualChoice> = emptyList(),
+    val bilingualOfflineModelId: String = "",
+    val bilingualLocalModels: List<BilingualChoice> = emptyList(),
+    val bilingualLocalModelId: String = "",
+    val bilingualGeneralServices: List<BilingualChoice> = emptyList(),
+    val bilingualGeneralServiceKey: String = "",
     val bilingualPrefetch: BilingualPrefetch = BilingualPrefetch.OFF,
     val bilingualCacheCount: Int = 0,
     val bilingualUnusableCount: Int = 0,
@@ -148,7 +157,10 @@ fun ReaderToolbarOverlay(
     onOpenTtsSettings: () -> Unit = {},
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
     onBilingualModeChange: (BilingualMode) -> Unit = {},
-    onBilingualEngineChange: (TrEngine) -> Unit = {},
+    onBilingualOnlineProviderChange: (String) -> Boolean = { false },
+    onBilingualOfflineModelChange: (String) -> Boolean = { false },
+    onBilingualLocalModelChange: (String) -> Boolean = { false },
+    onBilingualGeneralServiceChange: (String) -> Boolean = { false },
     onBilingualPrefetchChange: (BilingualPrefetch) -> Unit = {},
     onBilingualClearUnusable: () -> Unit = {},
     onBilingualTranslateCurrentPage: () -> Unit = {},
@@ -326,6 +338,14 @@ fun ReaderToolbarOverlay(
                                     engine = state.bilingualEngine ?: TrEngine.GENERAL,
                                     engineLabel = state.bilingualEngineLabel,
                                     status = state.bilingualStatus,
+                                    onlineProviders = state.bilingualOnlineProviders,
+                                    onlineProviderId = state.bilingualOnlineProviderId,
+                                    offlineModels = state.bilingualOfflineModels,
+                                    offlineModelId = state.bilingualOfflineModelId,
+                                    localModels = state.bilingualLocalModels,
+                                    localModelId = state.bilingualLocalModelId,
+                                    generalServices = state.bilingualGeneralServices,
+                                    generalServiceKey = state.bilingualGeneralServiceKey,
                                     prefetch = state.bilingualPrefetch,
                                     cacheCount = state.bilingualCacheCount,
                                     unusableCount = state.bilingualUnusableCount,
@@ -338,7 +358,10 @@ fun ReaderToolbarOverlay(
                                     unitMode = state.bilingualUnitMode,
                                     onUnitMode = onBilingualUnitModeChange,
                                     onMode = onBilingualModeChange,
-                                    onEngine = onBilingualEngineChange,
+                                    onOnlineProvider = onBilingualOnlineProviderChange,
+                                    onOfflineModel = onBilingualOfflineModelChange,
+                                    onLocalModel = onBilingualLocalModelChange,
+                                    onGeneralService = onBilingualGeneralServiceChange,
                                     onPrefetch = onBilingualPrefetchChange,
                                     onClearUnusable = onBilingualClearUnusable,
                                     onTranslateCurrentPage = onBilingualTranslateCurrentPage,

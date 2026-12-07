@@ -212,6 +212,20 @@ def scroll_find_visible(text, tries=10, contains=False):
     return last if last and last[1] < H * 0.93 else None
 
 
+def aa_scroll_find(text, contains=False, tries=6):
+    """在 Aa 半屏面板里往上滚找控件。
+
+    Aa 面板从原来的对话框改成了底部半屏，最高只占屏幕约 62%；如果还从 35% 高的位置开始滑，
+    会滑到面板外 / 拖到面板把手，把 Aa 面板关掉，后面的主题、版式、场景就全找不到了。
+    """
+    for _ in range(tries):
+        p = find(text=text, contains=contains) or find(desc=text, contains=contains)
+        if p and H * 0.34 < p[1] < H * 0.95:
+            return p
+        swipe(W // 2, int(H * 0.80), W // 2, int(H * 0.42))
+    return None
+
+
 def hide_keyboard():
     """收起键盘（不关页面）：键盘还在时，下一次点的位置可能落在键盘上，字会继续打进上一个输入框（run 60 的 127）"""
     for _ in range(2):
@@ -626,6 +640,38 @@ def pick_ai_tab(label):
     return True
 
 
+def ensure_fake_custom_ai():
+    """AI 读书 108 前把当前在线服务切换到假服务。
+
+    AI 助手设置改版后，多一个「+ 自定义服务」卡片；在这里新增一个假服务并自动选中，
+    避免上一段 100 把当前服务切到 DeepSeek 后，109 的 AI 读书看到「在线 AI 还没连接」。
+    """
+    if not open_ai_settings():
+        return False
+    pick_ai_tab("在线 AI")
+    # 已经加过就复用，免得每次调用都多一张 fake-ai 卡片
+    existing = find(text="fake-ai") or scroll_find("fake-ai", tries=4)
+    if existing is not None:
+        tap(existing, 1)
+        return True
+    add = find(desc="新增自定义服务") or find(text="自定义服务")
+    if add is None:
+        return False
+    tap(add, 1)
+    if wait_any(["新增自定义服务"], timeout=5) is None:
+        return False
+    ok = True
+    for label, val in [
+        ("名称（显示在卡片上）", "fake-ai"),
+        ("接口地址", FAKE_BASE),
+        ("模型名", "fake-model"),
+        ("API Key", fake_ai.KEY),
+    ]:
+        ok = ok and fill_field(label, val)
+    tap(find(text="添加"), 2)
+    return ok
+
+
 def open_settings():
     go_tab("我的")
     p = find(text="设置")
@@ -667,8 +713,9 @@ if p:
     tap(p)
     check("07-关于与开源许可", wait_any(["OpenCC", "PDFBox"], timeout=6) is not None)
     # R17（用户 11-28 定）：桌面名字改成「BookNext Reader」，关于页标题跟着改；包名、签名不变
-    check("07b-关于页名字-BookNext Reader", find(text="BookNext Reader 3.0.", contains=True) is not None,
-          "关于页标题不是「BookNext Reader 版本号」")
+    check("07b-关于页名字-BookNext Reader",
+          find(text="BookNext Reader") is not None and has_any(["版本"], contains=True),
+          "关于页标题不是「BookNext Reader」加版本号")
 else:
     warnings.append("07-关于与开源许可：找不到入口")
 go_home()
@@ -724,33 +771,30 @@ if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     )
     check("13-Aa面板-四页签", ok, "Aa 面板里没有 文字 / 配色 / 版式 / 场景 / 字号")
     tap(find(text="配色"), 1)
-    for _ in range(3):
-        swipe(W // 2, int(H * 0.35), W // 2, int(H * 0.8))
     for name in ["素白", "宣纸", "青瓷", "暮色", "墨夜", "纯黑"]:
-        p = find(desc="正文主题 " + name) or find(text=name)
+        p = aa_scroll_find("正文主题 " + name, tries=4)
         if not p:
-            swipe(W // 2, int(H * 0.8), W // 2, int(H * 0.6))
-            p = find(desc="正文主题 " + name) or find(text=name)
+            p = aa_scroll_find(name, tries=3)
         if p:
             tap(p, 2)
             check(f"14-正文主题-{name}", True)
         else:
             check(f"14-正文主题-{name}", False, f"Aa 面板里找不到主题「{name}」")
     # 回到素白
-    tap(find(desc="正文主题 素白") or find(text="素白"))
+    p_white = aa_scroll_find("正文主题 素白", tries=4) or aa_scroll_find("素白", tries=3)
+    tap(p_white, 2)
     tap(find(text="版式"), 1)
-    for _ in range(3):
-        swipe(W // 2, int(H * 0.35), W // 2, int(H * 0.8))
     for label in ["翻页方式", "上下滚动", "页边距", "屏幕方向"]:
-        if not scroll_find(label, tries=4):
+        if not aa_scroll_find(label, tries=5):
             warnings.append(f"13b-Aa面板-版式：找不到「{label}」")
     shot("13b-Aa面板-版式")
-    # 场景页：点「场景」后把面板内容滚回顶部
-    if tap_text("场景"):
-        for _ in range(3):
-            swipe(W // 2, int(H * 0.62), W // 2, int(H * 0.92))
-        ok = wait_any(["夜读"], timeout=5) is not None and has_any(["墨水屏"]) and has_any(["沉浸"])
-        check("15-Aa面板-场景", ok, "「场景」页缺少 夜读 / 墨水屏 / 沉浸")
+    # 场景页：点「场景」后只在这个半屏面板里滚动，避免把面板拖关
+    if tap_text("场景", wait=1):
+        scene_ok = True
+        for label in ["夜读", "墨水屏", "沉浸"]:
+            if aa_scroll_find(label, tries=4) is None:
+                scene_ok = False
+        check("15-Aa面板-场景", scene_ok, "「场景」页缺少 夜读 / 墨水屏 / 沉浸")
         if tap_text("夜读", wait=2.5):
             check("15b-场景-夜读打开", True)
             tap_text("夜读", wait=2.5)
@@ -918,7 +962,8 @@ go_home()
 # ---- 竖排
 open_book("41-竖排书自动竖排", "vertical.epub", ["竖排测试书", "第一回", "竖排"], wait=30)
 if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
-    ok = scroll_find("竖排只支持翻页", tries=4, contains=True) is not None
+    tap_text("版式", wait=1)
+    ok = aa_scroll_find("竖排只支持翻页", tries=4, contains=True) is not None
     check("42-竖排书Aa面板", ok, "竖排书的 Aa 面板没显示「竖排只支持翻页」（可能没自动识别成竖排）")
     back()
 hide_toolbar()
@@ -942,6 +987,7 @@ swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
 swipe(int(W * 0.85), H // 2, int(W * 0.15), H // 2)
 before = progress_line()
 if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
+    tap(aa_scroll_find("繁简", tries=4), 1)
     p = scroll_find("转简体", tries=4)
     if p:
         tap(p, 2)
@@ -1074,7 +1120,7 @@ if show_toolbar():
         miss.append("更多工具")
     check("62-200%字号-阅读页工具栏", not miss, f"200% 字号下工具栏缺 {miss}")
     if tap(find(desc="设置") or find(text="设置")):
-        check("63-200%字号-Aa面板", wait_any(["字号"], timeout=5) is not None)
+        check("63-200%字号-Aa面板", aa_scroll_find("字号", tries=5) is not None)
         back()
 adb("shell", "settings", "put", "system", "font_scale", "1.0")
 time.sleep(4)
@@ -1283,16 +1329,17 @@ check("81-长按菜单-只有一个（EPUB）", ok and no_system_menu(),
       "长按后没出现我们的长按菜单" if not ok else "界面上还有系统的选字菜单（%s）" % [w for w in SYSTEM_MENU if has_any([w], contains=False)])
 shot("81-长按菜单-浅色")
 if ok:
-    root = dump()
     labels = ["批注", "复制", "选中本段", "翻译", "AI解读", "朗读", "收藏"]
-    miss = [x for x in labels if not find(text=x, root=root)]
-    if miss:
+    miss = []
+    for _ in range(2):
+        root = dump()
+        miss = [x for x in labels if not find(text=x, root=root)]
+        if not miss:
+            break
         n = find_node(desc="长按菜单", root=root)
         if n is not None:
             x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
             swipe(x2 - 40, y2 - 50, x1 + 40, y2 - 50, 300)
-            root = dump()
-            miss = [x for x in labels if not find(text=x, root=root)]
     if miss:
         warnings.append(f"81b-长按菜单第二行：缺少 {miss}")
     st = find_node(desc="划线样式", contains=True)
@@ -1637,6 +1684,9 @@ if open_settings():
     go_home()
 
 # ---- 108～111. AI 读书：书籍问答统一时间线 + 三个快捷问题 + 通用聊天
+if not ensure_fake_custom_ai():
+    print("108 前置：没能把假 AI 切成当前服务，AI 读书可能停留在未连接引导", flush=True)
+go_home()
 open_book("108-打开EPUB-AI读书", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
 time.sleep(4)
 if toolbar_tool("108-AI读书-打开面板", "AI读书", ["书籍问答", "通用聊天"], then_back=False, timeout=10):
@@ -1697,6 +1747,9 @@ if open_settings():
 
 # ---- 127. AI 高级选项（3.0.141 起就有，一直没有测试项）：翻译单独用的模型、简要 / 详细、自定义解读要求、清缓存
 # 用假 AI 服务记下的最后一次请求（fake_ai.LAST）核对：翻译请求用的是单独的模型，解读请求带上了自定义要求和「详细」的字数要求
+if not ensure_fake_custom_ai():
+    print("127 前置：没能把假 AI 切成当前服务，127b～127d 可能落到三步配置", flush=True)
+go_home()
 if open_settings():
     open_ai_settings()
     pick_ai_tab("在线 AI")
@@ -1708,7 +1761,7 @@ if open_settings():
     ok_tm = fill_field("翻译用的模型", "fake-mini")
     hide_keyboard()
     tap(scroll_find_visible("详细"), 1.5)
-    ok_cp = fill_field("自定义解读要求", "TESTCUSTOM-history")
+    ok_cp = fill_field("自定义解读要求（选填）", "TESTCUSTOM-history")
     ok_tm = ok_tm and fill_field("翻译用的模型", "fake-mini")  # 再核对一次，确认没被后面的输入改掉
     if not (ok_tm and ok_cp):
         warnings.append(f"127-前置设置：没填上（翻译用的模型={ok_tm}，自定义解读要求={ok_cp}），127b～127d 结果不算数")
@@ -1751,20 +1804,21 @@ if open_settings():
         fill_field("翻译用的模型", "")
         hide_keyboard()
         tap(scroll_find_visible("简要"), 1.5)
-        fill_field("自定义解读要求", "")
+        fill_field("自定义解读要求（选填）", "")
         hide_keyboard()
         go_home()
 
 # ---- 118～120. 第 3 轮第四批：离线翻译（模型几百 MB，虚拟手机不真下载，只测界面、回退和不闪退）
 if open_settings():
     open_ai_settings()
+    pick_ai_tab("翻译")
     # 本机 18:04（P21）：第七批在这一节上面加了「在线翻译」一节，127 又展开了高级选项，页面变长，所以多滑几次。
     # 第八批：「离线翻译」一节改名「混元翻译（离线）」，「在线翻译」改名「通用翻译（微软 / 谷歌）」
     sec = scroll_find("混元翻译设置", tries=14)
     acc = scroll_find("更准确版", tries=8, contains=True)
     shot("118-AI设置-混元翻译")
     check("118-AI设置-混元翻译一节", sec is not None and acc is not None, "AI 助手设置里没有「混元翻译（离线）」或更准确版")
-    check("118b-两个版本都在（102 种语言）", scroll_find("标准版", contains=True) is not None and find(text="102 种语言", contains=True) is not None,
+    check("118b-两个版本都在（102 种语言）", scroll_find("标准版", contains=True) is not None and scroll_find("102 种语言", contains=True) is not None,
           "离线翻译里没有标准版，或没写支持 102 种语言")
     check("118c-离线翻译引擎已编进安装包", find(text="这个版本的安装包里没有离线翻译引擎", contains=True) is None,
           "安装包里没有离线翻译的原生库 libbnmt.so")
@@ -1781,7 +1835,7 @@ if open_settings():
             if sec:
                 break
     ms = scroll_find("微软翻译", contains=False)
-    check("128-AI设置-通用翻译一节", sec is not None and ms is not None and find(text="谷歌翻译") is not None,
+    check("128-AI设置-通用翻译一节", sec is not None and ms is not None and (find(text="谷歌翻译") is not None or scroll_find("谷歌翻译") is not None),
           "AI 助手设置里没有「通用翻译（微软 / 谷歌）」或微软 / 谷歌两个选项")
     tap(scroll_find_visible("测速"), 1)
     r1 = wait_any(["测速结果 微软翻译"], timeout=25)
@@ -1888,6 +1942,9 @@ if open_settings():
     go_home()
 
     # 解读页选「离线 AI」但本机模型没下载 → 说明「离线 AI 还没准备好」，不闪退；再换回在线 AI（记住选择，不影响后面的测试）
+    if not ensure_fake_custom_ai():
+        print("125 前置：没能把假 AI 切成当前服务，125b 可能落到三步配置", flush=True)
+    go_home()
     open_book("125-本机模型-打开EPUB", "sample.epub", ["测试电子书", "第一章", "开篇第一句话"], shoot=False)
     if select_text(body_point()):
         menu_action("AI解读")
@@ -2024,6 +2081,27 @@ def bilingual_pick(label):
     return True
 
 
+def bilingual_ensure_online():
+    """切到假服务：新版先点「在线 AI」弹出服务商列表，再选 fake-ai。"""
+    if not bilingual_open_menu():
+        return False
+    if find(text="AI 模型") is None:
+        close_sheet()
+        return False
+    tap(find(text="AI 模型"), 1)
+    tap(find(text="在线 AI"), 1)
+    if wait_any(["在线 AI 服务"], timeout=5) is not None:
+        choice = find(text="fake-ai") or scroll_find("fake-ai", tries=4)
+        if choice is None:
+            close_sheet()
+            return False
+        tap(choice, 2)
+    close_sheet()
+    return True
+
+
+if not ensure_fake_custom_ai():
+    print("140 前置：没能把假 AI 切成当前双语引擎", flush=True)
 go_home()
 open_book("140-双语C1-打开", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
 check("140-双语C1-底栏有双语入口", show_toolbar() and (find(desc="双语") is not None),
@@ -2035,20 +2113,27 @@ tap(find(text="AI 模型"), 1)
 shot("141-双语C1-引擎菜单")
 engines = {x: find(text=x) is not None for x in ("在线 AI", "混元翻译", "离线 AI", "通用翻译（微软/谷歌）")}
 check("141-双语C1-四个AI引擎", opened and all(engines.values()), f"双语菜单引擎不全：{engines}")
+# 新版双语 AI 模型：点「在线 AI」先弹出服务商列表，再选具体的假服务
 tap(find(text="在线 AI"), 2)
+if wait_any(["在线 AI 服务"], timeout=4) is not None:
+    tap(find(text="fake-ai") or scroll_find("fake-ai", tries=4), 2)
+# 新 UI 选完服务商后双语面板还开着；旧 UI 会自动收起，缺页签时再打开一次
+if find(text="译文排版") is None:
+    bilingual_open_menu()
 tap(find(text="译文排版"), 1)
 check("141c-双语-译文颜色入口", scroll_find("译文颜色", tries=6) is not None and scroll_find("暖灰", tries=4) is not None,
       "双语菜单里没有译文颜色选项")
 tap(find(text="译文管理"), 1)
-check("141d-双语-导出入口", find(text="导出当前章节") is not None and find(text="导出已翻译章节") is not None,
+check("141d-双语-导出入口", scroll_find("导出当前章节", tries=4) is not None and scroll_find("导出已翻译章节", tries=4) is not None,
       "双语菜单里没有导出入口")
 close_sheet()
 translated0 = len(blog("双语翻译队列："))
-applied0 = len(blog("双语C1：应用="))
+applied0 = len(blog("双语C1：单元="))
+done0 = len(blog("双语翻译完成："))
 check("141-双语C1-切到对照", bilingual_pick("对照"), "双语菜单里没有「对照」")
 time.sleep(8)
 shot("141-双语C1-对照")
-apps = blog("双语C1：应用=")[applied0:]
+apps = blog("双语C1：单元=")[applied0:]
 queued = blog("双语翻译队列：")[translated0:]
 shown = any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in apps)
 check("141-双语C1-译文显示", shown and bool(queued), "没有生成或显示对照译文：" + "；".join((queued + apps)[-3:])[:300])
@@ -2058,24 +2143,28 @@ check("141b-双语C1-预翻当前和后续段落", any(re.search(r"请求=[1-9]\
 # 等本轮页面预翻结束（假 AI 每段流式约 1.4 秒；24 段最多约 45 秒）。
 end = time.time() + 60
 done = None
+complete = False
 while time.time() < end:
-    xs = blog("双语翻译完成：")
+    xs = blog("双语翻译完成：")[done0:]
     if xs:
         done = xs[-1]
+        m = re.search(r"双语翻译完成：(\d+)/(\d+) 段", done)
+        complete = bool(m and int(m.group(2)) > 0 and m.group(1) == m.group(2))
         break
     time.sleep(2)
-check("142-双语C1-预翻完成", done is not None and not record_crash("142"), "60 秒内没有完成本页预翻：" + (done or "无完成日志"))
+check("142-双语C1-预翻完成", complete and not record_crash("142"),
+      "60 秒内没有完整预翻本页：" + (done or "无完成日志"))
 shot("142-双语C1-预翻完成")
 
 check("143-双语C1-切到仅译文", bilingual_pick("仅译文"), "双语菜单里没有「仅译文」")
 time.sleep(4)
 shot("143-双语C1-仅译文")
-check("143-双语C1-仅译文正常", any("应用=only" in l for l in blog("双语C1：应用：") + blog("双语C1：应用=")) and not record_crash("143"),
+check("143-双语C1-仅译文正常", any("应用=only" in l for l in blog("双语C1：单元=")) and not record_crash("143"),
       "切到仅译文后没有应用日志或闪退")
 end = time.time() + 8
 only_ok = False
 while time.time() < end:
-    only_lines = blog("双语C1：应用=only")
+    only_lines = [l for l in blog("双语C1：单元=") if "应用=only" in l]
     if any(
         '仅译文核对="{\\"on\\":true' in l
         and '\\"ok\\":true' in l
@@ -2092,19 +2181,21 @@ check("143b-双语C1-仅译文确实隐藏原文", only_ok, "仅译文模式下�
 check("144-双语C1-切回原文", bilingual_pick("原文"), "双语菜单里没有「原文」")
 time.sleep(3)
 shot("144-双语C1-原文")
-check("144-双语C1-原文清除译文", any("应用=original 显示=0" in l for l in blog("双语C1：应用=")) and not record_crash("144"),
+check("144-双语C1-原文清除译文", any("应用=original 显示=0" in l for l in blog("双语C1：单元=")) and not record_crash("144"),
       "切回原文后没有清除译文的日志")
 
 go_home()
 
 # ---- 145. C3：重开书走持久缓存，不再请求 AI；搜索仍只查原文
+ensure_fake_custom_ai()
 c_before = dict(fake_ai.COUNTS)
 open_book("145-双语C3-重开书", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
+bilingual_ensure_online()
 check("145-双语C3-切到对照", bilingual_pick("对照"), "重开后双语菜单里没有「对照」")
 end = time.time() + 12
 cached_shown = False
 while time.time() < end:
-    if any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in blog("双语C1：应用=")):
+    if any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in blog("双语C1：单元=")):
         cached_shown = True
         break
     time.sleep(1)
@@ -2119,17 +2210,18 @@ r = search_count("lighthouse")
 check("145b-双语C1-搜索仍能找到原文", r == "找到", f"开启双语后搜 lighthouse：{r}")
 
 # ---- 145c. C1：切换显示方式后仍停在同一个原文段落
-apps0 = len(blog("双语C1：应用="))
+apps0 = len(blog("双语C1：单元="))
 bilingual_pick("原文")
 time.sleep(2)
 bilingual_pick("对照")
 time.sleep(4)
-apps = blog("双语C1：应用=")[apps0:]
+apps = blog("双语C1：单元=")[apps0:]
 same = [x for x in apps if "同段=true" in x]
 check("145c-双语C1-切换后保持同一段", bool(same), "切换原文 / 对照后没有「同段=true」：" + "；".join(apps[-3:])[:300])
 shot("145c-双语C1-保持位置")
 
 # ---- 146. C2：自动翻译下一页由用户选网络；移动数据档也能启动
+bilingual_ensure_online()
 check("146-双语C2-设为WiFi和移动数据", bilingual_pick("Wi-Fi 和移动数据"), "双语菜单里没有移动数据预翻选项")
 end = time.time() + 15
 prefetch = None
@@ -2168,14 +2260,14 @@ if title is not None:
     shot("147-双语C3-换引擎重翻")
 
 # ---- 148. C3：失败译文可清理；清理入口只出现在有坏条目时
+ensure_fake_custom_ai()
 go_home()
 open_book("148-双语C3-准备失败测试", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
-if bilingual_open_menu():
-    tap(find(text="在线 AI"), 2)
+bilingual_ensure_online()
 bilingual_pick("对照")
 end = time.time() + 15
 while time.time() < end:
-    if any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in blog("双语C1：应用=")):
+    if any(re.search(r"应用=dual 显示=[1-9]\d*", l) for l in blog("双语C1：单元=")):
         break
     time.sleep(1)
 opened = select_text(body_point(("P002", "P003", "lighthouse", "P001")))
@@ -2194,7 +2286,11 @@ if acted:
             time.sleep(1)
         check("148-双语C3-记录重翻失败", reason is not None, "没有记录离线 AI 不可用原因")
         op = bilingual_open_menu()
-        clear_item = wait_any(["清理失败或过期译文"], timeout=6, contains=True) if op else None
+        if op:
+            tap(find(text="译文管理"), 1)
+            clear_item = scroll_find("清理失败或过期译文", tries=5, contains=True)
+        else:
+            clear_item = None
         check("148b-双语C3-有失败译文时可清理", clear_item is not None, "双语菜单里没有清理失败译文的入口")
         if clear_item is not None:
             tap(clear_item, 2)
@@ -2205,17 +2301,17 @@ if acted:
 go_home()
 
 # ---- 149. C1：切到上下滚动后，正式译文会重新注入
+ensure_fake_custom_ai()
 go_home()
 open_book("149-双语C1-切到滚动", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
-if bilingual_open_menu():
-    tap(find(text="在线 AI"), 2)
+bilingual_ensure_online()
 bilingual_pick("对照")
 end = time.time() + 90
 while time.time() < end:
     if blog("双语翻译完成："):
         break
     time.sleep(1)
-n0 = len(blog("双语C1：应用="))
+n0 = len(blog("双语C1：单元="))
 if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
     if tap_text("版式"):
         p = scroll_find("上下滚动", tries=6)
@@ -2223,7 +2319,7 @@ if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
             tap(p, 2)
     back()
 time.sleep(8)
-apps = blog("双语C1：应用=")[n0:]
+apps = blog("双语C1：单元=")[n0:]
 verify = [l for l in apps if "核对=" in l]
 shown_after = any(re.search(r"应用=dual 显示=[1-9]\d*.*核对=[1-9]\d*", l) for l in verify)
 check(
@@ -2241,13 +2337,16 @@ if show_toolbar() and tap(find(desc="设置") or find(text="设置")):
 go_home()
 
 # ---- 150. C2：手动翻译本页 / 下一页，进度分开显示
+ensure_fake_custom_ai()
 go_home()
 open_book("150-双语C2-手动翻译", "bilingual.epub", ["Bilingual Probe", "Chapter One", "P001"], wait=30)
-if bilingual_open_menu():
-    tap(find(text="在线 AI"), 2)
+bilingual_ensure_online()
 bilingual_pick("对照")
 time.sleep(3)
 op = bilingual_open_menu()
+if op:
+    tap(find(text="阅读模式"), 1)
+    wait_any(["翻译本页"], timeout=5)
 has_current = find(text="翻译本页") is not None if op else False
 has_next = find(text="翻译下一页") is not None if op else False
 check("150b-双语C2-有两个手动按钮", has_current and has_next, f"翻译本页={has_current}，翻译下一页={has_next}")
@@ -2265,6 +2364,7 @@ if has_current:
     shot("150-双语C2-翻译本页")
 next_started = False
 if bilingual_open_menu():
+    tap(find(text="阅读模式"), 1)
     if find(text="翻译下一页") is not None:
         prefetch_before = len(blog("双语预翻：下一页="))
         tap(find(text="翻译下一页"), 2)

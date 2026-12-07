@@ -268,7 +268,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 }
                 OutlinedTextField(
                     value = key, onValueChange = { key = it.trim(); vm.saveKey(key) }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 52.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Start),
                     placeholder = { Text("粘贴 API Key") },
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -288,7 +288,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 52.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Start),
                     placeholder = { Text(if (p.id == "doubao") "ep- 开头的接入点 ID" else "模型名") },
                     supportingText = { Text("连接后自动列出可用的${p.modelLabel}，也可以手动输入") },
@@ -303,9 +303,6 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 }
             }
             LaunchedEffect(models) { if (models.isNotEmpty() && model.isBlank()) { model = models.first(); vm.saveFields(base, model, tmodel) } }
-            LaunchedEffect(cfg.model) {
-                if (model.isBlank() && cfg.model.isNotBlank()) model = cfg.model
-            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { vm.test(base, key, model, tmodel) }, enabled = !testing) { Text(if (testing) "正在连接…" else "连接并测试") }
                 Spacer(Modifier.width(12.dp))

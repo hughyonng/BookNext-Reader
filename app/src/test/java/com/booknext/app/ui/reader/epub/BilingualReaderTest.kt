@@ -88,7 +88,8 @@ class BilingualReaderTest {
         val js = BilingualReader.applyJs(BilingualMode.ONLY_TRANSLATION, emptyMap())
         assertTrue(js.contains("classList.add('bn-only')"))
         assertTrue(js.contains("html.bn-only"))
-        assertTrue(js.contains("html.bn-only:not(.bn-unit-sentence) [data-bn-tr] *{display:none!important;}"))
+        assertTrue(js.contains("html.bn-only:not(.bn-unit-sentence) [data-bn-key]{font-size:0!important;}"))
+        assertTrue(js.contains("html.bn-only:not(.bn-unit-sentence) [data-bn-key] *{display:none!important;}"))
         assertTrue("重复注入前先撤销 bn-only，再测量原文字号", js.contains("d.documentElement.classList.remove('bn-only');"))
     }
 

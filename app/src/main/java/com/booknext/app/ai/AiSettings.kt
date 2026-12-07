@@ -97,8 +97,9 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     /** 某个服务记住的设置（切换卡片时用） */
     fun configFor(p: AiProvider): AiConfig = AiConfig(
         provider = p,
-        baseUrl = prefs.getString("p.${p.id}.base", null) ?: p.baseUrl,
-        model = prefs.getString("p.${p.id}.model", null) ?: p.defaultModel,
+        // 空串要当成「没填过」，回退到服务默认值；否则模型名会显示成空白，连接测试却还能通过
+        baseUrl = AiStoredText.orDefault(prefs.getString("p.${p.id}.base", null), p.baseUrl),
+        model = AiStoredText.orDefault(prefs.getString("p.${p.id}.model", null), p.defaultModel),
         translateModel = prefs.getString("p.${p.id}.tmodel", "") ?: "",
         hasKey = keys.contains("k.${p.id}"),
         connected = prefs.getBoolean("p.${p.id}.ok", false),
@@ -116,9 +117,13 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     fun save(baseUrl: String, model: String, translateModel: String) {
         val id = _config.value.provider.id
         val changed = baseUrl.trim() != _config.value.baseUrl || model.trim() != _config.value.model
-        prefs.edit().putString("p.$id.base", baseUrl.trim()).putString("p.$id.model", model.trim())
-            .putString("p.$id.tmodel", translateModel.trim())
-            .apply { if (changed) putBoolean("p.$id.ok", false) }.apply()
+        val e = prefs.edit()
+        // 留空时删掉这一项，让 configFor 回退到服务默认值，而不是把空串存进去
+        if (baseUrl.isBlank()) e.remove("p.$id.base") else e.putString("p.$id.base", baseUrl.trim())
+        if (model.isBlank()) e.remove("p.$id.model") else e.putString("p.$id.model", model.trim())
+        e.putString("p.$id.tmodel", translateModel.trim())
+        if (changed) e.putBoolean("p.$id.ok", false)
+        e.apply()
         _config.value = configFor(_config.value.provider)
     }
 
@@ -380,6 +385,15 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         const val PREFS = "ai_assistant"
         const val KEY_PREFS = "ai_keys"
     }
+}
+
+/**
+ * 本地存的文本框：null 或空白都当成「没填过」，回退到服务默认值。
+ * 之前只把 null 当成没填过，模型被存成空串后名字会一直空白，连接测试却还能通过。
+ */
+object AiStoredText {
+    fun orDefault(stored: String?, fallback: String): String =
+        stored?.takeUnless { it.isBlank() } ?: fallback
 }
 
 /** Android Keystore 里的 AES-GCM 密钥：只在这台手机上能解开 */

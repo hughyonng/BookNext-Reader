@@ -102,6 +102,16 @@ android {
     }
 
     buildTypes {
+        // 本机排障包：沿用正式签名，可覆盖安装到真机并保留书库/笔记；
+        // 同时保持 debuggable、关闭混淆，便于 adb 抓完整日志和调试。
+        create("diagnostic") {
+            initWith(getByName("debug"))
+            isDebuggable = true
+            isMinifyEnabled = false
+            isShrinkResources = false
+            versionNameSuffix = "-diag"
+            signingConfig = if (ksFile != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

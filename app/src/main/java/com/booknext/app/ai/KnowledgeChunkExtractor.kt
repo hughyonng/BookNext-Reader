@@ -21,6 +21,20 @@ object KnowledgeChunkExtractor {
         includeBlockSummary: Boolean,
     ): Result {
         if (chapters.isEmpty()) return Result(null, failed = true, errorMessage = "没有待抽取章节")
+        val complete = generator.complete(
+            KnowledgeChunkPrompts.messages(title, author, chapters, includeBlockSummary),
+            maxTokens = if (includeBlockSummary) 2400 else 2000,
+            temperature = ChapterExtractor.TEMPERATURE,
+        )
+        if (complete != null) {
+            val value = complete.getOrElse { error ->
+                return Result(null, failed = true, errorMessage = error.message ?: "模型请求失败")
+            }
+            if (value.isBlank()) {
+                return Result(null, failed = true, errorMessage = "模型返回空内容，未生成任何章节知识")
+            }
+            return parseResult(value, chapters, includeBlockSummary)
+        }
         val raw = StringBuilder()
         var failure: String? = null
         generator.stream(
@@ -38,8 +52,15 @@ object KnowledgeChunkExtractor {
         if (failure != null) {
             return Result(null, failed = true, errorMessage = failure, raw = raw.toString())
         }
+        if (raw.isBlank()) {
+            return Result(null, failed = true, errorMessage = "模型返回空内容，未生成任何章节知识")
+        }
+        return parseResult(raw.toString(), chapters, includeBlockSummary)
+    }
+
+    private fun parseResult(raw: String, chapters: List<BookChapter>, includeBlockSummary: Boolean): Result {
         val formatMismatch = raw.isNotBlank() && !raw.contains("<CH", ignoreCase = true)
-        val draft = KnowledgeChunkPrompts.parse(raw.toString(), chapters.map { it.index })
+        val draft = KnowledgeChunkPrompts.parse(raw, chapters.map { it.index })
         val evidenceIssues = draft.chapters.flatMap { chapter ->
             val source = chapters.firstOrNull { it.index == chapter.chapterIndex }?.text.orEmpty()
             buildList {
@@ -61,7 +82,7 @@ object KnowledgeChunkExtractor {
             formatMismatch = formatMismatch,
             errorMessage = (issues + if (formatMismatch) listOf("模型没有返回 V2 分章格式") else emptyList())
                 .takeIf { it.isNotEmpty() }?.joinToString("；"),
-            raw = raw.toString(),
+            raw = raw,
         )
     }
 }

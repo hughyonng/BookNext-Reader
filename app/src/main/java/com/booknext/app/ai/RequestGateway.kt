@@ -128,6 +128,12 @@ class GatewayGenerator(
     override val label: String get() = inner.label
     override val cacheTag: String get() = inner.cacheTag
 
+    override suspend fun complete(
+        messages: List<ChatMessage>,
+        maxTokens: Int?,
+        temperature: Double?,
+    ): Result<String>? = inner.complete(messages, maxTokens, temperature)
+
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = channelFlow {
         var retried = false
         while (true) {

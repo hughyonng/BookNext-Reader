@@ -280,9 +280,21 @@ class AiClient @Inject constructor(base: OkHttpClient) {
     }.flowOn(Dispatchers.IO)
 
     /** 一次性对话（连接测试用） */
-    suspend fun complete(t: Target, messages: List<ChatMessage>, maxTokens: Int = 16): String = withContext(Dispatchers.IO) {
+    suspend fun complete(
+        t: Target,
+        messages: List<ChatMessage>,
+        maxTokens: Int = 16,
+        temperature: Double = 0.4,
+    ): String = withContext(Dispatchers.IO) {
         if (t.model.isBlank()) throw AiException("还没有填模型名")
-        client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, false, maxTokens, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl)))).execute().use { r ->
+        client.newCall(request(t, "/chat/completions", requestBody(
+            t.model,
+            messages,
+            false,
+            maxTokens,
+            temperature = temperature,
+            disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl),
+        ))).execute().use { r ->
             val body = r.body?.string() ?: ""
             if (!r.isSuccessful) throw AiException(AiErrors.fromHttp(r.code, body))
             MiniJson.str(MiniJson.path(MiniJson.parseOrNull(body), "choices", 0, "message", "content"))

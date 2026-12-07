@@ -23,6 +23,12 @@ interface TextGenerator {
      * 像章节提取这种结构化任务需要更低的温度时才显式传，本机和在线都认这个参数。
      */
     fun stream(messages: List<ChatMessage>, maxTokens: Int? = null, temperature: Double? = null): Flow<AiChunk>
+
+    /**
+     * 可选的一次性完整响应。云端实现用它做结构化知识抽取，避免部分兼容接口的 SSE
+     * 只返回结束标记却不返回 delta content；返回 null 表示该生成器只支持流式。
+     */
+    suspend fun complete(messages: List<ChatMessage>, maxTokens: Int? = null, temperature: Double? = null): Result<String>? = null
 }
 
 /** 云端 AI：AiClient + 当前 AiSettings 里选的服务、地址、模型和 Key */
@@ -34,6 +40,11 @@ class CloudGenerator(
 ) : TextGenerator {
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
         client.stream(target, messages, maxTokens, temperature)
+
+    override suspend fun complete(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Result<String> =
+        runCatching {
+            client.complete(target, messages, maxTokens ?: 2048, temperature ?: 0.4)
+        }
 }
 
 /** 什么都做不了时的占位：直接返回失败（例如没配置 AI 时被误调用） */

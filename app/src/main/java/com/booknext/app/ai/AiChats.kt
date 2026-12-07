@@ -13,8 +13,24 @@ import javax.inject.Singleton
 /** 回答引用的一段原文：编号、在第几章的哪里、章节名、一小段原文（点一下跳回去） */
 data class CiteRef(val n: Int, val chapter: Int, val progression: Double, val title: String, val snippet: String)
 
+/** 知识库归纳的可追溯来源。它不等同于原文引用，界面必须分层展示。 */
+data class KnowledgeCite(
+    val id: String,
+    val kind: String,
+    val startChapter: Int,
+    val endChapter: Int,
+    val quote: String = "",
+    val evidenceId: String? = null,
+)
+
 /** 问这本书的一问一答；[engine] 是回答用的 AI 引擎（第八批，老记录里没有 = 空） */
-data class ChatTurn(val question: String, val answer: String, val cites: List<CiteRef> = emptyList(), val engine: String = "")
+data class ChatTurn(
+    val question: String,
+    val answer: String,
+    val cites: List<CiteRef> = emptyList(),
+    val engine: String = "",
+    val knowledgeCites: List<KnowledgeCite> = emptyList(),
+)
 
 /** 通用聊天全局共享；书籍问答按书保存。 */
 enum class ChatKind(val key: String) {
@@ -58,6 +74,12 @@ object AiChats {
                 mapOf(
                     "q" to t.question, "a" to t.answer, "e" to t.engine,
                     "cites" to t.cites.map { r -> mapOf("n" to r.n, "ch" to r.chapter, "p" to r.progression, "t" to r.title, "s" to r.snippet) },
+                    "knowledgeCites" to t.knowledgeCites.map { k ->
+                        mapOf(
+                            "id" to k.id, "kind" to k.kind, "start" to k.startChapter,
+                            "end" to k.endChapter, "quote" to k.quote, "evidenceId" to k.evidenceId,
+                        )
+                    },
                 )
             },
         )
@@ -82,7 +104,27 @@ object AiChats {
                         MiniJson.str(r["s"]).orEmpty(),
                     )
                 }
-                ChatTurn(q, MiniJson.str(t["a"]).orEmpty(), cites, MiniJson.str(t["e"]).orEmpty())
+                val knowledgeCites = (MiniJson.arr(t["knowledgeCites"]) ?: emptyList()).mapNotNull { kv ->
+                    val k = MiniJson.obj(kv) ?: return@mapNotNull null
+                    val id = MiniJson.str(k["id"]) ?: return@mapNotNull null
+                    val start = (k["start"] as? Number)?.toInt() ?: 0
+                    val end = (k["end"] as? Number)?.toInt() ?: start
+                    KnowledgeCite(
+                        id = id,
+                        kind = MiniJson.str(k["kind"]).orEmpty(),
+                        startChapter = start,
+                        endChapter = end,
+                        quote = MiniJson.str(k["quote"]).orEmpty(),
+                        evidenceId = MiniJson.str(k["evidenceId"]),
+                    )
+                }
+                ChatTurn(
+                    q,
+                    MiniJson.str(t["a"]).orEmpty(),
+                    cites,
+                    MiniJson.str(t["e"]).orEmpty(),
+                    knowledgeCites,
+                )
             }
             if (turns.isEmpty()) null
             else SavedChat(id, MiniJson.str(m["title"]).orEmpty().ifEmpty { titleFor(turns.first().question) }, turns,

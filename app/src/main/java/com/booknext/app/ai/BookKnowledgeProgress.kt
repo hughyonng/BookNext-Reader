@@ -8,7 +8,7 @@ enum class KnowledgeBuildPhase {
     CHAPTERS,
     /** 逐章抽取完了，在生成分层摘要（常规书这一阶段不会出现，因为它压根不分层） */
     LAYERS,
-    /** 全部做完 */
+    /** 本轮调度结束；若 [KnowledgeBuildProgress.failedChapters] 大于 0，表示部分章节仍需重试。 */
     DONE,
     /** 2026-12-05 A7 复核修复：连续失败次数超过上限（见 [BookKnowledgeScheduler] 的
      *  `MAX_CONSECUTIVE_FAILURES`），整个任务才会真的停在这里——单次、偶发的失败不再让整本书停摆，
@@ -30,7 +30,12 @@ data class KnowledgeBuildProgress(
     val doneChapters: Int = 0,
     val totalLayers: Int = 0,
     val doneLayers: Int = 0,
+    /** L1 固定 10 章块和旧分层摘要共用的进度展示；旧代码只填 doneLayers 时保持兼容。 */
+    val l1DoneBlocks: Int = 0,
+    val l1TotalBlocks: Int = 0,
     val errorMessage: String? = null,
+    /** 调度器当前正在处理的章节；用于持久化断点和 UI 恢复。 */
+    val currentChapterIndex: Int = 0,
     /** 2026-12-05 A7 复核修复新增：这一轮里累计失败（但没有导致整体停摆）的章节数——单次失败不再
      * 整本书停摆，这个数字让用户/排障者能看到"有多少章还没整理好、可能需要手动重试" */
     val failedChapters: Int = 0,
@@ -52,7 +57,8 @@ data class KnowledgeBuildProgress(
 object KnowledgeBuildProgressText {
     fun describe(progress: KnowledgeBuildProgress): String = when (progress.phase) {
         KnowledgeBuildPhase.IDLE -> ""
-        KnowledgeBuildPhase.DONE -> "已整理完成"
+        KnowledgeBuildPhase.DONE ->
+            if (progress.failedChapters > 0) "本轮完成，${progress.failedChapters} 章待重试" else "已整理完成"
         KnowledgeBuildPhase.FAILED -> "整理失败：${progress.errorMessage?.ifBlank { null } ?: "未知原因"}"
         KnowledgeBuildPhase.CHAPTERS ->
             if (progress.scale == BookScale.REGULAR) "正在整理，马上完成"

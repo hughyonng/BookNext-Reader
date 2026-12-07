@@ -179,6 +179,10 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     suspend fun summaryCount(bookId: String): Int = summaryDao.countForBook(bookId)
 
+    suspend fun rawCharactersFor(bookId: String): List<ChapterCharacterEntity> = characterDao.forBook(bookId)
+
+    suspend fun rawPlacesFor(bookId: String): List<ChapterPlaceEntity> = placeDao.forBook(bookId)
+
     suspend fun mergedCharacters(bookId: String): List<CharacterMerger.MergedCharacter> =
         CharacterMerger.merge(characterDao.forBook(bookId))
 

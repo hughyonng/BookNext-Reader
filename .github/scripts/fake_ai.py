@@ -8,11 +8,13 @@ Key 必须是 test-key，否则 401（验证中文错误信息）。
 """
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = "test-key"
+ALLOW_NO_KEY = os.environ.get("FAKE_AI_ALLOW_NO_KEY", "") == "1"
 PORT = 8765
 COUNTS = {"models": 0, "chat": 0, "explain": 0, "translate": 0, "lookup": 0, "followup": 0, "test": 0, "askbook": 0, "tool": 0, "unauthorized": 0}
 DELAY = 0.35
@@ -27,6 +29,22 @@ def reply_for(messages):
     sys_text = " ".join(m.get("content", "") for m in messages if m.get("role") == "system")
     users = [m.get("content", "") for m in messages if m.get("role") == "user"]
     last = users[-1] if users else ""
+    if "<CHAPTERS>" in last:
+        chapters = re.findall(r'<SOURCE id="(\d+)"[^>]*>(.*?)</SOURCE>', last, re.S)
+        out = ["<BLOCK_SUMMARY>测试章节中，林风与张师兄推进了故事。</BLOCK_SUMMARY>"]
+        for chapter_id, text in chapters:
+            plain = re.sub(r"\s+", " ", text).strip()
+            quote = plain[:min(18, len(plain))] or "示例"
+            out.append(
+                f'<CH id="{chapter_id}">'
+                f'<SUMMARY evidence="{quote}">第{int(chapter_id) + 1}章测试摘要。</SUMMARY>'
+                f'<EVENT evidence="{quote}" participants="林风|张师兄" type="explicit" confidence="high">'
+                f'林风与张师兄出现在第{int(chapter_id) + 1}章。</EVENT>'
+                f'<CHAR name="林风" role="测试主角" evidence="{quote}" type="explicit" confidence="high"/>'
+                f'<CHAR name="张师兄" role="测试同伴" evidence="{quote}" type="explicit" confidence="high"/>'
+                f'</CH>'
+            )
+        return "knowledge", out
     if "专业翻译" in sys_text:
         return "translate", ["【译文】", "This is ", "the fake ", "translation."]
     if "解释下面这个词" in last:
@@ -57,6 +75,8 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def auth_ok(self):
+        if ALLOW_NO_KEY and not self.headers.get("Authorization"):
+            return True
         if self.headers.get("Authorization", "") != "Bearer " + KEY:
             COUNTS["unauthorized"] += 1
             body = json.dumps({"error": {"message": "Invalid API key", "type": "invalid_request_error"}}).encode()
@@ -69,6 +89,14 @@ class H(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        if self.path.rstrip("/").endswith("/debug"):
+            body = json.dumps({"counts": COUNTS, "last": LAST}, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.rstrip("/").endswith("/models"):
             if not self.auth_ok():
                 return

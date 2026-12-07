@@ -86,8 +86,7 @@ import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.ChatKind
-import com.booknext.app.ai.KnowledgeBuildPhase
-import com.booknext.app.ai.KnowledgeBuildProgressText
+import com.booknext.app.ai.CiteRef
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.ui.ai.AiChatConversation
@@ -191,7 +190,6 @@ fun AiBookSheet(
         )
     }
 }
-
 @Composable
 private fun BookModeTabs(selected: AiBookMode, onSelect: (AiBookMode) -> Unit) {
     val tabs = listOf(AiBookMode.BOOK to "书籍问答", AiBookMode.GENERAL to "通用聊天")
@@ -285,8 +283,7 @@ private fun ColumnScope.BookBody(vm: AiBookSessionViewModel, onOpenAiSettings: (
             BookSetupCard(source, config, policy, guard, vm::setSource, vm::setBookPolicy, vm::setGuard)
         }
         if (!imeVisible) {
-            item { KnowledgeOfferRow(vm, snap?.chapters.orEmpty()) }
-            item { KnowledgeProgressRow(vm) }
+            item { KnowledgeStatusCard(vm, snap?.chapters.orEmpty()) }
             item {
                 BookQuickQuestions(
                     onTool = vm::runTool,
@@ -648,6 +645,54 @@ private fun BookTurnView(vm: AiBookSessionViewModel, turn: BookTurn, context: an
     if (!turn.loading && turn.engine.isNotBlank()) {
         Text("回答来自：${turn.engine}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+    if (!turn.loading && turn.knowledgeCites.isNotEmpty()) {
+        Text(
+            if (turn.knowledgeCites.any { it.kind.startsWith("legacy") }) "知识库归纳（含旧版概览）" else "知识库归纳",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        turn.knowledgeCites.forEach { cite ->
+            val range = if (cite.startChapter == cite.endChapter) {
+                "第 ${cite.startChapter + 1} 章"
+            } else {
+                "第 ${cite.startChapter + 1}–${cite.endChapter + 1} 章"
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "跳到知识库来源 $range" }
+                    .clickable {
+                        vm.jump(CiteRef(0, cite.startChapter, 0.0, range, cite.quote))
+                    }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text("·", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (cite.kind.startsWith("legacy")) "旧版概览 · $range" else range,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (cite.kind.startsWith("legacy")) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                    if (cite.quote.isNotBlank()) {
+                        Text(
+                            cite.quote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(Icons.Default.OpenInNew, null, Modifier.size(14.dp))
+            }
+        }
+    }
     if (!turn.loading && turn.cites.isNotEmpty()) {
         Text(
             if (turn.citesAreRefs) "参考的原文" else "出处",
@@ -748,37 +793,4 @@ private fun InstructionChips(
             }
         )
     }
-}
-
-@Composable
-private fun KnowledgeOfferRow(vm: AiBookSessionViewModel, chapters: List<BookChapter>) {
-    val pending by vm.knowledgeOffer.collectAsState()
-    val count = pending ?: return
-    androidx.compose.material3.Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-    ) {
-        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "知识库还需整理 $count 章，在线引擎会产生费用。",
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = vm::dismissKnowledgeOffer) { Text("不用") }
-            TextButton(onClick = { vm.confirmKnowledgeBuild(chapters) }) { Text("现在建") }
-        }
-    }
-}
-
-@Composable
-private fun KnowledgeProgressRow(vm: AiBookSessionViewModel) {
-    val progressMap by vm.knowledgeProgress.collectAsState()
-    val progress = progressMap[vm.currentBookKey()] ?: return
-    if (progress.phase == KnowledgeBuildPhase.IDLE || progress.phase == KnowledgeBuildPhase.DONE) return
-    Text(
-        KnowledgeBuildProgressText.describe(progress),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 }

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 翻译和在线更新要联网；其余功能都在本机完成 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -22,6 +23,7 @@
         </intent>
     </queries>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
@@ -37,6 +39,17 @@
         android:theme="@style/Theme.BookNext"
         android:hardwareAccelerated="true"
         android:networkSecurityConfig="@xml/network_security_config">
+
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
 
         <!-- 本机 AI 用显卡算（LiteRT-LM GPU）：要读系统里的 OpenCL 驱动；没有也不影响安装，会自动改用处理器 -->
         <uses-native-library
@@ -112,6 +125,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- WorkManager 的前台服务在库 Manifest 里没有声明类型；这里合并为知识库建库所需的 dataSync。 -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <receiver
             android:name=".widget.BookWidget"

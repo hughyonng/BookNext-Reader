@@ -1,5 +1,6 @@
 package com.booknext.app.ui.reader
 
+import android.content.Context
 import com.booknext.app.ai.AiEngine
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
@@ -17,6 +18,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.booknext.app.ai.KnowledgeBuildWorker
+import dagger.hilt.android.qualifiers.ApplicationContext
+import android.util.Log
 
 /** AI 读书页的知识库自动开工、恢复、在线确认与 GPU 安全策略。 */
 @Singleton
@@ -25,6 +34,7 @@ class AiBookKnowledgeCoordinator @Inject constructor(
     private val local: LocalLlm,
     private val engine: AiEngine,
     private val scheduler: BookKnowledgeScheduler,
+    @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _offer = MutableStateFlow<Int?>(null)
@@ -68,7 +78,19 @@ class AiBookKnowledgeCoordinator @Inject constructor(
     }
 
     fun pauseForUserRequest() {
-        if (bookId.isNotBlank()) scheduler.pauseForUserRequest(bookId)
+        if (bookId.isNotBlank()) {
+            scheduler.pauseForUserRequest(bookId)
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork("kb_build_$bookId") }
+                .onFailure { Log.e(TAG, "暂停知识库后台任务失败", it) }
+        }
+    }
+
+    fun pauseByUser() {
+        if (bookId.isNotBlank()) {
+            scheduler.pauseByUser(bookId)
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork("kb_build_$bookId") }
+                .onFailure { Log.e(TAG, "取消知识库后台任务失败", it) }
+        }
     }
 
     fun resumeAfterRequest(chapters: List<BookChapter>, source: AiSource, currentChapter: Int) =
@@ -80,6 +102,8 @@ class AiBookKnowledgeCoordinator @Inject constructor(
     }
 
     fun dismiss() { _offer.value = null }
+
+    suspend fun coveredV2ChapterCount(bookId: String): Int = scheduler.coveredV2ChapterCount(bookId)
 
     fun reset() {
         if (bookId.isNotBlank()) scheduler.cancel(bookId)
@@ -103,7 +127,27 @@ class AiBookKnowledgeCoordinator @Inject constructor(
         scheduler.start(id, title, author, chapters, scale, currentChapter) { feature ->
             engine.chat(source, feature = feature, bookKey = id)
         }
+        if (source == AiSource.CLOUD) enqueueWorker(id)
     }
 
     private fun localUsesGpu(): Boolean = settings.localComputeMode.useGpu(local.model)
+
+    private fun enqueueWorker(bookId: String) {
+        runCatching {
+            val data = Data.Builder().putString(KnowledgeBuildWorker.KEY_BOOK_ID, bookId).build()
+            val request = OneTimeWorkRequestBuilder<KnowledgeBuildWorker>()
+                .setInputData(data)
+                .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "kb_build_$bookId",
+                ExistingWorkPolicy.KEEP,
+                request,
+            )
+        }.onFailure { Log.e(TAG, "启动知识库后台任务失败；前台调度仍继续", it) }
+    }
+
+    private companion object {
+        const val TAG = "BookNext"
+    }
 }

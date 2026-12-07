@@ -2,6 +2,7 @@ package com.booknext.app.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.BilingualSentenceTranslationDao
 import com.booknext.app.data.local.db.BookDao
@@ -12,6 +13,10 @@ import com.booknext.app.data.local.db.ChapterLayerSummaryDao
 import com.booknext.app.data.local.db.ChapterPlaceDao
 import com.booknext.app.data.local.db.ChapterKnowledgeStatusDao
 import com.booknext.app.data.local.db.BookKnowledgeRevisionDao
+import com.booknext.app.data.local.db.KnowledgeBuildStateDao
+import com.booknext.app.data.local.db.KnowledgeEntityGraphDao
+import com.booknext.app.data.local.db.KnowledgeEventGraphDao
+import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
@@ -52,6 +57,9 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_10_11,
                 AppDatabase.MIGRATION_11_12,
                 AppDatabase.MIGRATION_12_13,
+                AppDatabase.MIGRATION_13_14,
+                AppDatabase.MIGRATION_14_15,
+                AppDatabase.MIGRATION_15_16,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
@@ -73,6 +81,10 @@ object DatabaseModule {
     @Provides fun provideChapterPlaceDao(db: AppDatabase): ChapterPlaceDao = db.chapterPlaceDao()
     @Provides fun provideChapterKnowledgeStatusDao(db: AppDatabase): ChapterKnowledgeStatusDao = db.chapterKnowledgeStatusDao()
     @Provides fun provideBookKnowledgeRevisionDao(db: AppDatabase): BookKnowledgeRevisionDao = db.bookKnowledgeRevisionDao()
+    @Provides fun provideKnowledgeBuildStateDao(db: AppDatabase): KnowledgeBuildStateDao = db.knowledgeBuildStateDao()
+    @Provides fun provideKnowledgeEntityGraphDao(db: AppDatabase): KnowledgeEntityGraphDao = db.knowledgeEntityGraphDao()
+    @Provides fun provideKnowledgeEventGraphDao(db: AppDatabase): KnowledgeEventGraphDao = db.knowledgeEventGraphDao()
+    @Provides fun provideKnowledgeDependencyDao(db: AppDatabase): KnowledgeDependencyDao = db.knowledgeDependencyDao()
 
     // ── Prefs ──────────────────────────────────────────
 

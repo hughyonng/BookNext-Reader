@@ -18,9 +18,24 @@ import androidx.room.RoomDatabase
         ChapterPlaceEntity::class,
         ChapterKnowledgeStatusEntity::class,
         BookKnowledgeRevisionEntity::class,
+        KnowledgeBuildStateEntity::class,
+        KnowledgeRunEventEntity::class,
+        ChapterIdentityEntity::class,
+        CanonicalEntityEntity::class,
+        EntityAliasEntity::class,
+        ChapterEntityMentionEntity::class,
+        EntitySuspectedLinkEntity::class,
+        KnowledgeEvidenceEntity::class,
+        KnowledgeFactEntity::class,
+        KnowledgeEventEntity::class,
+        EventParticipantEntity::class,
+        EventSourceEntity::class,
+        EventLinkEntity::class,
+        KnowledgeBlockEntity::class,
+        KnowledgeDependencyEntity::class,
     ],
-    version = 13,
-    exportSchema = false
+    version = 16,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
@@ -36,6 +51,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun chapterPlaceDao(): ChapterPlaceDao
     abstract fun chapterKnowledgeStatusDao(): ChapterKnowledgeStatusDao
     abstract fun bookKnowledgeRevisionDao(): BookKnowledgeRevisionDao
+    abstract fun knowledgeBuildStateDao(): KnowledgeBuildStateDao
+    abstract fun knowledgeEntityGraphDao(): KnowledgeEntityGraphDao
+    abstract fun knowledgeEventGraphDao(): KnowledgeEventGraphDao
+    abstract fun knowledgeDependencyDao(): KnowledgeDependencyDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -170,6 +189,40 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(ChapterKnowledgeStatusSchema.CREATE_TABLE)
                 db.execSQL(ChapterKnowledgeStatusSchema.CREATE_INDEX_BOOK)
                 db.execSQL(BookKnowledgeRevisionSchema.CREATE_TABLE)
+            }
+        }
+
+        /**
+         * v14：持久化书级知识库任务状态、运行事件和稳定章节身份。
+         * 只新增表，不改旧知识数据；旧章节的 stableChapterId 在后台接管任务中分配。
+         */
+        val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(KnowledgeBuildStateSchema.CREATE_STATE)
+                db.execSQL(KnowledgeBuildStateSchema.CREATE_RUN_EVENTS)
+                db.execSQL(KnowledgeBuildStateSchema.CREATE_IDENTITY)
+                KnowledgeBuildStateSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v15：实体、证据、事件和依赖图。只新增表，旧知识读取路径保持不变。 */
+        val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                KnowledgeEntityGraphSchema.CREATE_TABLES.forEach { db.execSQL(it) }
+                KnowledgeEntityGraphSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+                KnowledgeEventGraphSchema.CREATE_TABLES.forEach { db.execSQL(it) }
+                KnowledgeEventGraphSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+                db.execSQL(KnowledgeDependencySchema.CREATE_BLOCKS)
+                db.execSQL(KnowledgeDependencySchema.CREATE_DEPENDENCIES)
+                KnowledgeDependencySchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v16：知识 FTS5 索引。虚拟表由原生 SQL 管理，Room 实体表结构不变。 */
+        val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // FTS5 使用独立的 knowledge_search.db（BundledSQLiteDriver）；
+                // 主数据库只提升版本号，不依赖系统 SQLite 是否包含 FTS 模块。
             }
         }
     }

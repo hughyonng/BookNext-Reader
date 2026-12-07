@@ -6,6 +6,11 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// Room schema 导出：数据库进入多阶段迁移后，schema JSON 必须随代码提交，迁移测试才有稳定基线。
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // 版本号：GitHub Actions 打包时传 -PversionCode=<运行编号 + 100>；本机打包默认 2
 val ciVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
 
@@ -153,6 +158,10 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+
     lint {
         checkReleaseBuilds = false
         abortOnError = false
@@ -209,6 +218,7 @@ dependencies {
     // Room
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    implementation(libs.sqlite.bundled)
     ksp(libs.room.compiler)
 
     // OkHttp（翻译用）
@@ -247,7 +257,9 @@ dependencies {
     // DataStore
     implementation(libs.datastore.preferences)
 
-    // WorkManager — removed, unused
+    implementation(libs.work.runtime.ktx)
+    implementation(libs.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
 
     // Hilt
     implementation(libs.hilt.android)
@@ -260,6 +272,8 @@ dependencies {
 
     // Test
     testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(libs.compose.ui.test)
+    androidTestImplementation(libs.room.testing)
 }

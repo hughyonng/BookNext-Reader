@@ -27,6 +27,10 @@ import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.ai.SpoilerGuard
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
+import com.booknext.app.data.local.db.KnowledgeBuildStateDao
+import com.booknext.app.data.local.db.KnowledgeDependencyDao
+import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
+import com.booknext.app.data.local.db.KnowledgeRunEventEntity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -50,7 +54,10 @@ class AiBookSessionViewModel @Inject constructor(
     private val instructionStore: AiInstructionStore,
     @ApplicationContext private val context: Context,
     private val chapterKnowledge: ChapterKnowledgeRepository,
+    private val knowledgeStateDao: KnowledgeBuildStateDao,
+    private val knowledgeDependencyDao: KnowledgeDependencyDao,
     private val knowledge: AiBookKnowledgeCoordinator,
+    private val knowledgeReview: KnowledgeReviewCoordinator,
     private val materials: AiBookMaterialProvider,
     private val sideActions: AiBookSideActions,
 ) : ViewModel() {
@@ -77,6 +84,17 @@ class AiBookSessionViewModel @Inject constructor(
     val toast: StateFlow<String?> = _toast
     val knowledgeOffer: StateFlow<Int?> = knowledge.offer
     val knowledgeProgress: StateFlow<Map<String, com.booknext.app.ai.KnowledgeBuildProgress>> = knowledge.progress
+    private val _knowledgeState = MutableStateFlow<KnowledgeBuildStateEntity?>(null)
+    val knowledgeState: StateFlow<KnowledgeBuildStateEntity?> = _knowledgeState
+    private val _knowledgeEvents = MutableStateFlow<List<KnowledgeRunEventEntity>>(emptyList())
+    val knowledgeEvents: StateFlow<List<KnowledgeRunEventEntity>> = _knowledgeEvents
+    private val _legacyKnowledgeCount = MutableStateFlow(0)
+    val legacyKnowledgeCount: StateFlow<Int> = _legacyKnowledgeCount
+    private val _staleKnowledgeBlocks = MutableStateFlow(0)
+    val staleKnowledgeBlocks: StateFlow<Int> = _staleKnowledgeBlocks
+    private val _v2CoveredChapters = MutableStateFlow(-1)
+    val v2CoveredChapters: StateFlow<Int> = _v2CoveredChapters
+    val knowledgeReviewState: StateFlow<KnowledgeReviewUiState> = knowledgeReview.state
     val instructions: StateFlow<List<AiInstruction>> = instructionStore.list
 
     private var bookId = ""
@@ -84,6 +102,8 @@ class AiBookSessionViewModel @Inject constructor(
     private var author = ""
     private var chatId = AiChats.newId()
     private var requestJob: Job? = null
+    private var knowledgeStateJob: Job? = null
+    private val knowledgeAuxJobs = mutableListOf<Job>()
 
     init {
         viewModelScope.launch {
@@ -110,6 +130,14 @@ class AiBookSessionViewModel @Inject constructor(
             _mode.value = AiBookMode.BOOK
             chatId = AiChats.newId()
             knowledge.reset()
+            knowledgeStateJob?.cancel()
+            knowledgeAuxJobs.forEach { it.cancel() }
+            knowledgeAuxJobs.clear()
+            _knowledgeState.value = null
+            _knowledgeEvents.value = emptyList()
+            _legacyKnowledgeCount.value = 0
+            _staleKnowledgeBlocks.value = 0
+            _v2CoveredChapters.value = -1
         }
         this.bookId = bookId
         this.title = title
@@ -119,6 +147,22 @@ class AiBookSessionViewModel @Inject constructor(
         _bookPolicy.value = settings.bookPolicy(bookKey())
         viewModelScope.launch {
             _saved.value = chats.load(bookKey()).filter { it.kind == ChatKind.BOOK }
+        }
+        knowledgeStateJob = viewModelScope.launch {
+            knowledgeStateDao.observeState(bookId).collect {
+                _knowledgeState.value = it
+                _v2CoveredChapters.value = knowledge.coveredV2ChapterCount(bookId)
+            }
+        }
+        knowledgeAuxJobs += viewModelScope.launch {
+            knowledgeStateDao.observeRecentEvents(bookId).collect { _knowledgeEvents.value = it }
+        }
+        knowledgeAuxJobs += viewModelScope.launch {
+            knowledgeDependencyDao.observeStaleBlockCount(bookId).collect { _staleKnowledgeBlocks.value = it }
+        }
+        knowledgeAuxJobs += viewModelScope.launch { _legacyKnowledgeCount.value = chapterKnowledge.summaryCount(bookId) }
+        corpus.value?.takeIf { it.bookKey == bookId && it.chapters.isNotEmpty() }?.let {
+            knowledge.onChapters(it.chapters, _source.value, it.pos.chapter)
         }
     }
 
@@ -153,7 +197,14 @@ class AiBookSessionViewModel @Inject constructor(
         chatId = chat.id
         _people.value = emptyList()
         _turns.value = chat.turns.map {
-            BookTurn(it.question, it.answer, loading = false, cites = it.cites, engine = it.engine)
+            BookTurn(
+                it.question,
+                it.answer,
+                loading = false,
+                cites = it.cites,
+                engine = it.engine,
+                knowledgeCites = it.knowledgeCites,
+            )
         }
     }
 
@@ -218,7 +269,15 @@ class AiBookSessionViewModel @Inject constructor(
                 )
                 val cached = if (force) null else cache.get(key)
                 if (cached != null) {
-                    update(index) { copy(answer = cached, loading = false, scope = prepared.scope, fromCache = true) }
+                    update(index) {
+                        copy(
+                            answer = cached,
+                            loading = false,
+                            scope = prepared.scope,
+                            fromCache = true,
+                            knowledgeCites = prepared.knowledgeCites,
+                        )
+                    }
                     scanUnread(index, cached, bid, snap.pos.chapter)
                     saveChat()
                     knowledge.resumeAfterRequest(snap.chapters, _source.value, snap.pos.chapter)
@@ -226,6 +285,7 @@ class AiBookSessionViewModel @Inject constructor(
                 }
                 stream(index, generator, prepared.messages, prepared.scope)
                 val answer = _turns.value.getOrNull(index)?.answer.orEmpty()
+                update(index) { copy(knowledgeCites = prepared.knowledgeCites) }
                 if (answer.isNotBlank() && _turns.value.getOrNull(index)?.error == null) {
                     cache.put(key, "tool", answer)
                     scanUnread(index, answer, bid, snap.pos.chapter)
@@ -248,6 +308,7 @@ class AiBookSessionViewModel @Inject constructor(
                     copy(
                         cites = refs,
                         citesAreRefs = cited.isEmpty(),
+                        knowledgeCites = material.knowledgeCites,
                         unreadMentions = unread,
                         uncited = _guard.value && material.excerpts.isNotEmpty() && cited.isEmpty(),
                     )
@@ -299,7 +360,7 @@ class AiBookSessionViewModel @Inject constructor(
         val chat = SavedChat(
             id = chatId,
             title = AiChats.titleFor(done.first().question),
-            turns = done.map { ChatTurn(it.question, it.answer, it.cites, it.engine) },
+            turns = done.map { ChatTurn(it.question, it.answer, it.cites, it.engine, it.knowledgeCites) },
             updatedAt = System.currentTimeMillis(),
             kind = ChatKind.BOOK,
         )
@@ -319,6 +380,25 @@ class AiBookSessionViewModel @Inject constructor(
     }
 
     fun dismissKnowledgeOffer() = knowledge.dismiss()
+    fun pauseKnowledgeBuild() = knowledge.pauseByUser()
+
+    fun openKnowledgeReview() {
+        knowledgeReview.open(bookKey(), corpus.value?.pos?.chapter ?: 0, _guard.value)
+    }
+
+    fun mergeKnowledgeEntities(sourceEntityId: String, targetEntityId: String) =
+        knowledgeReview.merge(sourceEntityId, targetEntityId)
+
+    fun renameKnowledgeEntity(entityId: String, name: String) =
+        knowledgeReview.rename(entityId, name)
+
+    fun splitKnowledgeEntity(entityId: String, aliasText: String, newName: String) =
+        knowledgeReview.split(entityId, aliasText, newName)
+
+    fun rejectKnowledgeSuspected(linkId: Long) = knowledgeReview.rejectSuspected(linkId)
+
+    fun markKnowledgeIssueWrong(kind: String, id: String) =
+        knowledgeReview.markWrong(kind, id)
 
     fun summarizeCharacter(card: CharacterCard.View) {
         viewModelScope.launch {
@@ -349,5 +429,6 @@ class AiBookSessionViewModel @Inject constructor(
 
     override fun onCleared() {
         requestJob?.cancel()
+        knowledgeAuxJobs.forEach { it.cancel() }
     }
 }

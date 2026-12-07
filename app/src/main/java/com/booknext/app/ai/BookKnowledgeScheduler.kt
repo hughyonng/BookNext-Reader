@@ -1,6 +1,15 @@
 package com.booknext.app.ai
 
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
+import com.booknext.app.data.repository.LegacyKnowledgeBackfillService
+import com.booknext.app.data.repository.KnowledgeV2IngestionService
+import com.booknext.app.data.local.db.KnowledgeBuildLevel
+import com.booknext.app.data.local.db.KnowledgeBuildStateDao
+import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
+import com.booknext.app.data.local.db.KnowledgeBuildStatus
+import com.booknext.app.data.local.db.KnowledgePauseReason
+import com.booknext.app.data.local.db.KnowledgeRunEventEntity
+import com.booknext.app.data.local.db.KnowledgeRunEventType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,12 +79,44 @@ import javax.inject.Singleton
 @Singleton
 class BookKnowledgeScheduler @Inject constructor(
     private val repository: ChapterKnowledgeRepository,
+    private val stateDao: KnowledgeBuildStateDao? = null,
+    private val legacyBackfill: LegacyKnowledgeBackfillService? = null,
+    private val ingestion: KnowledgeV2IngestionService? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
     private val generations = ConcurrentHashMap<String, Long>()
     private val _progress = MutableStateFlow<Map<String, KnowledgeBuildProgress>>(emptyMap())
     val progress: StateFlow<Map<String, KnowledgeBuildProgress>> = _progress
+    private val persistedStartedAt = ConcurrentHashMap<String, Long>()
+
+    init {
+        stateDao?.let { dao ->
+            scope.launch {
+                // 进程被杀时数据库里可能仍留着 RUNNING；下一次创建调度器时先标成“应用重启暂停”，
+                // 等调用方明确恢复，避免 UI 永久显示正在运行。
+                dao.activeStates().forEach { state ->
+                    val now = System.currentTimeMillis()
+                    dao.upsertState(
+                        state.copy(
+                            status = KnowledgeBuildStatus.PAUSED,
+                            pauseReason = KnowledgePauseReason.APP_RESTART,
+                            updatedAt = now,
+                        ),
+                    )
+                    dao.insertEvent(
+                        KnowledgeRunEventEntity(
+                            bookId = state.bookId,
+                            eventType = KnowledgeRunEventType.PAUSED,
+                            pauseReason = KnowledgePauseReason.APP_RESTART,
+                            chapterIndex = state.currentChapterIndex,
+                            message = "上次任务被应用进程中断",
+                        ),
+                    )
+                }
+            }
+        }
+    }
 
     /** 全局只允许一本书的后台知识库任务在跑；记录的是"当前占用这个资格的 bookId"，不是任务本身 */
     private val activeBookId = AtomicReference<String?>(null)
@@ -84,14 +125,22 @@ class BookKnowledgeScheduler @Inject constructor(
      * 独立于 [_progress]，不会被 [cancel]/[pauseForUserRequest] 清空，专门用来挡住失败冷却期内的
      * 自动重启（见类注释）。 */
     private val lastFailureAt = ConcurrentHashMap<String, Long>()
+    private val userPaused = ConcurrentHashMap.newKeySet<String>()
 
     fun progressFor(bookId: String): KnowledgeBuildProgress? = _progress.value[bookId]
 
     fun isRunning(bookId: String): Boolean = jobs[bookId]?.isActive == true
 
     /** 在线引擎开工前先看一眼要新抽取多少章——给确认对话框用的数字，不触发任何调用。 */
-    suspend fun pendingChapterCount(bookId: String, totalChapters: Int): Int =
-        KnowledgeBuildEstimate.pendingChapters(totalChapters, repository.completedChapterIndices(bookId).size)
+    suspend fun pendingChapterCount(bookId: String, totalChapters: Int): Int {
+        val covered = ingestion?.coveredChapterIndices(bookId)?.size
+            ?: repository.completedChapterIndices(bookId).size
+        return KnowledgeBuildEstimate.pendingChapters(totalChapters, covered)
+    }
+
+    suspend fun coveredV2ChapterCount(bookId: String): Int =
+        ingestion?.coveredChapterIndices(bookId)?.size
+            ?: repository.completedChapterIndices(bookId).size
 
     /**
      * 2026-12-05 第三轮复核修复新增：这本书是不是确实还有活要做——直接查数据库（章节知识抽取状态表
@@ -100,8 +149,9 @@ class BookKnowledgeScheduler @Inject constructor(
      */
     suspend fun hasRemainingWork(bookId: String, chapters: List<BookChapter>, scale: BookScale): Boolean {
         if (bookId.isBlank() || chapters.isEmpty()) return false
-        val completed = repository.completedChapterIndices(bookId)
+        val completed = ingestion?.coveredChapterIndices(bookId) ?: repository.completedChapterIndices(bookId)
         if (completed.size < chapters.size) return true
+        if (ingestion?.staleBlockIndices(bookId)?.isNotEmpty() == true) return true
         return repository.pendingLayers(bookId, scale, chapters.size).isNotEmpty()
     }
 
@@ -117,6 +167,10 @@ class BookKnowledgeScheduler @Inject constructor(
     suspend fun shouldAutoResume(bookId: String, chapters: List<BookChapter>, scale: BookScale): Boolean {
         if (bookId.isBlank() || chapters.isEmpty()) return false
         if (isRunning(bookId)) return false
+        if (bookId in userPaused) return false
+        if (stateDao?.stateFor(bookId)?.let { it.status == KnowledgeBuildStatus.PAUSED && it.pauseReason == KnowledgePauseReason.USER } == true) {
+            return false
+        }
         if (isInFailureCooldown(bookId)) return false
         return hasRemainingWork(bookId, chapters, scale)
     }
@@ -144,6 +198,7 @@ class BookKnowledgeScheduler @Inject constructor(
         generatorFor: (String) -> TextGenerator,
     ) {
         if (bookId.isBlank() || chapters.isEmpty()) return
+        userPaused.remove(bookId)
         lastFailureAt.remove(bookId)
         val prevActive = activeBookId.getAndSet(bookId)
         if (prevActive != null && prevActive != bookId) {
@@ -154,17 +209,44 @@ class BookKnowledgeScheduler @Inject constructor(
         jobs[bookId]?.cancel()
         val generation = (generations[bookId] ?: 0L) + 1
         generations[bookId] = generation
-        setProgress(bookId, KnowledgeBuildProgress(bookId, scale, KnowledgeBuildPhase.CHAPTERS, chapters.size, 0))
-        jobs[bookId] = scope.launch { run(bookId, generation, title, author, chapters, scale, currentChapter, generatorFor) }
+        val initial = KnowledgeBuildProgress(bookId, scale, KnowledgeBuildPhase.CHAPTERS, chapters.size, 0)
+        setProgress(bookId, initial)
+        jobs[bookId] = scope.launch {
+            persistStart(bookId, chapters, currentChapter)
+            run(bookId, generation, title, author, chapters, scale, currentChapter, generatorFor)
+        }
     }
 
     /** 取消这本书正在跑的任务（例如用户主动换了引擎、或者删了这本书）。已经存进库里的部分不会被撤销。 */
-    fun cancel(bookId: String) {
+    fun cancel(bookId: String, pauseReason: String? = null) {
         generations[bookId] = (generations[bookId] ?: 0L) + 1
         jobs[bookId]?.cancel()
         jobs.remove(bookId)
         _progress.update { it - bookId }
         activeBookId.compareAndSet(bookId, null)
+        stateDao?.let { dao ->
+            scope.launch {
+                val current = dao.stateFor(bookId) ?: return@launch
+                if (current.status == KnowledgeBuildStatus.COMPLETED) return@launch
+                val now = System.currentTimeMillis()
+                dao.upsertState(
+                    current.copy(
+                        status = KnowledgeBuildStatus.PAUSED,
+                        pauseReason = pauseReason,
+                        updatedAt = now,
+                    ),
+                )
+                dao.insertEvent(
+                    KnowledgeRunEventEntity(
+                        bookId = bookId,
+                        eventType = KnowledgeRunEventType.PAUSED,
+                        pauseReason = pauseReason,
+                        chapterIndex = current.currentChapterIndex,
+                        message = pauseReason.orEmpty(),
+                    ),
+                )
+            }
+        }
     }
 
     /**
@@ -173,7 +255,13 @@ class BookKnowledgeScheduler @Inject constructor(
      * 实现和 [cancel] 完全一样（协作式取消），单独起名字只是让调用点的意图更清楚：这不是"用户不要
      * 这本书的知识库了"，只是"现在先让我的请求优先"，下次经过这本书会自动从断点继续。
      */
-    fun pauseForUserRequest(bookId: String) = cancel(bookId)
+    fun pauseForUserRequest(bookId: String) = cancel(bookId, KnowledgePauseReason.USER)
+
+    /** 用户主动暂停：解除前不允许位置变化或请求结束后的自动恢复。 */
+    fun pauseByUser(bookId: String) {
+        userPaused += bookId
+        cancel(bookId, KnowledgePauseReason.USER)
+    }
 
     private suspend fun run(
         bookId: String,
@@ -208,16 +296,75 @@ class BookKnowledgeScheduler @Inject constructor(
         fun isCurrent() = generations[bookId] == generation
 
         // 已经真正完成的章节跳过——换引擎重跑、或者上次跑到一半被取消/失败后再次开工，都不用从头来
-        val alreadyDone = repository.completedChapterIndices(bookId).toMutableSet()
+        val alreadyDone = (ingestion?.coveredChapterIndices(bookId) ?: repository.completedChapterIndices(bookId)).toMutableSet()
         var failedCount = 0
-        updateProgress(bookId) { it.copy(doneChapters = alreadyDone.size, continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone)) }
+        updateProgress(bookId) {
+            it.copy(
+                doneChapters = alreadyDone.size,
+                continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
+                currentChapterIndex = currentChapter,
+            )
+        }
 
         val byIndex = chapters.associateBy { it.index }
         val order = AnchorOrder.orderedIndices(chapters.size, currentChapter)
         val chapterGenerator = generatorFor(ChapterExtractor.FEATURE)
         var consecutiveFailures = 0
 
-        for (idx in order) {
+        if (ingestion != null) {
+            val blocks = KnowledgeBlockPlanner.prioritizedBlocks(chapters, currentChapter)
+            val staleBlocks = ingestion.staleBlockIndices(bookId)
+            var blocksDone = 0
+            blocks.forEach { block ->
+                if (!isCurrent()) return
+                val pending = block.chapters.filter {
+                    it.index !in alreadyDone || block.blockIndex in staleBlocks
+                }
+                if (pending.isEmpty()) return@forEach
+                val result = ingestion.ingest(
+                    bookId = bookId,
+                    title = title,
+                    author = author,
+                    block = block.copy(chapters = pending),
+                    generator = chapterGenerator,
+                    includeBlockSummary = pending.size == block.chapters.size,
+                )
+                if (!isCurrent()) return
+                alreadyDone += result.done
+                var stillFailed = result.failed
+                // V2 结构化输出不兼容时仍保留旧版逐章结果供兼容读取，但旧格式不能冒充 V2 完成。
+                for (idx in result.failed.sorted()) {
+                    val chapter = byIndex[idx] ?: continue
+                    val legacy = ChapterExtractor.extract(chapterGenerator, title, author, chapter.title, chapter.text, scale)
+                    if (!isCurrent()) return
+                    if (legacy.failed) {
+                        repository.recordChapterFailure(bookId, idx, chapterGenerator.label, legacy.errorMessage)
+                    } else {
+                        repository.saveExtraction(bookId, idx, legacy.extraction, chapterGenerator.label)
+                    }
+                }
+                failedCount += stillFailed.size
+                consecutiveFailures = if (stillFailed.isEmpty()) 0 else consecutiveFailures + stillFailed.size
+                if (stillFailed.isEmpty()) blocksDone++
+                updateProgress(bookId) {
+                    it.copy(
+                        doneChapters = alreadyDone.size,
+                        failedChapters = failedCount,
+                        continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
+                        currentChapterIndex = pending.last().index,
+                        errorMessage = result.error,
+                        l1DoneBlocks = blocksDone,
+                        l1TotalBlocks = blocks.size,
+                    )
+                }
+                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    lastFailureAt[bookId] = System.currentTimeMillis()
+                    updateProgress(bookId) { it.copy(phase = KnowledgeBuildPhase.FAILED) }
+                    return
+                }
+                yield()
+            }
+        } else for (idx in order) {
             if (idx in alreadyDone) continue
             val chapter = byIndex[idx] ?: continue
             if (!isCurrent()) return
@@ -230,7 +377,13 @@ class BookKnowledgeScheduler @Inject constructor(
                 if (!isCurrent()) return
                 failedCount++
                 consecutiveFailures++
-                updateProgress(bookId) { it.copy(failedChapters = failedCount, errorMessage = result.errorMessage) }
+                updateProgress(bookId) {
+                    it.copy(
+                        failedChapters = failedCount,
+                        errorMessage = result.errorMessage,
+                        currentChapterIndex = chapter.index,
+                    )
+                }
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     lastFailureAt[bookId] = System.currentTimeMillis()
                     updateProgress(bookId) { it.copy(phase = KnowledgeBuildPhase.FAILED) }
@@ -243,10 +396,23 @@ class BookKnowledgeScheduler @Inject constructor(
             repository.saveExtraction(bookId, chapter.index, result.extraction, chapterGenerator.label)
             if (!isCurrent()) return
             alreadyDone.add(idx)
-            updateProgress(bookId) { it.copy(doneChapters = alreadyDone.size, continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone)) }
+            updateProgress(bookId) {
+                it.copy(
+                    doneChapters = alreadyDone.size,
+                    continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
+                    currentChapterIndex = chapter.index,
+                )
+            }
             // 没有系统级"低优先级任务"API 可用，用主动让出代替——每章之间让一次，给前台阅读/AI 问答
             // 的调用插队的机会，不让这个顺序循环把 Dispatchers.Default 线程池一直占满
             yield()
+        }
+
+        if (failedCount > 0) {
+            // 单章/块失败不阻断整本任务；任务可结束，但失败章不计入 V2 完成数，
+            // 由 UI 区分“部分失败”，用户继续时只重试缺少的章节。
+            updateProgress(bookId) { it.copy(phase = KnowledgeBuildPhase.DONE) }
+            return
         }
 
         val pendingLayers = repository.pendingLayers(bookId, scale, chapters.size)
@@ -284,14 +450,127 @@ class BookKnowledgeScheduler @Inject constructor(
         _progress.update { it + (bookId to value) }
     }
 
-    private fun updateProgress(bookId: String, f: (KnowledgeBuildProgress) -> KnowledgeBuildProgress) {
+    private suspend fun updateProgress(bookId: String, f: (KnowledgeBuildProgress) -> KnowledgeBuildProgress) {
+        var updated: KnowledgeBuildProgress? = null
         _progress.update { map ->
             val current = map[bookId] ?: return@update map
-            map + (bookId to f(current))
+            val next = f(current)
+            updated = next
+            map + (bookId to next)
+        }
+        updated?.let { persistProgress(bookId, it) }
+    }
+
+    private suspend fun persistStart(bookId: String, chapters: List<BookChapter>, currentChapter: Int) {
+        val dao = stateDao ?: return
+        val totalChapters = chapters.size
+        val identities = ChapterIdentityPlanner.plan(bookId, dao.identitiesFor(bookId), chapters)
+        dao.upsertIdentities(identities)
+        legacyBackfill?.ensure(bookId)
+        val now = System.currentTimeMillis()
+        val previous = dao.stateFor(bookId)
+        val startedAt = previous?.startedAt?.takeIf { it > 0L } ?: now
+        persistedStartedAt[bookId] = startedAt
+        val blockStart = (currentChapter.coerceAtLeast(0) / BLOCK_SIZE) * BLOCK_SIZE
+        dao.upsertState(
+            KnowledgeBuildStateEntity(
+                bookId = bookId,
+                status = KnowledgeBuildStatus.RUNNING,
+                phase = KnowledgeBuildLevel.L2,
+                currentChapterIndex = currentChapter,
+                currentBlockStart = blockStart,
+                currentBlockEnd = (blockStart + BLOCK_SIZE - 1).coerceAtMost(totalChapters - 1),
+                doneChapters = previous?.doneChapters ?: 0,
+                failedChapters = previous?.failedChapters ?: 0,
+                totalChapters = totalChapters,
+                l1TotalBlocks = blocksOf(totalChapters),
+                continuousCoverageEnd = previous?.continuousCoverageEnd ?: -1,
+                startedAt = startedAt,
+                updatedAt = now,
+            ),
+        )
+        dao.insertEvent(
+            KnowledgeRunEventEntity(
+                bookId = bookId,
+                eventType = if (previous == null || previous.status == KnowledgeBuildStatus.PENDING) {
+                    KnowledgeRunEventType.STARTED
+                } else {
+                    KnowledgeRunEventType.RESUMED
+                },
+                chapterIndex = currentChapter,
+                blockStart = blockStart,
+                message = "从第 ${currentChapter + 1} 章附近继续",
+            ),
+        )
+    }
+
+    private suspend fun persistProgress(bookId: String, progress: KnowledgeBuildProgress) {
+        val dao = stateDao ?: return
+        val now = System.currentTimeMillis()
+        val failed = progress.phase == com.booknext.app.ai.KnowledgeBuildPhase.FAILED
+        val completed = progress.phase == com.booknext.app.ai.KnowledgeBuildPhase.DONE
+        val status = when {
+            completed -> KnowledgeBuildStatus.COMPLETED
+            failed -> KnowledgeBuildStatus.FAILED
+            else -> KnowledgeBuildStatus.RUNNING
+        }
+        val level = if (progress.phase == com.booknext.app.ai.KnowledgeBuildPhase.LAYERS) KnowledgeBuildLevel.L1 else KnowledgeBuildLevel.L2
+        val blockStart = (progress.currentChapterIndex.coerceAtLeast(0) / BLOCK_SIZE) * BLOCK_SIZE
+        val startedAt = persistedStartedAt[bookId] ?: now
+        dao.upsertState(
+            KnowledgeBuildStateEntity(
+                bookId = bookId,
+                status = status,
+                phase = level,
+                currentChapterIndex = progress.currentChapterIndex,
+                currentBlockStart = blockStart,
+                currentBlockEnd = (blockStart + BLOCK_SIZE - 1).coerceAtMost((progress.totalChapters - 1).coerceAtLeast(0)),
+                doneChapters = progress.doneChapters,
+                failedChapters = progress.failedChapters,
+                totalChapters = progress.totalChapters,
+                l1DoneBlocks = maxOf(progress.l1DoneBlocks, progress.doneLayers),
+                l1TotalBlocks = if (progress.l1TotalBlocks > 0) progress.l1TotalBlocks else blocksOf(progress.totalChapters),
+                l2DoneChapters = progress.doneChapters,
+                continuousCoverageEnd = progress.continuousCoverageEnd,
+                lastError = progress.errorMessage,
+                startedAt = startedAt,
+                updatedAt = now,
+                completedAt = if (completed) now else 0L,
+            ),
+        )
+        if (completed) {
+            val eventMessage = if (progress.failedChapters > 0) {
+                "部分完成：章节 ${progress.doneChapters}/${progress.totalChapters}，${progress.failedChapters} 章待重试"
+            } else {
+                "章节 ${progress.doneChapters}/${progress.totalChapters}"
+            }
+            dao.insertEvent(
+                KnowledgeRunEventEntity(
+                    bookId = bookId,
+                    eventType = KnowledgeRunEventType.COMPLETED,
+                    chapterIndex = progress.currentChapterIndex,
+                    message = eventMessage,
+                ),
+            )
+        } else if (failed) {
+            dao.insertEvent(
+                KnowledgeRunEventEntity(
+                    bookId = bookId,
+                    eventType = KnowledgeRunEventType.FAILED,
+                    chapterIndex = progress.currentChapterIndex,
+                    message = progress.errorMessage.orEmpty(),
+                ),
+            )
         }
     }
 
+    private fun blocksOf(totalChapters: Int): Int {
+        if (totalChapters <= 0) return 0
+        return (totalChapters + BLOCK_SIZE - 1) / BLOCK_SIZE
+    }
+
     companion object {
+        const val BLOCK_SIZE = 10
         /** 连续失败多少次才判定为系统性问题（比如网络整体断了），让整个任务真的停下来——
          * 单次、偶发的失败不会走到这里，会被记一笔之后继续跑下一章 */
         const val MAX_CONSECUTIVE_FAILURES = 3

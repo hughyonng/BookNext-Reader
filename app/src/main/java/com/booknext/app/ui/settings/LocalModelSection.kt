@@ -16,6 +16,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSettings
+import com.booknext.app.ai.BookKnowledgeScheduler
+import com.booknext.app.ai.KnowledgeTuning
 import com.booknext.app.localai.LocalLlm
 import com.booknext.app.localai.LocalModel
 import com.booknext.app.localai.LocalModelManager
@@ -38,6 +40,7 @@ class LocalModelViewModel @Inject constructor(
     private val manager: LocalModelManager,
     private val settings: AiSettings,
     private val llm: LocalLlm,
+    private val knowledge: BookKnowledgeScheduler,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     val status: StateFlow<LocalStatus> = llm.status
@@ -61,6 +64,7 @@ class LocalModelViewModel @Inject constructor(
     /** 改用这个模型（已下载好的）；换模型时先释放之前加载的 */
     fun choose(m: LocalModel) {
         if (m.id == _chosenId.value || !manager.isReady(m)) return
+        knowledge.pauseForModelSwitch()
         _chosenId.value = m.id
         settings.localModelId = m.id
         llm.release()
@@ -94,6 +98,8 @@ class LocalModelViewModel @Inject constructor(
     private val _metered = MutableStateFlow(settings.localAllowMetered)
     val metered: StateFlow<Boolean> = _metered
     fun setMetered(v: Boolean) { settings.localAllowMetered = v; _metered.value = v }
+    fun setKnowledgeTuning(value: KnowledgeTuning) = settings.setLocalKnowledgeTuning(value)
+    fun resetKnowledgeTuning() = settings.resetLocalKnowledgeTuning()
 
     val gpuBroken: Boolean get() = settings.localGpuBroken
     fun retryGpu() {
@@ -116,7 +122,9 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
     val chosenId by vm.chosenId.collectAsState()
     val computeMode by vm.computeMode.collectAsState()
     val qwenContextMode by vm.qwenContextMode.collectAsState()
+    val config by vm.config.collectAsState()
     val chosenModel = LocalModels.chosen(chosenId)
+    val localContextTokens = LocalModels.effectiveContextTokens(chosenModel, qwenContextMode)
     var confirmDelete by remember { mutableStateOf<LocalModel?>(null) }
     var gpuTick by remember { mutableIntStateOf(0) }
 
@@ -164,6 +172,13 @@ fun LocalModelSection(vm: LocalModelViewModel = hiltViewModel()) {
             }
         }
     }
+
+    KnowledgeTuningPanel(
+        tuning = config.localKnowledgeTuning,
+        onChange = vm::setKnowledgeTuning,
+        onReset = vm::resetKnowledgeTuning,
+        localContextTokens = localContextTokens,
+    )
 
     // 显卡 / 处理器
     key(gpuTick) {

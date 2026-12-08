@@ -127,6 +127,19 @@ class GatewayGenerator(
 ) : TextGenerator {
     override val label: String get() = inner.label
     override val cacheTag: String get() = inner.cacheTag
+    override val isLocal: Boolean get() = inner.isLocal
+    override val inputCharLimit: Int get() = inner.inputCharLimit
+    override val outputTokenLimit: Int get() = inner.outputTokenLimit
+    override val knowledgeBlockChapters: Int get() = inner.knowledgeBlockChapters
+    override val knowledgeBatchSize: Int get() = inner.knowledgeBatchSize
+    override val knowledgeConcurrency: Int get() = inner.knowledgeConcurrency
+    override val knowledgeOutputTokensPerChapter: Int get() = inner.knowledgeOutputTokensPerChapter
+
+    override suspend fun complete(
+        messages: List<ChatMessage>,
+        maxTokens: Int?,
+        temperature: Double?,
+    ): Result<String>? = inner.complete(messages, maxTokens, temperature)
 
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> = channelFlow {
         var retried = false

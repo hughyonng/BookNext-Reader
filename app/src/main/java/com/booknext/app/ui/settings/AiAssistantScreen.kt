@@ -34,10 +34,18 @@ import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiInstruction
 import com.booknext.app.ai.AiInstructionStore
 import com.booknext.app.ai.AiInstructions
+import com.booknext.app.ai.AiModelSelection
 import com.booknext.app.ai.ExplainDepth
+import com.booknext.app.ai.KnowledgeBuildMode
+import com.booknext.app.ai.KnowledgeTuning
 import com.booknext.app.ai.AiProvider
 import com.booknext.app.ai.AiProviders
 import com.booknext.app.ai.AiSettings
+import com.booknext.app.ai.AiSurface
+import com.booknext.app.ai.AiThinkingMode
+import com.booknext.app.ai.BookKnowledgeScheduler
+import com.booknext.app.ui.ai.AiModelSelector
+import com.booknext.app.ui.ai.KnowledgeBuildModeSelector
 import com.booknext.app.ui.common.AppUi
 import com.booknext.app.ui.reader.openUrl
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -52,6 +60,7 @@ class AiAssistantViewModel @Inject constructor(
     private val client: AiClient,
     private val cache: AiCache,
     private val instructionStore: AiInstructionStore,
+    private val knowledge: BookKnowledgeScheduler,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     /** 解读面板里的指令（内置 + 自建） */
@@ -79,6 +88,10 @@ class AiAssistantViewModel @Inject constructor(
     val models: StateFlow<List<String>> = _models
     private val _cacheCount = MutableStateFlow(0)
     val cacheCount: StateFlow<Int> = _cacheCount
+    private val _knowledgeSelection = MutableStateFlow(settings.modelSelection(AiSurface.KNOWLEDGE))
+    val knowledgeSelection: StateFlow<AiModelSelection> = _knowledgeSelection
+    private val _knowledgeBuildMode = MutableStateFlow(settings.knowledgeBuildMode())
+    val knowledgeBuildMode: StateFlow<KnowledgeBuildMode> = _knowledgeBuildMode
 
     fun keyOf(p: AiProvider): String = settings.key(p.id)
 
@@ -98,6 +111,25 @@ class AiAssistantViewModel @Inject constructor(
     fun saveKey(k: String) = settings.saveKey(k)
     fun setDetail(v: String) = settings.setDetail(v)
     fun setCustom(v: String) = settings.setCustomPrompt(v)
+    fun setKnowledgeTuning(value: KnowledgeTuning) = settings.setKnowledgeTuning(value)
+    fun resetKnowledgeTuning() = settings.resetKnowledgeTuning()
+    fun setThinkingMode(value: AiThinkingMode) = settings.setThinkingMode(value)
+    fun setThinkingBody(mode: AiThinkingMode, body: String) = settings.setThinkingBody(mode, body)
+    fun resetThinkingSettings() = settings.resetThinkingSettings()
+    fun setKnowledgeSelection(value: AiModelSelection) {
+        if (_knowledgeSelection.value == value) return
+        knowledge.pauseForModelSwitch()
+        settings.setModelSelection(AiSurface.KNOWLEDGE, value)
+        _knowledgeSelection.value = value
+    }
+    fun setKnowledgeBuildMode(value: KnowledgeBuildMode) {
+        if (_knowledgeBuildMode.value == value) return
+        knowledge.pauseForModelSwitch()
+        settings.setKnowledgeBuildMode(value)
+        _knowledgeBuildMode.value = value
+    }
+    fun onlineOptions() = settings.onlineModelOptions()
+    fun localOptions() = settings.localModelOptions()
 
     fun test(base: String, key: String, model: String, tmodel: String) {
         settings.save(base, model, tmodel)
@@ -106,7 +138,14 @@ class AiAssistantViewModel @Inject constructor(
         if (cfg.provider.needsKey && key.isBlank()) { _status.value = false to "还没有填 API Key：点「去哪里获取」申请一个，复制后粘贴到这里"; return }
         _testing.value = true
         viewModelScope.launch {
-            val r = client.test(AiClient.Target(cfg.baseUrl, key, cfg.model))
+            val r = client.test(
+                AiClient.Target(
+                    cfg.baseUrl,
+                    key,
+                    cfg.model,
+                    cfg.effectiveThinkingBody,
+                ),
+            )
             settings.setConnected(r.ok)
             _status.value = r.ok to r.message
             if (r.models.isNotEmpty()) _models.value = r.models
@@ -129,6 +168,7 @@ class AiAssistantViewModel @Inject constructor(
 private enum class AiSettingsTab(val label: String) {
     ONLINE("在线 AI"),
     LOCAL("本机模型"),
+    KNOWLEDGE("知识库"),
     TRANSLATE("翻译"),
     INSTRUCTIONS("解读指令"),
 }
@@ -146,6 +186,8 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     val instructions by vm.instructions.collectAsState()
     val depth by vm.depth.collectAsState()
     val customProviders by vm.customProviders.collectAsState()
+    val knowledgeSelection by vm.knowledgeSelection.collectAsState()
+    val knowledgeBuildMode by vm.knowledgeBuildMode.collectAsState()
     // 正在编辑的指令：null = 没在编辑；id 为 null = 新建
     var editing by remember { mutableStateOf<Pair<String?, Pair<String, String>>?>(null) }
     val ctx = LocalContext.current
@@ -342,8 +384,22 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             if (advanced) {
                 OutlinedTextField(value = base, onValueChange = { base = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text("接口地址") }, supportingText = { Text("选服务时自动填入，可修改；到 /v1 为止。只有局域网地址可以用 http://") })
+                ThinkingSettingsPanel(
+                    provider = p,
+                    mode = cfg.thinkingMode,
+                    enabledBody = cfg.thinkingEnabledBody,
+                    disabledBody = cfg.thinkingDisabledBody,
+                    onModeChange = vm::setThinkingMode,
+                    onBodyChange = vm::setThinkingBody,
+                    onReset = vm::resetThinkingSettings,
+                )
                 OutlinedTextField(value = tmodel, onValueChange = { tmodel = it.trim(); vm.saveFields(base, model, tmodel) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text("翻译用的模型") }, supportingText = { Text("留空 = 跟随上面的模型；可以单独选一个更快更便宜的") })
+                KnowledgeTuningPanel(
+                    tuning = cfg.knowledgeTuning,
+                    onChange = vm::setKnowledgeTuning,
+                    onReset = vm::resetKnowledgeTuning,
+                )
             }
 
             Text("解读偏好", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp))
@@ -402,6 +458,48 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     Spacer(Modifier.height(24.dp))
                 }
 
+                AiSettingsTab.KNOWLEDGE -> Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("知识库建库模型", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "这里只选择建库使用哪个模型，不会改变书籍问答、通用聊天或首页助手的模型。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    AiModelSelector(
+                        selection = knowledgeSelection,
+                        onlineOptions = vm.onlineOptions(),
+                        localOptions = vm.localOptions(),
+                        onSelect = vm::setKnowledgeSelection,
+                    )
+                    Text("建库模式", style = MaterialTheme.typography.titleSmall)
+                    KnowledgeBuildModeSelector(
+                        selection = knowledgeBuildMode,
+                        onSelect = vm::setKnowledgeBuildMode,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Text(
+                            if (knowledgeSelection.source == com.booknext.app.ai.AiSource.LOCAL) {
+                                "本机模型会固定采用速度模式：逐章分步抽取，三遍完成后才计入成品进度。"
+                            } else if (knowledgeBuildMode == KnowledgeBuildMode.SPEED) {
+                                "速度模式适合响应快但单次质量有限的小模型；每章会分步调用，再合并去重。"
+                            } else {
+                                "效率模式用一次整批调用完成；建议选择 DeepSeek 等单次输出稳定的高能力模型。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(24.dp))
+                }
+
                 AiSettingsTab.TRANSLATE -> Column(
                     Modifier.weight(1f).verticalScroll(rememberScrollState())
                         .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
@@ -430,6 +528,190 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             advanced = false
             null
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun KnowledgeTuningPanel(
+    tuning: KnowledgeTuning,
+    onChange: (KnowledgeTuning) -> Unit,
+    onReset: () -> Unit,
+    localContextTokens: Int? = null,
+) {
+    val local = localContextTokens != null
+    val inputMin = if (local) KnowledgeTuning.MIN_LOCAL_INPUT_CHARS else KnowledgeTuning.MIN_INPUT_CHARS
+    val inputMax = localContextTokens?.let { KnowledgeTuning.localMaxInputChars(it) }
+        ?: KnowledgeTuning.MAX_INPUT_CHARS
+    val inputRange = inputMin..inputMax
+    val outputRange = KnowledgeTuning.MIN_OUTPUT_TOKEN_LIMIT..
+        (localContextTokens?.let { KnowledgeTuning.localMaxOutputTokens(it) }
+            ?: KnowledgeTuning.MAX_OUTPUT_TOKEN_LIMIT)
+    val perChapterRange = KnowledgeTuning.MIN_OUTPUT_PER_CHAPTER..
+        minOf(
+            KnowledgeTuning.MAX_OUTPUT_PER_CHAPTER,
+            (outputRange.last - KnowledgeTuning.BASE_OUTPUT_TOKENS)
+                .coerceAtLeast(KnowledgeTuning.MIN_OUTPUT_PER_CHAPTER),
+        )
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("知识库建库参数", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (local) {
+                            "按当前本机模型和上下文保存；下一次开始或继续建库时生效"
+                        } else {
+                            "按当前在线服务保存；下一次开始或继续建库时生效"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(onClick = onReset) { Text("恢复默认") }
+            }
+            TuningStepper(
+                title = "知识块大小",
+                value = tuning.blockChapters,
+                range = KnowledgeTuning.MIN_BLOCK_CHAPTERS..KnowledgeTuning.MAX_BLOCK_CHAPTERS,
+                step = 1,
+                suffix = "章",
+                onChange = { onChange(tuning.copy(blockChapters = it)) },
+            )
+            TuningStepper(
+                title = "每批章数",
+                value = tuning.batchChapters,
+                range = KnowledgeTuning.MIN_BATCH_CHAPTERS..KnowledgeTuning.MAX_BATCH_CHAPTERS,
+                step = 1,
+                suffix = "章",
+                onChange = { onChange(tuning.copy(batchChapters = it)) },
+            )
+            TuningStepper(
+                title = "输入字符上限",
+                value = tuning.inputCharLimit,
+                range = inputRange,
+                step = if (local) 1_000 else 8_000,
+                suffix = "字",
+                onChange = { onChange(tuning.copy(inputCharLimit = it)) },
+            )
+            TuningStepper(
+                title = "并发请求",
+                value = tuning.concurrency,
+                range = if (local) {
+                    KnowledgeTuning.MIN_CONCURRENCY..KnowledgeTuning.MIN_CONCURRENCY
+                } else {
+                    KnowledgeTuning.MIN_CONCURRENCY..KnowledgeTuning.MAX_CONCURRENCY
+                },
+                step = 1,
+                suffix = "路",
+                onChange = { onChange(tuning.copy(concurrency = it)) },
+            )
+            TuningStepper(
+                title = "每章输出预算",
+                value = tuning.outputTokensPerChapter,
+                range = perChapterRange,
+                step = if (local) 100 else 500,
+                suffix = "tokens",
+                onChange = { onChange(tuning.copy(outputTokensPerChapter = it)) },
+            )
+            TuningStepper(
+                title = "单次输出上限",
+                value = tuning.outputTokenLimit,
+                range = outputRange,
+                step = if (local) 500 else 4_000,
+                suffix = "tokens",
+                onChange = { onChange(tuning.copy(outputTokenLimit = it)) },
+            )
+            Text(
+                "当前输出上限最多容纳 ${tuning.outputBoundedChapterLimit} 章/批；实际批次按 ${tuning.effectiveBatchChapters} 章执行。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (local) {
+                Text(
+                    "本机模型固定单路串行；默认接近 2 章、3600 输出。4K 上下文模型会自动降低预算。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedButton(onClick = {
+                        onChange(
+                            tuning.copy(
+                                batchChapters = 2,
+                                concurrency = 1,
+                                outputTokensPerChapter = 2_200,
+                                outputTokenLimit = 5_000,
+                            ),
+                        )
+                    }) { Text("2章·单路·5k") }
+                    OutlinedButton(onClick = {
+                        onChange(
+                            tuning.copy(
+                                batchChapters = 4,
+                                concurrency = 1,
+                                outputTokensPerChapter = 3_000,
+                                outputTokenLimit = 14_000,
+                            ),
+                        )
+                    }) { Text("4章·单路·14k") }
+                    OutlinedButton(onClick = {
+                        onChange(
+                            tuning.copy(
+                                batchChapters = 4,
+                                concurrency = 2,
+                                outputTokensPerChapter = 3_000,
+                                outputTokenLimit = 14_000,
+                            ),
+                        )
+                    }) { Text("4章·双路·14k") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TuningStepper(
+    title: String,
+    value: Int,
+    range: IntRange,
+    step: Int,
+    suffix: String,
+    onChange: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "范围 ${range.first}–${range.last}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(
+            onClick = { onChange((value - step).coerceAtLeast(range.first)) },
+            enabled = value > range.first,
+        ) { Icon(Icons.Default.Remove, contentDescription = "$title 减少") }
+        Text(
+            "$value $suffix",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.widthIn(min = 92.dp),
+        )
+        IconButton(
+            onClick = { onChange((value + step).coerceAtMost(range.last)) },
+            enabled = value < range.last,
+        ) { Icon(Icons.Default.Add, contentDescription = "$title 增加") }
     }
 }
 

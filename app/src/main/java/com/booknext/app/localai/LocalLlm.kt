@@ -8,6 +8,9 @@ import android.util.Base64
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.ChatMessage
+import com.booknext.app.ai.KnowledgeTuning
+import com.booknext.app.ai.KnowledgeCallTrace
+import com.booknext.app.ai.KnowledgeLiveStatus
 import com.booknext.app.ai.TextGenerator
 import com.booknext.app.offline.LlamaNative
 import com.booknext.app.offline.ModelSizes
@@ -21,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,8 +104,8 @@ class LocalLlm @Inject constructor(
     /** 用户选的本机模型 */
     val model: LocalModel get() = LocalModels.chosen(settings.localModelId)
 
-    fun availability(): LocalAvailability {
-        val m = model
+    fun availability(modelId: String? = null): LocalAvailability {
+        val m = LocalModels.byId(modelId)?.takeIf { it.available } ?: model
         if (!models.isReady(m)) {
             return LocalAvailability(false, "还没有下载本机模型「${m.label}」（设置 → AI 助手 → 本机模型：在 App 里下载，或自己下载后导入）")
         }
@@ -134,9 +138,22 @@ class LocalLlm @Inject constructor(
     }
 
     /** 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器 */
-    fun generator(): TextGenerator {
-        val m = model
-        return LocalGenerator(this, label = "本机模型 · ${m.label}", cacheTag = "local/" + m.id)
+    fun generator(modelId: String? = null): TextGenerator {
+        val chosen = model
+        val m = LocalModels.byId(modelId)?.takeIf { it.available } ?: chosen
+        val contextTokens = LocalModels.effectiveContextTokens(m, settings.qwenContextMode)
+        val tuning = if (m.id == chosen.id) {
+            settings.config.value.localKnowledgeTuning
+        } else {
+            KnowledgeTuning.defaultsForLocal(contextTokens)
+        }
+        return LocalGenerator(
+            this,
+            label = "本机模型 · ${m.label}",
+            cacheTag = "local/" + m.id,
+            knowledgeTuning = tuning.normalizedForLocal(contextTokens),
+            modelId = m.id,
+        )
     }
 
     /**
@@ -219,7 +236,13 @@ class LocalLlm @Inject constructor(
      * 像章节提取这种结构化任务需要更低的温度时，[com.booknext.app.ai.AiEngine.chat] 会把调用方传来的值
      * 一路带到这里。只打通这一个参数——topK/topP 这轮不动，真正要不要按任务也调它们，留给以后再看。
      */
-    internal fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double? = null): Flow<AiChunk> = flow {
+    internal fun stream(
+        modelId: String?,
+        messages: List<ChatMessage>,
+        maxTokens: Int?,
+        temperature: Double? = null,
+    ): Flow<AiChunk> = flow {
+        val knowledgeTrace = currentCoroutineContext()[KnowledgeCallTrace]
         val requestStart = SystemClock.elapsedRealtime()
         val generationJob = coroutineContext[Job]
         activeGenerationJob = generationJob
@@ -227,9 +250,10 @@ class LocalLlm @Inject constructor(
             if (activeGenerationJob === generationJob) activeGenerationJob = null
         }
         runtimes.acquire(LocalRuntimeOwner.LOCAL_AI)
-        val av = availability()
+        val chosen = model
+        val m = LocalModels.byId(modelId)?.takeIf { it.available } ?: chosen
+        val av = availability(m.id)
         if (!av.ready) { emit(AiChunk.Failed(av.reason ?: "本机模型还不能用", false)); return@flow }
-        val m = model
         // A0 第②步：Qwen（llama.cpp）按设置里选的上下文大小覆盖（默认标准 4096，可选大上下文 8192）；
         // Gemma（LiteRT-LM）固定用模型自带的 8192，不受这个设置影响。
         val effectiveContext = LocalModels.effectiveContextTokens(m, settings.qwenContextMode)
@@ -258,7 +282,7 @@ class LocalLlm @Inject constructor(
         )
         if (parts.last.isBlank()) { emit(AiChunk.Failed("没有要问的内容", false)); return@flow }
         if (m.backend == LocalBackend.LLAMA_CPP) {
-            emitAll(llamaStream(m, parts, maxOut, temp.toFloat()))
+            emitAll(llamaStream(m, parts, maxOut, temp.toFloat(), knowledgeTrace))
             return@flow
         }
         lock.withLock {
@@ -301,6 +325,7 @@ class LocalLlm @Inject constructor(
                             if (s.isNotEmpty() && firstTextAt == null) {
                                 val first = SystemClock.elapsedRealtime()
                                 firstTextAt = first
+                                knowledgeTrace?.let(KnowledgeLiveStatus::firstToken)
                                 Log.i(
                                     "BookNext",
                                     "本机生成：Gemma 第一块文字到达，准备=${first - loadStart} ms，" +
@@ -346,7 +371,13 @@ class LocalLlm @Inject constructor(
         }
     }.onStart { idleRelease.touch() }.onCompletion { idleRelease.idle() }.flowOn(dispatcher)
 
-    private fun llamaStream(m: LocalModel, parts: LocalPrompt.Parts, maxOut: Int, temperature: Float): Flow<AiChunk> = channelFlow {
+    private fun llamaStream(
+        m: LocalModel,
+        parts: LocalPrompt.Parts,
+        maxOut: Int,
+        temperature: Float,
+        knowledgeTrace: KnowledgeCallTrace?,
+    ): Flow<AiChunk> = channelFlow {
         val requestStart = SystemClock.elapsedRealtime()
         val raw = StringBuilder()
         var emitted = 0
@@ -359,6 +390,7 @@ class LocalLlm @Inject constructor(
                     if (firstTextAt == null) {
                         val first = SystemClock.elapsedRealtime()
                         firstTextAt = first
+                        knowledgeTrace?.let(KnowledgeLiveStatus::firstToken)
                         Log.i(
                             "BookNext",
                             "本机生成：Qwen 第一块文字到达，请求总计=${first - requestStart} ms，" +
@@ -509,7 +541,18 @@ class LocalGenerator(
     private val llm: LocalLlm,
     override val label: String,
     override val cacheTag: String,
+    private val knowledgeTuning: KnowledgeTuning,
+    private val modelId: String,
 ) : TextGenerator {
+    override val isLocal: Boolean = true
+    override val inputCharLimit: Int get() = knowledgeTuning.inputCharLimit
+    override val outputTokenLimit: Int get() = knowledgeTuning.outputTokenLimit
+    override val knowledgeBlockChapters: Int get() = knowledgeTuning.blockChapters
+    override val knowledgeBatchSize: Int get() = knowledgeTuning.batchChapters
+    override val knowledgeConcurrency: Int get() = knowledgeTuning.concurrency
+    override val knowledgeOutputTokensPerChapter: Int get() =
+        knowledgeTuning.outputTokensPerChapter
+
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
-        llm.stream(messages, maxTokens, temperature)
+        llm.stream(modelId, messages, maxTokens, temperature)
 }

@@ -6,6 +6,7 @@ import com.booknext.app.data.local.db.ChapterDao
 import com.booknext.app.data.local.db.ChapterEntity
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
 
 /** 一章字数远超全书水平——疑似章节合并/切分异常。[chapterIndex]/[title] 定位是哪一章，
  * [charCount] 是实际字数，[medianCharCount] 是这本书全部章节的字数中位数，[ratio] 是倍数。
@@ -48,6 +49,9 @@ class ChapterRepository @Inject constructor(
     suspend fun chaptersFor(bookId: String): List<ChapterEntity> = chapterDao.forBook(bookId)
 
     suspend fun chapterCount(bookId: String): Int = chapterDao.countForBook(bookId)
+
+    fun observeCounts(): Flow<List<com.booknext.app.data.local.db.BookChapterCount>> =
+        chapterDao.observeCounts()
 
     suspend fun scaleFor(bookId: String): BookScale = BookScale.of(chapterDao.countForBook(bookId))
 

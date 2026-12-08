@@ -10,7 +10,7 @@ package com.booknext.app.ai
  *  - Kimi：platform.moonshot.cn「快速开始」，https://api.moonshot.cn/v1；示例模型 kimi-k3.1-pro
  *  - 豆包（火山方舟）：volcengine.com/docs/82379/1330626，https://ark.cn-beijing.volces.com/api/v3，「模型」填模型 ID（如 doubao-seed-2-1-pro-260915）或推理接入点 ID（ep-…）
  *  - Ollama：电脑上运行，http://<电脑局域网地址>:11434/v1，不需要 Key
- *  - 腾讯混元：cloud.tencent.com/document/product/1729/111007「混元 OpenAI 兼容接口」，https://api.hunyuan.cloud.tencent.com/v1；控制台 console.cloud.tencent.com/hunyuan/start 建 API Key
+ *  - 腾讯混元：TokenHub OpenAI 兼容接口，https://tokenhub.tencentmaas.com/v1；控制台 console.cloud.tencent.com/hunyuan/start 建 API Key
  *  - 阶跃星辰：platform.stepfun.com 开放平台，https://api.stepfun.com/v1（OpenAI 兼容）；控制台同一域名下建 Key
  *  - 小米 MiMo：mimo.mi.com/docs 开放平台，https://api.xiaomimimo.com/v1（OpenAI 兼容）；控制台 API Keys 页建 Key
  *  - 商汤日日新：platform.sensenova.cn（Token Plan），https://token.sensenova.cn/v1（OpenAI 兼容）；需中国大陆手机号注册
@@ -29,6 +29,25 @@ data class AiProvider(
     val hint: String = "",
     /** 面板里三步配置时，常用的 4 个排在前面 */
     val common: Boolean = false,
+    /** 知识库结构化抽取的单批章数上限 */
+    val knowledgeBatchSize: Int = 2,
+    /** 一个知识块包含的章节数；块内再按批次拆调用。 */
+    val knowledgeBlockChapters: Int = 10,
+    /** 知识库结构化抽取的输入字符预算 */
+    val knowledgeInputCharLimit: Int = 12_000,
+    /** 知识库结构化抽取并发；默认单路，只有明确验证过的模型才提高 */
+    val knowledgeConcurrency: Int = 1,
+    /** 每章结构化输出预算 */
+    val knowledgeOutputTokensPerChapter: Int = 1_500,
+    /** 该模型允许的 completion token 上限 */
+    val knowledgeOutputTokenLimit: Int = 6_000,
+    /** 请求“开启思考”时合并到请求体的 JSON */
+    val thinkingEnabledBody: String = "",
+    /** 请求“关闭思考/最低思考”时合并到请求体的 JSON */
+    val thinkingDisabledBody: String = "",
+    val defaultThinkingMode: AiThinkingMode = AiThinkingMode.ENABLED,
+    val thinkingDisabledLabel: String = "关闭思考",
+    val thinkingNote: String = "",
 )
 
 object AiProviders {
@@ -39,6 +58,12 @@ object AiProviders {
     val DEEPSEEK = AiProvider(
         "deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash",
         "https://platform.deepseek.com/api_keys", hint = "按用量付费，价格低", common = true,
+        knowledgeBatchSize = 4, knowledgeConcurrency = 2,
+        knowledgeOutputTokensPerChapter = 1_200, knowledgeOutputTokenLimit = 6_000,
+        thinkingEnabledBody = """{"thinking":{"type":"enabled"}}""",
+        thinkingDisabledBody = """{"thinking":{"type":"disabled"}}""",
+        defaultThinkingMode = AiThinkingMode.DISABLED,
+        thinkingNote = "DeepSeek 支持完全关闭思考。",
     )
     val ZHIPU = AiProvider(
         "zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash",
@@ -63,16 +88,33 @@ object AiProviders {
         hint = "把地址里的 192.168.1.2 换成电脑的局域网地址；电脑上要设置 OLLAMA_HOST=0.0.0.0",
     )
     val HUNYUAN = AiProvider(
-        "hunyuan", "腾讯混元", "https://api.hunyuan.cloud.tencent.com/v1", "hy4-flash",
+        "hunyuan", "腾讯混元", "https://tokenhub.tencentmaas.com/v1", "hy4-flash",
         "https://console.cloud.tencent.com/hunyuan/start", hint = "腾讯云账号；按量付费，部分模型有免费额度",
+        knowledgeBatchSize = 3, knowledgeConcurrency = 1,
+        knowledgeOutputTokensPerChapter = 1_200, knowledgeOutputTokenLimit = 6_000,
+        thinkingEnabledBody = """{"thinking":{"type":"enabled"}}""",
+        thinkingDisabledBody = """{"thinking":{"type":"disabled"}}""",
+        defaultThinkingMode = AiThinkingMode.DISABLED,
+        thinkingNote = "Hy4 flash 默认开启深度思考，关闭后可避免推理耗尽输出额度。",
     )
     val STEPFUN = AiProvider(
         "stepfun", "阶跃星辰", "https://api.stepfun.com/v1", "step-3.5-flash",
         "https://platform.stepfun.com/", hint = "阶跃星辰开放平台",
+        thinkingEnabledBody = """{"reasoning_effort":"high"}""",
+        thinkingDisabledBody = """{"reasoning_effort":"low"}""",
+        defaultThinkingMode = AiThinkingMode.ENABLED,
+        thinkingDisabledLabel = "低思考（省 Token）",
+        thinkingNote = "阶跃星辰最低只能使用 low，不支持完全关闭思考。",
     )
     val MIMO = AiProvider(
         "mimo", "小米 MiMo", "https://api.xiaomimimo.com/v1", "mimo-v2.6-flash",
         "https://mimo.mi.com/", hint = "小米 MiMo 开放平台",
+        knowledgeBatchSize = 4, knowledgeInputCharLimit = 24_000, knowledgeConcurrency = 1,
+        knowledgeOutputTokensPerChapter = 3_000, knowledgeOutputTokenLimit = 14_000,
+        thinkingEnabledBody = """{"thinking":{"type":"enabled"}}""",
+        thinkingDisabledBody = """{"thinking":{"type":"disabled"}}""",
+        defaultThinkingMode = AiThinkingMode.ENABLED,
+        thinkingNote = "小米 MiMo 支持完全关闭思考。",
     )
     val SENSENOVA = AiProvider(
         "sensenova", "商汤日日新", "https://token.sensenova.cn/v1", "sensenova-6.8-flash-lite",

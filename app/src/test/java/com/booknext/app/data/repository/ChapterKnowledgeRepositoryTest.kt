@@ -186,6 +186,20 @@ class ChapterKnowledgeRepositoryTest {
         assertEquals(1, status.attemptCount)
     }
 
+    @Test fun legacyFallbackCanSaveWithoutConsumingV2AttemptBudget() = runBlocking {
+        val (repo, _, statusDao) = newRepo()
+        repo.recordChapterFailure("book1", 0, "m", "V2 evidence failed")
+        assertEquals(1, statusDao.forChapter("book1", 0)!!.attemptCount)
+
+        repo.saveExtraction(
+            "book1", 0, ExtractPrompts.parse("SUMMARY: 旧版兜底摘要\nCHARS: 无"), "m",
+            countAttempt = false,
+        )
+        val status = statusDao.forChapter("book1", 0)!!
+        assertEquals(1, status.attemptCount)
+        assertEquals(ChapterKnowledgeStatus.DONE, status.summaryStatus)
+    }
+
     @Test fun saveExtractionWithCharsExplicitlyEmptyClearsOldCharactersAndMarksEmptyConfirmed() = runBlocking {
         val (repo, characterDao, statusDao) = newRepo()
         // 先存一条旧的人物记录（模拟之前某次抽取留下来的）

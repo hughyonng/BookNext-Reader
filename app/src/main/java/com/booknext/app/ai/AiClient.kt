@@ -2,16 +2,20 @@ package com.booknext.app.ai
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetAddress
@@ -22,6 +26,8 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class ChatAttachment(
     val name: String,
@@ -38,6 +44,13 @@ data class ChatMessage(
     val attachments: List<ChatAttachment> = emptyList(),
 )
 
+data class CompletionResponse(
+    val content: String,
+    val finishReason: String?,
+    val promptTokens: Int?,
+    val completionTokens: Int?,
+)
+
 /** 流式返回里的一块 */
 sealed class AiChunk {
     data class Text(val text: String) : AiChunk()
@@ -52,7 +65,11 @@ sealed class AiChunk {
 }
 
 /** 中文错误信息：Key 不对、额度用完、地址打不开、模型名不对、超时、被限流 */
-class AiException(message: String) : Exception(message)
+class AiException(
+    message: String,
+    val httpCode: Int? = null,
+    cause: Throwable? = null,
+) : Exception(message, cause)
 
 object AiErrors {
     fun fromHttp(code: Int, body: String): String {
@@ -104,6 +121,12 @@ class SseParser {
         private set
     var finished = false
         private set
+    var finishReason: String? = null
+        private set
+    var promptTokens: Int? = null
+        private set
+    var completionTokens: Int? = null
+        private set
 
     fun feed(rawLine: String): AiChunk? {
         val line = rawLine.trimEnd('\r')
@@ -112,6 +135,8 @@ class SseParser {
         val data = line.removePrefix("data:").trim()
         if (data == "[DONE]") { finished = true; return AiChunk.Done }
         val j = MiniJson.parseOrNull(data) ?: return null
+        MiniJson.path(j, "usage", "prompt_tokens")?.let { promptTokens = (it as? Number)?.toInt() }
+        MiniJson.path(j, "usage", "completion_tokens")?.let { completionTokens = (it as? Number)?.toInt() }
         MiniJson.path(j, "error")?.let { err ->
             val msg = MiniJson.str(MiniJson.path(err, "message")) ?: MiniJson.str(err) ?: "服务返回了错误"
             finished = true
@@ -120,6 +145,7 @@ class SseParser {
         val piece = MiniJson.str(MiniJson.path(j, "choices", 0, "delta", "content"))
             ?: MiniJson.str(MiniJson.path(j, "choices", 0, "message", "content"))
         val reason = MiniJson.str(MiniJson.path(j, "choices", 0, "finish_reason"))
+        if (reason != null) finishReason = reason
         if (!piece.isNullOrEmpty()) { gotText = true; return AiChunk.Text(piece) }
         if (reason != null) finished = true
         return null
@@ -159,16 +185,6 @@ object AiNet {
         return u
     }
 
-    /**
-     * DeepSeek 官方接口（api.deepseek.com）默认开「思考」：先输出一大段推理再给答案，慢、多花输出词元，而且思考模式下温度不起作用。
-     * 查词、翻译、解读都不需要思考，所以对它的请求一律带 thinking: {"type": "disabled"}（官方文档 Thinking Mode 一节）。
-     * 只认 DeepSeek 自己的域名：硅基流动等平台上的 DeepSeek 模型参数不一样，不加这个字段。
-     */
-    fun isDeepSeekOfficial(baseUrl: String): Boolean {
-        val host = runCatching { URI(baseUrl.trim().let { if (it.startsWith("http")) it else "https://$it" }).host }.getOrNull()?.lowercase() ?: return false
-        return host == "api.deepseek.com" || host.endsWith(".deepseek.com")
-    }
-
     fun isPrivateAddress(addr: InetAddress): Boolean = addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress
 }
 
@@ -179,13 +195,22 @@ class AiClient @Inject constructor(base: OkHttpClient) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
+    private val longClient = client.newBuilder()
+        .readTimeout(240, TimeUnit.SECONDS)
+        .build()
     private val json = "application/json; charset=utf-8".toMediaType()
 
-    data class Target(val baseUrl: String, val key: String, val model: String)
+    data class Target(
+        val baseUrl: String,
+        val key: String,
+        val model: String,
+        /** 当前服务、当前模式下要合并进请求体的 JSON 参数。 */
+        val thinkingBody: String = "",
+    )
 
     fun requestBody(
         model: String, messages: List<ChatMessage>, stream: Boolean, maxTokens: Int? = null, temperature: Double = 0.4,
-        disableThinking: Boolean = false,
+        thinkingBody: String = "",
     ): String {
         val m = LinkedHashMap<String, Any?>()
         m["model"] = model
@@ -213,7 +238,7 @@ class AiClient @Inject constructor(base: OkHttpClient) {
         m["stream"] = stream
         m["temperature"] = temperature
         if (maxTokens != null) m["max_tokens"] = maxTokens
-        if (disableThinking) m["thinking"] = mapOf("type" to "disabled")
+        AiThinkingBody.parse(thinkingBody).forEach { (key, value) -> m[key] = value }
         return MiniJson.write(m)
     }
 
@@ -226,11 +251,32 @@ class AiClient @Inject constructor(base: OkHttpClient) {
         return b.build()
     }
 
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isActive) continuation.resume(response) else response.close()
+            }
+        })
+    }
+
     /** 流式对话：边生成边返回；最后一定以 Done 或 Failed 结束 */
     fun stream(t: Target, messages: List<ChatMessage>, maxTokens: Int? = null, temperature: Double? = null): Flow<AiChunk> = callbackFlow {
+        val trace = currentCoroutineContext()[KnowledgeCallTrace]
         val call: Call? = try {
             if (t.model.isBlank()) throw AiException("还没有填模型名")
-            client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, true, maxTokens, temperature = temperature ?: 0.4, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl))))
+            client.newCall(request(t, "/chat/completions", requestBody(
+                t.model,
+                messages,
+                true,
+                maxTokens,
+                temperature = temperature ?: 0.4,
+                thinkingBody = t.thinkingBody,
+            )))
         } catch (e: Throwable) {
             trySend(AiChunk.Failed(AiErrors.fromException(e), false))
             null
@@ -246,7 +292,9 @@ class AiClient @Inject constructor(base: OkHttpClient) {
             val resp = call.execute()
             resp.use { r ->
                 if (!r.isSuccessful) {
-                    trySend(AiChunk.Failed(AiErrors.fromHttp(r.code, r.body?.string() ?: ""), false))
+                    val body = r.body?.string() ?: ""
+                    trace?.let { KnowledgeCallLogger.transport(it, r.code, null, null, null) }
+                    trySend(AiChunk.Failed(AiErrors.fromHttp(r.code, body), false))
                     return@use
                 }
                 val src = r.body?.source() ?: throw AiException("服务没有返回内容")
@@ -254,11 +302,17 @@ class AiClient @Inject constructor(base: OkHttpClient) {
                 if (ctype.contains("application/json")) {
                     // 有的服务不支持流式，直接整段返回
                     val all = src.readUtf8()
-                    val text = MiniJson.str(MiniJson.path(MiniJson.parseOrNull(all), "choices", 0, "message", "content"))
+                    val root = MiniJson.parseOrNull(all)
+                    val finishReason = MiniJson.str(MiniJson.path(root, "choices", 0, "finish_reason"))
+                    val promptTokens = (MiniJson.path(root, "usage", "prompt_tokens") as? Number)?.toInt()
+                    val completionTokens = (MiniJson.path(root, "usage", "completion_tokens") as? Number)?.toInt()
+                    trace?.let { KnowledgeCallLogger.transport(it, r.code, promptTokens, completionTokens, finishReason) }
+                    val text = MiniJson.str(MiniJson.path(root, "choices", 0, "message", "content"))
                     if (text.isNullOrEmpty()) trySend(AiChunk.Failed("服务没有返回内容：" + AiErrors.extractMessage(all), false))
                     else { trySend(AiChunk.Text(text)); trySend(AiChunk.Done) }
                     return@use
                 }
+                trace?.let { KnowledgeCallLogger.transport(it, r.code, null, null, null) }
                 val parser = SseParser()
                 var ended = false
                 while (!ended) {
@@ -270,6 +324,15 @@ class AiClient @Inject constructor(base: OkHttpClient) {
                     if (c !is AiChunk.Text) ended = true
                 }
                 if (!ended) trySend(parser.close())
+                trace?.let {
+                    KnowledgeCallLogger.transport(
+                        it,
+                        r.code,
+                        parser.promptTokens,
+                        parser.completionTokens,
+                        parser.finishReason,
+                    )
+                }
             }
           } catch (e: Throwable) {
             if (!call.isCanceled()) trySend(AiChunk.Failed(AiErrors.fromException(e), false))
@@ -279,16 +342,44 @@ class AiClient @Inject constructor(base: OkHttpClient) {
         awaitClose { call.cancel() }
     }.flowOn(Dispatchers.IO)
 
-    /** 一次性对话（连接测试用） */
-    suspend fun complete(t: Target, messages: List<ChatMessage>, maxTokens: Int = 16): String = withContext(Dispatchers.IO) {
+    /** 一次性对话；知识库调用还会记录 finish_reason 和 usage */
+    suspend fun completeDetailed(
+        t: Target,
+        messages: List<ChatMessage>,
+        maxTokens: Int = 16,
+        temperature: Double = 0.4,
+    ): CompletionResponse = withContext(Dispatchers.IO) {
         if (t.model.isBlank()) throw AiException("还没有填模型名")
-        client.newCall(request(t, "/chat/completions", requestBody(t.model, messages, false, maxTokens, disableThinking = AiNet.isDeepSeekOfficial(t.baseUrl)))).execute().use { r ->
+        val call = longClient.newCall(request(t, "/chat/completions", requestBody(
+            t.model,
+            messages,
+            false,
+            maxTokens,
+            temperature = temperature,
+            thinkingBody = t.thinkingBody,
+        )))
+        call.awaitResponse().use { r ->
             val body = r.body?.string() ?: ""
-            if (!r.isSuccessful) throw AiException(AiErrors.fromHttp(r.code, body))
-            MiniJson.str(MiniJson.path(MiniJson.parseOrNull(body), "choices", 0, "message", "content"))
+            val root = MiniJson.parseOrNull(body)
+            val finishReason = MiniJson.str(MiniJson.path(root, "choices", 0, "finish_reason"))
+            val promptTokens = (MiniJson.path(root, "usage", "prompt_tokens") as? Number)?.toInt()
+            val completionTokens = (MiniJson.path(root, "usage", "completion_tokens") as? Number)?.toInt()
+            currentCoroutineContext()[KnowledgeCallTrace]?.let {
+                KnowledgeCallLogger.transport(it, r.code, promptTokens, completionTokens, finishReason)
+            }
+            if (!r.isSuccessful) throw AiException(AiErrors.fromHttp(r.code, body), r.code)
+            val content = MiniJson.str(MiniJson.path(root, "choices", 0, "message", "content"))
                 ?: throw AiException("服务返回的格式看不懂：" + AiErrors.extractMessage(body))
+            CompletionResponse(content, finishReason, promptTokens, completionTokens)
         }
     }
+
+    suspend fun complete(
+        t: Target,
+        messages: List<ChatMessage>,
+        maxTokens: Int = 16,
+        temperature: Double = 0.4,
+    ): String = completeDetailed(t, messages, maxTokens, temperature).content
 
     /** GET /models：列出可用模型；接口不支持时返回空列表（改用手动输入） */
     suspend fun models(t: Target): List<String> = withContext(Dispatchers.IO) {

@@ -1,5 +1,8 @@
 package com.booknext.app.ai
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+
 /**
  * B5：拿着一个已经选好引擎的 [TextGenerator]（调用方应该用 [FEATURE] 当 AiEngine.chat() 的 feature
  * 参数，这样 A1 的请求网关会记录这一批调用），把一层的若干条逐章摘要综合成一条分层摘要。
@@ -37,17 +40,52 @@ object LayerSummarizer {
     ): Result {
         if (chapterSummaries.isEmpty()) return Result("", failed = false)
         val messages = LayerPrompts.messages(title, author, rangeLabel, chapterSummaries)
+        val chapterNumbers = chapterSummaries.mapNotNull {
+            Regex("""第(\d+)章""").find(it.first)?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val trace = KnowledgeCallLogger.start(
+            bookTitle = title,
+            model = generator.label,
+            chapterNumbers = chapterNumbers,
+            attempt = 1,
+            messages = messages,
+            maxTokens = null,
+        )
+        val startedAt = System.nanoTime()
         val sb = StringBuilder()
         var failed = false
         var err: String? = null
-        generator.stream(messages, temperature = TEMPERATURE).collect { c ->
-            when (c) {
-                is AiChunk.Text -> sb.append(c.text)
-                is AiChunk.Done -> {}
-                is AiChunk.Failed -> { failed = true; err = c.message }
-                is AiChunk.Stalled -> {}
+        var category = "unknown"
+        try {
+            withContext(trace) {
+                generator.stream(messages, temperature = TEMPERATURE).collect { c ->
+                    when (c) {
+                        is AiChunk.Text -> sb.append(c.text)
+                        is AiChunk.Done -> {}
+                        is AiChunk.Failed -> { failed = true; err = c.message }
+                        is AiChunk.Stalled -> {}
+                    }
+                }
             }
+            val summary = LayerPrompts.parse(sb.toString())
+            category = when {
+                failed -> "http_or_transport_error"
+                summary.isBlank() -> "empty_response"
+                else -> "success"
+            }
+            return if (failed) Result("", failed = true, errorMessage = err)
+            else Result(summary, failed = false)
+        } catch (cancelled: CancellationException) {
+            category = "cancelled"
+            err = cancelled.message
+            throw cancelled
+        } catch (error: Throwable) {
+            category = "http_or_transport_error"
+            err = error.message ?: error::class.simpleName
+            throw error
+        } finally {
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            KnowledgeCallLogger.finish(trace, category, elapsedMs, sb.toString(), err)
         }
-        return if (failed) Result("", failed = true, errorMessage = err) else Result(LayerPrompts.parse(sb.toString()), failed = false)
     }
 }

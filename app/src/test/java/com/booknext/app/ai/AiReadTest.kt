@@ -523,7 +523,12 @@ class AiInstructionsTest {
 class AiChatsTest {
     @Test fun roundTripWithCites() {
         val c = SavedChat("id1", "黛玉是谁", listOf(
-            ChatTurn("黛玉是谁", "林黛玉 [1]", listOf(CiteRef(1, 0, 0.5, "第三回", "林黛玉进贾府"), CiteRef(2, 1, 1.0, "", ""))),
+            ChatTurn(
+                "黛玉是谁",
+                "林黛玉 [1]",
+                listOf(CiteRef(1, 0, 0.5, "第三回", "林黛玉进贾府"), CiteRef(2, 1, 1.0, "", "")),
+                knowledgeCites = listOf(KnowledgeCite("k1", "fact:PERSON", 0, 0, "林黛玉进贾府", "e1")),
+            ),
         ), 123L)
         val back = AiChats.decode(AiChats.encode(listOf(c)))
         assertEquals(listOf(c), back)

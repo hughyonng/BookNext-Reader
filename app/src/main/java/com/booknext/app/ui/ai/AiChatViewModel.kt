@@ -7,8 +7,11 @@ import com.booknext.app.ai.AiChats
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiEngine
+import com.booknext.app.ai.AiModelOption
+import com.booknext.app.ai.AiModelSelection
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.AiSurface
 import com.booknext.app.ai.ChatAttachment
 import com.booknext.app.ai.ChatKind
 import com.booknext.app.ai.ChatTurn
@@ -43,7 +46,10 @@ class AiChatViewModel @Inject constructor(
     val saved: StateFlow<List<SavedChat>> = _saved
 
     val config: StateFlow<AiConfig> = settings.config
-    private val _source = MutableStateFlow(AiSource.of(settings.generalSource))
+    private var surface = AiSurface.HOME_CHAT
+    private val _selection = MutableStateFlow(settings.modelSelection(surface))
+    val selection: StateFlow<AiModelSelection> = _selection
+    private val _source = MutableStateFlow(_selection.value.source)
     val source: StateFlow<AiSource> = _source
 
     private var chatId = AiChats.newId()
@@ -53,11 +59,27 @@ class AiChatViewModel @Inject constructor(
         viewModelScope.launch { _saved.value = chats.load(AiChats.GENERAL_STORE_KEY) }
     }
 
+    fun bindSurface(value: AiSurface) {
+        if (surface == value) return
+        surface = value
+        _selection.value = settings.modelSelection(value)
+        _source.value = _selection.value.source
+    }
+
     fun setSource(value: AiSource) {
         if (_source.value == value) return
-        settings.generalSource = value.key
-        _source.value = value
+        setSelection(_selection.value.copy(source = value))
     }
+
+    fun setSelection(value: AiModelSelection) {
+        if (_selection.value == value) return
+        settings.setModelSelection(surface, value)
+        _selection.value = value
+        _source.value = value.source
+    }
+
+    fun onlineOptions(): List<AiModelOption> = settings.onlineModelOptions()
+    fun localOptions(): List<AiModelOption> = settings.localModelOptions()
 
     fun newChat() {
         sendJob?.cancel()
@@ -101,15 +123,15 @@ class AiChatViewModel @Inject constructor(
         } else {
             "$visibleQuestion\n\n$attachmentText"
         }
-        val src = _source.value
-        val generator = engine.chat(src, feature = "general_chat")
+        val selection = _selection.value
+        val generator = engine.chat(selection, feature = "general_chat")
         val history = _turns.value
             .filter { !it.loading && it.error == null && it.answer.isNotBlank() }
             .map { it.question to it.answer }
         val index = _turns.value.size
         val shownQuestion = visibleQuestion +
             if (attachments.isNotEmpty()) "\n附件：${attachments.joinToString("、") { it.name }}" else ""
-        _turns.value = _turns.value + GeneralTurn(shownQuestion, engine = "${src.label}（${generator.label}）")
+        _turns.value = _turns.value + GeneralTurn(shownQuestion, engine = generator.label)
         sendJob = viewModelScope.launch {
             val sb = StringBuilder()
             var failure: AiChunk.Failed? = null

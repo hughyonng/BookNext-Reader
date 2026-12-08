@@ -1,0 +1,161 @@
+package com.booknext.app.ai
+
+import com.booknext.app.data.local.db.KnowledgeConfidence
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KnowledgeChunkPromptsTest {
+    @Test
+    fun localBasicPromptOmitsEvents() {
+        val messages = KnowledgeChunkPrompts.messages(
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", "韩立走进山洞。")),
+            includeBlockSummary = false,
+            includeEvents = false,
+        )
+
+        assertEquals(false, messages[0].content.contains("<EVENT evidence="))
+        assertEquals(false, messages[1].content.contains("<EVENT evidence="))
+        assertEquals(true, messages[0].content.contains("不要输出 EVENT"))
+    }
+
+    @Test
+    fun parsesPerChapterStructuredOutputAndBlockSummary() {
+        val raw = """
+            <BLOCK_SUMMARY>主角进入宗门并结识师兄。</BLOCK_SUMMARY>
+            <CH id="0">
+              <SUMMARY>林风拜入青云宗。</SUMMARY>
+              <EVENT evidence="林风拜入青云宗" participants="林风|张师兄" type="explicit" confidence="high">林风成为外门弟子</EVENT>
+              <CHAR name="林风" role="外门弟子"/>
+            </CH>
+            <CH id="1">
+              <SUMMARY>张师兄带林风熟悉宗门。</SUMMARY>
+              <CHAR name="张师兄" role="师兄"/>
+            </CH>
+        """.trimIndent()
+        val parsed = KnowledgeChunkPrompts.parse(raw, listOf(0, 1))
+        assertTrue(parsed.issues.isEmpty())
+        assertEquals(2, parsed.chapters.size)
+        assertEquals("林风", parsed.chapters[0].characters.single().name)
+        assertEquals(KnowledgeConfidence.HIGH.name, parsed.chapters[0].characters.single().confidence)
+        assertEquals(listOf("林风", "张师兄"), parsed.chapters[0].events.single().participants)
+        assertEquals("林风拜入青云宗", parsed.chapters[0].events.single().quote)
+        assertEquals("林风成为外门弟子", parsed.chapters[0].events.single().text)
+        assertEquals("主角进入宗门并结识师兄。", parsed.blockSummary)
+    }
+
+    @Test
+    fun reportsMissingAndRepeatedChapters() {
+        val raw = """
+            <CH id="0"><SUMMARY>摘要</SUMMARY></CH>
+            <CH id="0"><SUMMARY>重复</SUMMARY></CH>
+        """.trimIndent()
+        val parsed = KnowledgeChunkPrompts.parse(raw, listOf(0, 1))
+        assertTrue(parsed.issues.any { it.contains("重复") })
+        assertTrue(parsed.issues.any { it.contains("章节集合不一致") })
+    }
+
+    @Test
+    fun evidenceMustExistInOriginalText() {
+        val source = "林风拜入青云宗，成为外门弟子。"
+        assertTrue(KnowledgeEvidenceMatcher.verify(source, "林风拜入青云宗").found)
+        assertFalse(KnowledgeEvidenceMatcher.verify(source, "林风成为掌门").found)
+    }
+
+    @Test
+    fun parsesChapterTagWithAdditionalAttributesAndChineseSeparators() {
+        val raw = """
+            <CH title="第一章" id="0" confidence="high">
+              <SUMMARY>摘要</SUMMARY>
+              <EVENT evidence="林风拜入青云宗" participants="林风、张师兄">入门</EVENT>
+              <CHAR name="林风" aliases="小林、风哥"/>
+            </CH>
+        """.trimIndent()
+        val parsed = KnowledgeChunkPrompts.parse(raw, listOf(0))
+        assertTrue(parsed.issues.isEmpty())
+        assertEquals(listOf("林风", "张师兄"), parsed.chapters.single().events.single().participants)
+        assertEquals(listOf("小林", "风哥"), parsed.chapters.single().characters.single().aliases)
+    }
+
+    @Test
+    fun promptOnlyRequiresEvidenceForEvents() {
+        val prompt = KnowledgeChunkPrompts.messages(
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", "林风拜入青云宗。")),
+            includeBlockSummary = false,
+        ).joinToString("\n") { it.content }
+        assertTrue(prompt.contains("<SUMMARY>"))
+        assertTrue(prompt.contains("<CHAR name=\"人物名\""))
+        assertFalse(prompt.contains("<SUMMARY evidence="))
+        assertFalse(Regex("<CHAR name=\"人物名\"[^>]*evidence=").containsMatchIn(prompt))
+        assertTrue(prompt.contains("<EVENT evidence="))
+        assertTrue(prompt.contains("单一专名"))
+        assertTrue(prompt.contains("逐字复制"))
+    }
+
+    @Test
+    fun localBatchIdsMapBackToRealChapterIndices() {
+        val raw = """
+            <CH id="1"><SUMMARY>第一段摘要</SUMMARY></CH>
+            <CH id="2"><SUMMARY>第二段摘要</SUMMARY></CH>
+        """.trimIndent()
+        val parsed = KnowledgeChunkPrompts.parse(raw, listOf(270, 271))
+        assertTrue(parsed.issues.isEmpty())
+        assertEquals(listOf(270, 271), parsed.chapters.map { it.chapterIndex })
+    }
+
+    @Test
+    fun promptUsesLocalSourceIds() {
+        val prompt = KnowledgeChunkPrompts.messages(
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(
+                BookChapter(270, "第271章", "甲"),
+                BookChapter(271, "第272章", "乙"),
+            ),
+            includeBlockSummary = false,
+        ).joinToString("\n") { it.content }
+        assertTrue(prompt.contains("<SOURCE id=\"1\" title=\"第271章\">"))
+        assertTrue(prompt.contains("<SOURCE id=\"2\" title=\"第272章\">"))
+        assertFalse(prompt.contains("<SOURCE id=\"270\""))
+    }
+
+    @Test
+    fun localPassPromptsKeepEachPassSmall() {
+        val chapter = BookChapter(0, "第一章", "林风拜入青云宗。张师兄带他走进大殿。")
+        val first = KnowledgeChunkPrompts.localPassMessages(
+            title = "测试书",
+            author = "作者",
+            chapter = chapter,
+            pass = KnowledgeLocalPass.SUMMARY_AND_CHARACTERS,
+        ).joinToString("\n") { it.content }
+        val second = KnowledgeChunkPrompts.localPassMessages(
+            title = "测试书",
+            author = "作者",
+            chapter = chapter,
+            pass = KnowledgeLocalPass.WORLD_ENTITIES,
+            knownCharacters = listOf("林风"),
+        ).joinToString("\n") { it.content }
+        val third = KnowledgeChunkPrompts.localPassMessages(
+            title = "测试书",
+            author = "作者",
+            chapter = chapter,
+            pass = KnowledgeLocalPass.EVENTS,
+        ).joinToString("\n") { it.content }
+
+        assertTrue(first.contains("<SUMMARY>"))
+        assertTrue(first.contains("<CHAR name="))
+        assertFalse(first.contains("<EVENT evidence="))
+        assertTrue(second.contains("<PLACE name="))
+        assertTrue(second.contains("<FACTION name="))
+        assertTrue(second.contains("<ITEM name="))
+        assertTrue(second.contains("上一轮已提取的主要人物：林风"))
+        assertFalse(second.contains("<EVENT evidence="))
+        assertTrue(third.contains("<EVENT evidence="))
+        assertFalse(third.contains("<SUMMARY>"))
+    }
+}

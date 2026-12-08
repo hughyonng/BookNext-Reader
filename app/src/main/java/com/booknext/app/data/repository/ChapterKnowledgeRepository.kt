@@ -73,6 +73,7 @@ class ChapterKnowledgeRepository @Inject constructor(
         model: String,
         promptVersion: Int = ChapterExtractor.PROMPT_VERSION,
         schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION,
+        countAttempt: Boolean = true,
     ) {
         if (bookId.isBlank()) return
         if (extraction.summary.isNotBlank()) {
@@ -100,7 +101,9 @@ class ChapterKnowledgeRepository @Inject constructor(
         statusDao.upsertAll(listOf(ChapterKnowledgeStatusEntity(
             bookId = bookId, chapterIndex = chapterIndex, promptVersion = promptVersion, schemaVersion = schemaVersion,
             model = model, summaryStatus = summaryStatus, characterStatus = characterStatus,
-            attemptCount = prevAttempts + 1, lastError = null, updatedAt = System.currentTimeMillis(),
+            attemptCount = prevAttempts + if (countAttempt) 1 else 0,
+            lastError = null,
+            updatedAt = System.currentTimeMillis(),
         )))
         revisionDao.bump(bookId)
     }
@@ -178,6 +181,10 @@ class ChapterKnowledgeRepository @Inject constructor(
     suspend fun summariesUpTo(bookId: String, chapter: Int): List<ChapterSummaryEntity> = summaryDao.forBookUpTo(bookId, chapter)
 
     suspend fun summaryCount(bookId: String): Int = summaryDao.countForBook(bookId)
+
+    suspend fun rawCharactersFor(bookId: String): List<ChapterCharacterEntity> = characterDao.forBook(bookId)
+
+    suspend fun rawPlacesFor(bookId: String): List<ChapterPlaceEntity> = placeDao.forBook(bookId)
 
     suspend fun mergedCharacters(bookId: String): List<CharacterMerger.MergedCharacter> =
         CharacterMerger.merge(characterDao.forBook(bookId))

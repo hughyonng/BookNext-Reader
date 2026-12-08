@@ -93,6 +93,53 @@ class BookKnowledgeProgressTest {
         assertEquals("正在整理，马上完成", KnowledgeBuildProgressText.describe(p))
     }
 
+    // ── 覆盖区间与用户可读错误 ──
+
+    @Test fun coverageRangesMergeConsecutiveZeroBasedChapters() {
+        assertEquals(
+            listOf(190..192, 216..217, 227..228, 248..249),
+            KnowledgeProgressFormat.ranges(setOf(190, 191, 192, 216, 217, 227, 228, 248, 249)),
+        )
+    }
+
+    @Test fun coverageTextAndGapsUseOneBasedChapterNumbers() {
+        val covered = setOf(190, 191, 192, 194, 195)
+        assertEquals("第191–193章、第195–196章", KnowledgeProgressFormat.formatRanges(covered))
+        assertEquals(listOf(193), KnowledgeProgressFormat.gapsWithinSpan(covered))
+        assertEquals("第194章", KnowledgeProgressFormat.formatRanges(KnowledgeProgressFormat.gapsWithinSpan(covered)))
+    }
+
+    @Test fun friendlyErrorCollapsesRepeatedBatchMismatches() {
+        val raw = "章节集合不一致：期望=[221] 实际=[]；" +
+            "章节集合不一致：期望=[222] 实际=[]；" +
+            "章节集合不一致：期望=[223] 实际=[]"
+        assertEquals(
+            "本次批次未返回可解析章节：第222–224章",
+            KnowledgeProgressFormat.friendlyError(raw),
+        )
+    }
+
+    @Test fun friendlyErrorConvertsInternalChapterIndex() {
+        assertEquals(
+            "第227章：1处证据未匹配原文",
+            KnowledgeProgressFormat.friendlyError("章节 226 SUMMARY evidence 不在原文"),
+        )
+    }
+
+    @Test fun friendlyErrorGroupsEvidenceFailuresByChapter() {
+        val raw = listOf(
+            "章节 210 SUMMARY evidence 不在原文",
+            "章节 210 EVENT evidence 不在原文",
+            "章节 210 梅伊 evidence 不在原文",
+            "章节 218 SUMMARY evidence 不在原文",
+            "章节 218 EVENT evidence 不在原文",
+        ).joinToString("；")
+        assertEquals(
+            "第211章：3处证据未匹配原文；第219章：2处证据未匹配原文",
+            KnowledgeProgressFormat.friendlyError(raw),
+        )
+    }
+
     // ── KnowledgeBuildEstimate ──
 
     @Test fun pendingChaptersSubtractsAlreadySummarized() {

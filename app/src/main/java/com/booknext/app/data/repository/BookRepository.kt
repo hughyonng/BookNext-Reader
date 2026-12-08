@@ -90,18 +90,31 @@ class BookRepository @Inject constructor(
     suspend fun getTotalReadingSeconds(): Long? = bookDao.getTotalReadingSeconds()
 
     // ── 打开书（只读本地文件，必要时在本地转换格式） ────
-    suspend fun loadBook(bookId: String): PreparedBook = withContext(Dispatchers.IO) {
+    suspend fun loadBook(bookId: String): PreparedBook = loadBook(bookId, updateLastRead = true)
+
+    /** 知识库中心按需读取正文时不改动“最近阅读”和上次阅读时间。 */
+    suspend fun loadBookForKnowledge(bookId: String): PreparedBook =
+        loadBook(bookId, updateLastRead = false)
+
+    private suspend fun loadBook(bookId: String, updateLastRead: Boolean): PreparedBook = withContext(Dispatchers.IO) {
         val entity = bookDao.getById(bookId)
             ?: throw IllegalStateException("书籍信息不存在")
         val path = entity.filePath
         if (path.isNullOrBlank() || !File(path).exists()) {
             throw IllegalStateException("找不到这本书的文件，请重新导入（可以在 BookNext Cloud 里选「用 BookNext Reader 打开」）")
         }
-        prepareFile(entity, File(path))
+        prepareFile(entity, File(path), updateLastRead)
     }
 
-    suspend fun prepareFile(entity: BookEntity, file: File): PreparedBook {
-        bookDao.updateLastReadAt(entity.bookId, System.currentTimeMillis())
+    suspend fun prepareFile(entity: BookEntity, file: File): PreparedBook =
+        prepareFile(entity, file, updateLastRead = true)
+
+    private suspend fun prepareFile(
+        entity: BookEntity,
+        file: File,
+        updateLastRead: Boolean,
+    ): PreparedBook {
+        if (updateLastRead) bookDao.updateLastReadAt(entity.bookId, System.currentTimeMillis())
         val format = resolveFormat(entity, file) ?: return PreparedBook(entity, file, entity.format)
         return PreparedBook(entity, format.first, format.second)
     }

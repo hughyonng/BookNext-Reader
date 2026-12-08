@@ -39,12 +39,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.booknext.app.data.local.db.KnowledgeEntityType
 import com.booknext.app.data.repository.KnowledgeReviewEntity
+import kotlinx.coroutines.flow.StateFlow
 
 private enum class ReviewTab { ENTITIES, ISSUES, SUSPECTED }
 
+internal interface KnowledgeReviewActions {
+    val knowledgeReviewState: StateFlow<KnowledgeReviewUiState>
+
+    fun openKnowledgeReview()
+    fun mergeKnowledgeEntities(sourceEntityId: String, targetEntityId: String)
+    fun renameKnowledgeEntity(entityId: String, name: String)
+    fun splitKnowledgeEntity(entityId: String, aliasText: String, newName: String)
+    fun rejectKnowledgeSuspected(linkId: Long)
+    fun markKnowledgeIssueWrong(kind: String, id: String)
+}
+
 @Composable
 internal fun KnowledgeReviewDialog(
-    vm: AiBookSessionViewModel,
+    vm: KnowledgeReviewActions,
     onDismiss: () -> Unit,
 ) {
     val state by vm.knowledgeReviewState.collectAsState()
@@ -66,7 +78,7 @@ internal fun KnowledgeReviewDialog(
                     Column(Modifier.weight(1f)) {
                         Text("知识与人物纠错", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "只读取防剧透截止章之前的内容",
+                            "人物、别名、事实和事件均保留可追溯的原文证据",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

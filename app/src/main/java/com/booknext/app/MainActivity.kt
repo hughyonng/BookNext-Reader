@@ -71,6 +71,8 @@ sealed class Overlay {
     data object Licenses : Overlay()
     data object Notes : Overlay()
     data object AiAssistant : Overlay()
+    data object KnowledgeCenter : Overlay()
+    data class KnowledgeDetail(val bookId: String) : Overlay()
     data object SelectionMenu : Overlay()
 }
 
@@ -272,7 +274,12 @@ fun MainShell(
     when (val o = currentOverlay) {
         is Overlay.Reader -> {
             key(o.bookId) {
-                com.booknext.app.ui.reader.ReaderScreen(bookId = o.bookId, onBack = { pop() }, onOpenAiSettings = { push(Overlay.AiAssistant) })
+                com.booknext.app.ui.reader.ReaderScreen(
+                    bookId = o.bookId,
+                    onBack = { pop() },
+                    onOpenAiSettings = { push(Overlay.AiAssistant) },
+                    onOpenKnowledge = { push(Overlay.KnowledgeDetail(it)) },
+                )
             }
             return
         }
@@ -284,6 +291,20 @@ fun MainShell(
         is Overlay.Licenses -> { LicensesScreen(onBack = { pop() }); return }
         is Overlay.Notes -> { NotesScreen(onOpenBook = { push(Overlay.Reader(it)) }, onBack = { pop() }); return }
         is Overlay.AiAssistant -> { com.booknext.app.ui.settings.AiAssistantScreen(onBack = { pop() }); return }
+        is Overlay.KnowledgeCenter -> {
+            com.booknext.app.ui.knowledge.KnowledgeCenterScreen(
+                onBack = { pop() },
+                onOpenBookKnowledge = { push(Overlay.KnowledgeDetail(it)) },
+            )
+            return
+        }
+        is Overlay.KnowledgeDetail -> {
+            com.booknext.app.ui.knowledge.KnowledgeDetailScreen(
+                bookId = o.bookId,
+                onBack = { pop() },
+            )
+            return
+        }
         is Overlay.SelectionMenu -> { com.booknext.app.ui.settings.SelectionMenuSettingsScreen(onBack = { pop() }); return }
         null -> {}
     }
@@ -299,6 +320,7 @@ fun MainShell(
                     "tools" -> com.booknext.app.ui.ai.ReaderToolsScreen(
                         onOpenBook = { push(Overlay.Reader(it)) },
                         onOpenSettings = { push(Overlay.AiAssistant) },
+                        onOpenKnowledge = { push(Overlay.KnowledgeCenter) },
                     )
                     "me" -> MeScreen(onOpen = { push(it) })
                     else -> BookshelfScreen(

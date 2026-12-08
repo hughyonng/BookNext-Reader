@@ -5,6 +5,7 @@ import com.booknext.app.ai.AskIntent
 import com.booknext.app.ai.BookCorpus
 import com.booknext.app.ai.BookScale
 import com.booknext.app.ai.CharacterCard
+import com.booknext.app.ai.CharacterMerger
 import com.booknext.app.ai.KnowledgeCoverage
 import com.booknext.app.ai.KnowledgeCite
 import com.booknext.app.ai.ReadPrompts
@@ -12,6 +13,7 @@ import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.KnowledgeAccessScope
 import com.booknext.app.data.repository.KnowledgeReadRepository
 import com.booknext.app.data.repository.KnowledgeSearchService
+import com.booknext.app.data.repository.KnowledgeSnapshot
 import javax.inject.Inject
 
 /** 只负责为书籍问答和三个快捷问题准备材料、提示词和缓存范围，不碰界面。 */
@@ -30,6 +32,8 @@ class AiBookMaterialProvider @Inject constructor(
         bookKey: String,
         searchHint: String = question,
     ): AskMaterial {
+        val graph = graphSnapshot(bookKey, snap, guard)
+        val visibleSummaries = graph?.let(::v2SummaryFacts).orEmpty()
         var knowledgeContext: List<String> = emptyList()
         var coverageNote = ""
         var overviewInsufficient = false
@@ -56,7 +60,11 @@ class AiBookMaterialProvider @Inject constructor(
                         emptyList()
                     } else {
                         val (start, end) = bounds
-                        if (bookKey.isNotBlank()) {
+                        val v2Range = visibleSummaries.filter { it.chapterIndex in start..end }
+                        if (v2Range.isNotEmpty()) {
+                            knowledgeContext = v2Range.map { it.objectText }
+                            coverageNote = "基于新版知识库第${v2Range.first().chapterIndex + 1}~${v2Range.last().chapterIndex + 1}章"
+                        } else if (bookKey.isNotBlank()) {
                             val summaries = chapterKnowledge.summariesFor(bookKey)
                                 .filter { it.chapterIndex in start..end }
                                 .sortedBy { it.chapterIndex }
@@ -102,9 +110,21 @@ class AiBookMaterialProvider @Inject constructor(
             }
             else -> {
                 if (route == AskIntent.Route.OVERVIEW && bookKey.isNotBlank()) {
-                    val completed = chapterKnowledge.summaryCompletedChapterIndices(bookKey)
-                    val verdict = KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.SUMMARY, completed, snap.pos.chapter)
-                    if (verdict.ok) {
+                    if (visibleSummaries.isNotEmpty()) {
+                        knowledgeContext = visibleSummaries.map { it.objectText }
+                        val first = visibleSummaries.first().chapterIndex
+                        val last = visibleSummaries.last().chapterIndex
+                        coverageNote = "新版结构知识覆盖第${first + 1}~${last + 1}章"
+                        knowledgeCites += KnowledgeCite(
+                            id = "v2:$bookKey:overview:$first:$last",
+                            kind = "v2-summary",
+                            startChapter = first,
+                            endChapter = last,
+                        )
+                    } else {
+                        val completed = chapterKnowledge.summaryCompletedChapterIndices(bookKey)
+                        val verdict = KnowledgeCoverage.evaluate(KnowledgeCoverage.Tool.SUMMARY, completed, snap.pos.chapter)
+                        if (verdict.ok) {
                         knowledgeContext = chapterKnowledge.recapMaterial(
                             bookKey, if (guard) snap.pos.chapter else snap.chapters.size - 1,
                         )
@@ -119,8 +139,9 @@ class AiBookMaterialProvider @Inject constructor(
                                 endChapter = visibleCompleted.max(),
                             )
                         }
-                    } else {
-                        overviewInsufficient = true
+                        } else {
+                            overviewInsufficient = true
+                        }
                     }
                 }
                 val pool = if (guard) BookCorpus.readOnly(snap.passages, snap.pos) else snap.passages
@@ -133,8 +154,7 @@ class AiBookMaterialProvider @Inject constructor(
             }
         }
         val graphHits = runCatching {
-            val max = if (guard) snap.pos.chapter else (snap.chapters.maxOfOrNull { it.index } ?: snap.pos.chapter)
-            val graph = knowledgeRead.snapshot(KnowledgeAccessScope(bookKey, max, guard))
+            val graph = graph ?: return@runCatching emptyList()
             knowledgeSearch.search(graph, searchHint, limit = 4)
         }.getOrDefault(emptyList())
         if (graphHits.isNotEmpty()) {
@@ -168,6 +188,7 @@ class AiBookMaterialProvider @Inject constructor(
         guard: Boolean,
         bookKey: String,
     ): ToolMaterial? {
+        val graph = graphSnapshot(bookKey, snap, guard)
         val pos = snap.pos
         val chapterTitle = snap.chapterTitle(pos.chapter)
         val scope = when (tool) {
@@ -205,10 +226,22 @@ class AiBookMaterialProvider @Inject constructor(
                     )
                 }
                 val usePartialKnowledge = tool != ReadPrompts.Tool.RECAP && verdict.coveredUpTo >= 0
-                val summaries = if (verdict.ok || usePartialKnowledge) {
+                val v2Summaries = graph?.let(::v2SummaryFacts).orEmpty()
+                val v2Material = when (tool) {
+                    ReadPrompts.Tool.TIMELINE -> graph?.let(::v2TimelineMaterial).orEmpty()
+                    ReadPrompts.Tool.MYSTERY -> graph?.let(::v2MysteryMaterial).orEmpty()
+                    else -> v2Summaries.map { it.objectText }
+                }
+                val summaries = if (v2Material.isNotEmpty()) {
+                    v2Material
+                } else if (verdict.ok || usePartialKnowledge) {
                     chapterKnowledge.recapMaterial(bookKey, pos.chapter)
                 } else emptyList()
-                coverageNote = verdict.note
+                coverageNote = if (v2Material.isNotEmpty()) {
+                    "新版结构知识覆盖到第${pos.chapter + 1}章"
+                } else {
+                    verdict.note
+                }
                 if (summaries.isNotEmpty()) {
                     usedKnowledge = true
                     if (tool == ReadPrompts.Tool.RECAP) ReadPrompts.recapMessages(title, author, summaries)
@@ -222,11 +255,17 @@ class AiBookMaterialProvider @Inject constructor(
                 }
             }
             ReadPrompts.Tool.PEOPLE -> {
+                val v2People = graph?.let(::v2People).orEmpty()
                 val upper = if (guard) pos.chapter else (snap.chapters.maxOfOrNull { it.index } ?: pos.chapter)
-                val covered = bookKey.isNotBlank() && KnowledgeCoverage.evaluate(
-                    KnowledgeCoverage.Tool.PEOPLE, chapterKnowledge.characterCompletedChapterIndices(bookKey), upper,
-                ).ok
-                val people = if (!covered) emptyList()
+                val covered = v2People.isNotEmpty() || (
+                    bookKey.isNotBlank() && KnowledgeCoverage.evaluate(
+                        KnowledgeCoverage.Tool.PEOPLE,
+                        chapterKnowledge.characterCompletedChapterIndices(bookKey),
+                        upper,
+                    ).ok
+                    )
+                val people = if (v2People.isNotEmpty()) v2People
+                else if (!covered) emptyList()
                 else if (guard) chapterKnowledge.mergedCharactersUpTo(bookKey, pos.chapter)
                 else chapterKnowledge.mergedCharacters(bookKey)
                 peopleViews = people.map { CharacterCard.build(it, people) }
@@ -264,4 +303,61 @@ class AiBookMaterialProvider @Inject constructor(
             BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6)
         }
     }
+
+    private suspend fun graphSnapshot(
+        bookKey: String,
+        snap: AiCorpus.Snapshot,
+        guard: Boolean,
+    ): KnowledgeSnapshot? {
+        if (bookKey.isBlank()) return null
+        val max = if (guard) snap.pos.chapter else (snap.chapters.maxOfOrNull { it.index } ?: snap.pos.chapter)
+        return runCatching {
+            knowledgeRead.snapshot(KnowledgeAccessScope(bookKey, max, guard))
+        }.getOrNull()
+    }
+
+    private fun v2SummaryFacts(graph: KnowledgeSnapshot) =
+        graph.facts.asSequence()
+            .filter { it.factType == "SUMMARY" && it.objectText.isNotBlank() }
+            .sortedBy { it.chapterIndex }
+            .toList()
+
+    private fun v2TimelineMaterial(graph: KnowledgeSnapshot): List<String> =
+        graph.events.asSequence()
+            .mapNotNull { event ->
+                val chapter = graph.eventSources
+                    .filter { it.eventId == event.eventId }
+                    .minOfOrNull { it.chapterIndex } ?: return@mapNotNull null
+                "第${chapter + 1}章：${event.title.ifBlank { event.description }}"
+            }
+            .distinct()
+            .toList()
+
+    private fun v2MysteryMaterial(graph: KnowledgeSnapshot): List<String> =
+        v2SummaryFacts(graph).map { fact ->
+            "第${fact.chapterIndex + 1}章：${fact.objectText}"
+        }
+
+    private fun v2People(graph: KnowledgeSnapshot): List<CharacterMerger.MergedCharacter> =
+        graph.entities.asSequence()
+            .filter { it.entityType == "PERSON" }
+            .map { entity ->
+                val mentions = graph.mentions
+                    .filter { it.entityId == entity.entityId }
+                    .sortedBy { it.chapterIndex }
+                val notes = mentions
+                    .filter { it.roleInChapter.isNotBlank() }
+                    .map { CharacterMerger.IndexedNote(it.chapterIndex, it.roleInChapter.trim()) }
+                    .distinctBy { it.chapterIndex to it.note }
+                CharacterMerger.MergedCharacter(
+                    name = entity.canonicalName,
+                    appearances = mentions.map { it.chapterIndex }.distinct().size,
+                    firstChapter = mentions.minOfOrNull { it.chapterIndex } ?: entity.firstSeenChapterIndex,
+                    lastChapter = mentions.maxOfOrNull { it.chapterIndex } ?: entity.lastSeenChapterIndex,
+                    notes = notes,
+                )
+            }
+            .filter { it.appearances > 0 || it.notes.isNotEmpty() }
+            .sortedWith(compareByDescending<CharacterMerger.MergedCharacter> { it.appearances }.thenBy { it.firstChapter })
+            .toList()
 }

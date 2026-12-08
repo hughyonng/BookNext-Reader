@@ -47,10 +47,10 @@ object KnowledgeSearchSchema {
             .getOrElse { it }
 
     fun pretokenize(text: String): String =
-        com.booknext.app.ai.BookCorpus.tokens(text).distinct().joinToString(" ")
+        KnowledgeTokenizer.tokens(text).distinct().joinToString(" ")
 
     fun matchQuery(query: String, maxTokens: Int = 24): String? {
-        val tokens = com.booknext.app.ai.BookCorpus.tokens(query).distinct().take(maxTokens)
+        val tokens = KnowledgeTokenizer.tokens(query).distinct().take(maxTokens)
         if (tokens.isEmpty()) return null
         return tokens.joinToString(" OR ") { "\"${it.replace("\"", "\"\"")}\"" }
     }

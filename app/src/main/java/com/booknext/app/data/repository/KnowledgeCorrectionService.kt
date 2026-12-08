@@ -27,6 +27,24 @@ class KnowledgeCorrectionService @Inject constructor(
     private val dependencyDao: KnowledgeDependencyDao,
     private val stateDao: KnowledgeBuildStateDao,
 ) {
+    /** 自动合并同类型、同归一名称的 legacy/V2 实体；只做精确匹配，不做模糊猜测。 */
+    suspend fun reconcileLegacyEntities(bookId: String): Int {
+        val entities = entityDao.allEntities(bookId)
+        val groups = entities.groupBy {
+            it.entityType + ":" + ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName)
+        }
+        var merged = 0
+        for (group in groups.values) {
+            val target = group.firstOrNull { !it.entityId.startsWith("legacy_") } ?: continue
+            group.filter { it.entityId.startsWith("legacy_") && it.entityId != target.entityId }
+                .forEach { legacy ->
+                    mergeEntities(bookId, legacy.entityId, target.entityId)
+                    merged++
+                }
+        }
+        return merged
+    }
+
     suspend fun mergeEntities(bookId: String, sourceEntityId: String, targetEntityId: String) {
         require(sourceEntityId != targetEntityId) { "不能把实体合并到自身" }
         database.withTransaction {

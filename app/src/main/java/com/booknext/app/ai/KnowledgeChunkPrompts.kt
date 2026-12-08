@@ -11,6 +11,8 @@ data class KnowledgeEvidenceCandidate(
     val participants: List<String> = emptyList(),
     val knowledgeType: String = KnowledgeType.EXPLICIT.name,
     val confidence: String = KnowledgeConfidence.HIGH.name,
+    val charStart: Long = 0L,
+    val charEnd: Long = 0L,
 )
 
 data class KnowledgeChapterDraft(
@@ -31,6 +33,8 @@ data class KnowledgeNamedDraft(
     val aliases: List<String> = emptyList(),
     val knowledgeType: String = KnowledgeType.EXPLICIT.name,
     val confidence: String = KnowledgeConfidence.HIGH.name,
+    val charStart: Long = 0L,
+    val charEnd: Long = 0L,
 )
 
 data class KnowledgeChunkDraft(
@@ -44,7 +48,7 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     private val chapterRegex = Regex(
-        """(?is)<CH\s+id\s*=\s*["']?(\d+)["']?\s*>(.*?)(?=<CH\s+id\s*=|</BLOCK>|$)""",
+        """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
     )
     private val blockSummaryRegex = Regex("""(?is)<BLOCK_SUMMARY>(.*?)</BLOCK_SUMMARY>""")
     private val summaryRegex = Regex("""(?is)<SUMMARY(?:\s+[^>]*)?>(.*?)</SUMMARY>""")
@@ -57,11 +61,26 @@ object KnowledgeChunkPrompts {
         author: String,
         chapters: List<BookChapter>,
         includeBlockSummary: Boolean,
+        includeEvents: Boolean = true,
     ): List<ChatMessage> {
         val sys = """
             你是在给电子书建立可核对的结构化知识，不是在聊天。
             只允许使用用户给出的章节原文。不得补充书外知识，不得猜测，不得把一章的人物或事件写到另一章。
-            每个事件、人物、地点、势力、物品都必须提供一个 evidence 属性，值必须逐字摘自所属章节原文的短句。
+            ${if (includeEvents) """
+            每个事件必须提供一个 evidence 属性，值必须是所属章节原文中 6～40 字的连续短句，
+            必须逐字复制，不得改写、拼接、概括或使用省略号；无法逐字复制时不要输出该事件。
+            """.trimIndent() else """
+            本轮是本地基础知识首轮：不要输出 EVENT，等后续按需补齐事件。
+            CHAR 只输出有具体姓名的单个人物，不输出“王子、王后、骑士、猎户、顾主、老汉、姑娘”等身份或泛称。
+            FACTION 只输出可识别的组织、机构、教会、军团、家族或国家，不输出动作、状态和描述短语。
+            ITEM 只输出有专门名称的关键物品，不输出衣服、纸条、点心、矿石、食物等普通泛指物。
+            """.trimIndent()}
+            实体 name 必须是本章原文中实际出现、可直接逐字定位的单一专名。
+            不要把两个名字拼成一个实体，不要给地点附加“附近、山顶、地下、二层”等修饰，
+            也不要把“某某的队伍”“某某的势力”“某某的旗帜”这类描述性短语当成专名。
+            如果模型只记得别名或概括名，但原文没有完全相同写法，就不要输出该实体。
+            participants 只能使用本章原文出现的 CHAR 名称。
+            SUMMARY、人物、地点、势力、物品不要输出 evidence，也不要重复粘贴原文供核对。
             knowledge_type 只能是 explicit / inferred / uncertain；confidence 只能是 high / medium / low。
             只输出指定 XML，不输出其他说明。
         """.trimIndent()
@@ -69,8 +88,8 @@ object KnowledgeChunkPrompts {
             if (title.isNotBlank()) append("<BOOK title=\"").append(escapeAttr(title)).append("\"/>\n")
             if (author.isNotBlank()) append("<AUTHOR name=\"").append(escapeAttr(author)).append("\"/>\n")
             append("<CHAPTERS>\n")
-            chapters.forEach { chapter ->
-                append("<SOURCE id=\"").append(chapter.index).append("\" title=\"")
+            chapters.sortedBy { it.index }.forEachIndexed { position, chapter ->
+                append("<SOURCE id=\"").append(position + 1).append("\" title=\"")
                     .append(escapeAttr(chapter.title)).append("\">\n")
                 append(chapter.text.trim()).append("\n</SOURCE>\n")
             }
@@ -79,18 +98,98 @@ object KnowledgeChunkPrompts {
                 """
                 请输出：
                 ${if (includeBlockSummary) "<BLOCK_SUMMARY>本块 10 章的阶段主线，不得跨出本块</BLOCK_SUMMARY>" else ""}
-                <CH id="章节原始 id">
-                  <SUMMARY evidence="原文短句">本章 100~150 字摘要</SUMMARY>
-                  <EVENT evidence="原文短句" participants="人物A|人物B" type="explicit" confidence="high">一个具体事件</EVENT>
-                  <CHAR name="人物名" aliases="别名A|别名B" role="本章身份/关系" evidence="原文短句" type="explicit" confidence="high"/>
-                  <PLACE name="地点" evidence="原文短句" type="explicit" confidence="high"/>
-                  <FACTION name="势力" evidence="原文短句" type="explicit" confidence="high"/>
-                  <ITEM name="物品" note="作用" evidence="原文短句" type="explicit" confidence="high"/>
+                <CH id="对应 SOURCE 的 id（1、2、3…）">
+                  <SUMMARY>本章 100~150 字摘要</SUMMARY>
+                  ${if (includeEvents) """<EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B" type="explicit" confidence="high">一个具体事件</EVENT>""" else ""}
+                  <CHAR name="人物名" aliases="别名A|别名B" role="本章身份/关系" type="explicit" confidence="high"/>
+                  <PLACE name="地点" type="explicit" confidence="high"/>
+                  <FACTION name="势力" type="explicit" confidence="high"/>
+                  <ITEM name="物品" note="作用" type="explicit" confidence="high"/>
                 </CH>
                 每个 SOURCE id 必须且只能输出一个 CH；不得缺章、不得重复、不得改变 id 顺序。
-                没有某类内容就不输出该类标签。证据无法核对时不要编造。
+                没有某类内容就不输出该类标签。${if (includeEvents) "只有 EVENT 需要原创文证据；" else ""}不要输出“原文短句”、省略号或跨章引用。
+                如果某个实体或事件无法确认确实是原文内容，宁可不输出，也不要猜测。
                 """.trimIndent(),
             )
+        }
+        return listOf(ChatMessage("system", sys), ChatMessage("user", user))
+    }
+
+    /**
+     * 速度模式的三遍协议。每次只处理一章，字段少、输出短，失败时只补当前这一遍。
+     */
+    fun localPassMessages(
+        title: String,
+        author: String,
+        chapter: BookChapter,
+        pass: KnowledgeLocalPass,
+        knownCharacters: List<String> = emptyList(),
+    ): List<ChatMessage> {
+        val passRule = when (pass) {
+            KnowledgeLocalPass.SUMMARY_AND_CHARACTERS -> """
+                本轮只提取本章摘要和主要人物。
+                - SUMMARY：100～150 字，概括本章发生的事。
+                - CHAR：只输出有具体姓名的单个人物，列出原文出现过的别名和本章身份。
+                - 不输出地点、势力、物品和事件。
+            """.trimIndent()
+            KnowledgeLocalPass.WORLD_ENTITIES -> """
+                本轮只补地点、势力、物品和上一轮遗漏的人物。
+                - PLACE：只输出原文中出现的具体地名。
+                - FACTION：只输出可识别的国家、家族、教会、军团、组织或机构。
+                - ITEM：只输出有专名的关键物品，不输出衣服、食物、纸条等普通泛指物。
+                - CHAR：补漏掉的有名人物；如果已知人物出现新别名，可用原名再输出一次并填写新别名。
+                - 不输出 SUMMARY 和 EVENT。
+            """.trimIndent()
+            KnowledgeLocalPass.EVENTS -> """
+                本轮只提取至少两个有名人物参与的具体事件。
+                - 每个 EVENT 的 evidence 必须是本章原文中 6～40 字的连续短句，逐字复制。
+                - participants 只填写本章原文出现的有名人物，用 | 分隔。
+                - evidence 不得改写、拼接、概括或使用省略号；无法逐字复制就不要输出。
+                - 不输出 SUMMARY、CHAR、PLACE、FACTION 和 ITEM。
+            """.trimIndent()
+        }
+        val output = when (pass) {
+            KnowledgeLocalPass.SUMMARY_AND_CHARACTERS -> """
+                <CH id="1">
+                  <SUMMARY>本章 100~150 字摘要</SUMMARY>
+                  <CHAR name="人物名" aliases="别名A|别名B" role="本章身份"/>
+                </CH>
+            """.trimIndent()
+            KnowledgeLocalPass.WORLD_ENTITIES -> """
+                <CH id="1">
+                  <CHAR name="新人物或已知人物原名" aliases="原文出现过的别名" role="本章身份"/>
+                  <PLACE name="原文出现的地名"/>
+                  <FACTION name="原文出现的势力或组织"/>
+                  <ITEM name="有专名的关键物品" note="在本章的作用"/>
+                </CH>
+            """.trimIndent()
+            KnowledgeLocalPass.EVENTS -> """
+                <CH id="1">
+                  <EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B">一个具体事件</EVENT>
+                </CH>
+            """.trimIndent()
+        }
+        val known = if (pass == KnowledgeLocalPass.WORLD_ENTITIES && knownCharacters.isNotEmpty()) {
+            "上一轮已提取的主要人物：" + knownCharacters.distinct().joinToString("、") + "\n"
+        } else {
+            ""
+        }
+        val sys = """
+            你是在给电子书建立可核对的结构化知识，不是在聊天。
+            只允许使用用户给出的这一章原文。不得补充书外知识，不得猜测，不得把其他章节的内容写进本章。
+            实体 name 必须是本章原文中实际出现、可直接逐字定位的单一专名。
+            不要输出占位词、身份泛称、动作、状态或描述性短语。
+            只输出指定 XML，不输出解释、Markdown 或思考过程。
+            $passRule
+        """.trimIndent()
+        val user = buildString {
+            if (title.isNotBlank()) append("<BOOK title=\"").append(escapeAttr(title)).append("\"/>\n")
+            if (author.isNotBlank()) append("<AUTHOR name=\"").append(escapeAttr(author)).append("\"/>\n")
+            append("<SOURCE id=\"1\" title=\"").append(escapeAttr(chapter.title)).append("\">\n")
+            append(chapter.text.trim()).append("\n</SOURCE>\n")
+            if (known.isNotBlank()) append(known)
+            append("请只输出：\n").append(output).append('\n')
+            append("必须输出唯一一个 CH，id 固定为 1。没有对应内容就不输出该类标签。")
         }
         return listOf(ChatMessage("system", sys), ChatMessage("user", user))
     }
@@ -98,9 +197,21 @@ object KnowledgeChunkPrompts {
     fun parse(raw: String, expectedChapterIds: List<Int>): KnowledgeChunkDraft {
         val issues = ArrayList<String>()
         val parsed = LinkedHashMap<Int, KnowledgeChapterDraft>()
+        val expected = expectedChapterIds.sorted()
+        val idToChapter = expected.mapIndexed { index, chapterIndex -> (index + 1) to chapterIndex }.toMap()
         chapterRegex.findAll(raw).forEach { match ->
-            val id = match.groupValues[1].toIntOrNull()
+            val rawId = match.groupValues[1].toIntOrNull()
             val body = match.groupValues[2]
+            // 新协议使用批内 1..N；兼容旧协议偶尔返回的真实章节下标。
+            val id = rawId?.let { raw ->
+                val local = idToChapter[raw]
+                when {
+                    local != null && local !in parsed -> local
+                    raw in expected -> raw
+                    local != null -> local
+                    else -> null
+                }
+            }
             if (id == null) {
                 issues += "无法解析章节 id"
                 return@forEach
@@ -109,7 +220,6 @@ object KnowledgeChunkPrompts {
             val summary = summaryRegex.find(body)?.groupValues?.get(1)?.stripTags()?.trim().orEmpty()
             val summaryEvidence = summaryRegex.find(body)?.value?.let(::attrs)?.get("evidence").orEmpty()
             if (summary.isBlank()) issues += "章节 $id 缺少 SUMMARY"
-            if (summaryEvidence.isBlank()) issues += "章节 $id 的 SUMMARY 缺少 evidence"
             val events = eventRegex.findAll(body).mapNotNull { m ->
                 val quote = attrs(m.value)["evidence"].orEmpty()
                 val text = m.groupValues[1].stripTags().trim()
@@ -120,8 +230,7 @@ object KnowledgeChunkPrompts {
                     KnowledgeEvidenceCandidate(
                         quote = quote,
                         text = text,
-                        participants = attrs(m.value)["participants"].orEmpty()
-                            .split('|').map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                        participants = splitMultiValue(attrs(m.value)["participants"].orEmpty()),
                         knowledgeType = attrs(m.value)["type"].orEmpty().validType(),
                         confidence = attrs(m.value)["confidence"].orEmpty().validConfidence(),
                     )
@@ -132,18 +241,22 @@ object KnowledgeChunkPrompts {
                 val a = attrs(m.value)
                 val name = a["name"].orEmpty().trim()
                 val evidence = a["evidence"].orEmpty().trim()
-                if (name.isBlank() || evidence.isBlank()) {
-                    issues += "章节 $id 的 $tag 缺少 name 或 evidence"
+                if (name.isBlank()) {
+                    issues += "章节 $id 的 $tag 缺少 name"
                     null
                 } else {
                     tag to KnowledgeNamedDraft(
                         name = name,
                         note = a["role"] ?: a["note"].orEmpty(),
                         evidence = evidence,
-                        aliases = a["aliases"].orEmpty().split('|').map { it.trim() }.filter { it.isNotBlank() },
+                        aliases = splitMultiValue(a["aliases"].orEmpty()),
                         knowledgeType = a["type"].orEmpty().validType(),
                         confidence = a["confidence"].orEmpty().validConfidence(),
                     )
+                }
+            }.flatMap { (tag, named) ->
+                KnowledgeNamePolicy.splitNames(named.name, tag).map { splitName ->
+                    tag to named.copy(name = splitName)
                 }
             }.toList()
             parsed[id] = KnowledgeChapterDraft(
@@ -157,10 +270,8 @@ object KnowledgeChunkPrompts {
                 items = named.filter { it.first == "ITEM" }.map { it.second },
             )
         }
-        val expected = expectedChapterIds.sorted()
         val actual = parsed.keys.sorted()
         if (actual != expected) issues += "章节集合不一致：期望=$expected 实际=$actual"
-        if (actual != actual.distinct().sorted()) issues += "章节顺序或重复异常"
         val block = blockSummaryRegex.find(raw)?.groupValues?.get(1)?.stripTags()?.trim()
         return KnowledgeChunkDraft(block, expected.mapNotNull { parsed[it] }, issues)
     }
@@ -172,7 +283,11 @@ object KnowledgeChunkPrompts {
 
     private fun String.validConfidence(): String {
         val v = uppercase()
-        return if (v in setOf(KnowledgeConfidence.HIGH.name, KnowledgeConfidence.MEDIUM.name, KnowledgeConfidence.LOW.name)) v else KnowledgeConfidence.MEDIUM.name
+        return if (v in setOf(KnowledgeConfidence.HIGH.name, KnowledgeConfidence.MEDIUM.name, KnowledgeConfidence.LOW.name)) {
+            v
+        } else {
+            KnowledgeConfidence.HIGH.name
+        }
     }
 
     private fun attrs(tag: String): Map<String, String> =
@@ -183,6 +298,12 @@ object KnowledgeChunkPrompts {
 
     private fun unescape(value: String): String =
         value.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+    private fun splitMultiValue(value: String): List<String> =
+        value.split('|', '、')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
     private fun String.stripTags(): String = replace(Regex("(?is)<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
 }

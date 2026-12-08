@@ -42,10 +42,16 @@ data class KnowledgeBuildProgress(
     /** 当前建库模型和本轮使用的批次上限，用于 UI 解释“为什么完成数还没变”。 */
     val activeModel: String = "",
     val batchSize: Int = 0,
+    /** 本轮实际使用的单批输入字符预算，供进度卡预览真实批次。 */
+    val batchInputChars: Int = 0,
+    /** 本轮使用的知识块大小；批次规划发生在该知识块内部。 */
+    val blockSize: Int = 10,
     /** 2026-12-05 第二轮复核修复新增：从第0章开始连续覆盖到的最后一章下标（[KnowledgeCoverage.continuousCoverage]
      * 的结果，-1表示连第0章都没覆盖）——锚点优先排序下章节是跳着完成的，"已整理N章"这个计数不说明
      * 是哪些章节；这个字段才是回答"从头稳定可用到第几章"的数字，给进度文案和界面展示用 */
     val continuousCoverageEnd: Int = -1,
+    val coverageTarget: KnowledgeCoverageTarget = KnowledgeCoverageTarget.BASIC,
+    val buildMode: KnowledgeBuildMode = KnowledgeBuildMode.EFFICIENCY,
 )
 
 /**
@@ -84,6 +90,105 @@ object KnowledgeBuildProgressText {
 object KnowledgeBuildEstimate {
     fun pendingChapters(totalChapters: Int, alreadySummarized: Int): Int =
         (totalChapters - alreadySummarized).coerceAtLeast(0)
+}
+
+/** 知识库进度卡使用的纯格式化逻辑：覆盖区间、区间缺口和用户可读错误。 */
+object KnowledgeProgressFormat {
+    fun ranges(indices: Collection<Int>): List<IntRange> {
+        val sorted = indices.distinct().sorted()
+        if (sorted.isEmpty()) return emptyList()
+        val result = ArrayList<IntRange>()
+        var start = sorted.first()
+        var end = start
+        for (index in sorted.drop(1)) {
+            if (index == end + 1) {
+                end = index
+            } else {
+                result += start..end
+                start = index
+                end = index
+            }
+        }
+        result += start..end
+        return result
+    }
+
+    fun formatRanges(indices: Collection<Int>, maxRanges: Int = 6): String {
+        val ranges = ranges(indices)
+        if (ranges.isEmpty()) return "无"
+        val shown = ranges.take(maxRanges).joinToString("、") { range ->
+            if (range.first == range.last) {
+                "第${range.first + 1}章"
+            } else {
+                "第${range.first + 1}–${range.last + 1}章"
+            }
+        }
+        return if (ranges.size > maxRanges) "$shown，另有${ranges.size - maxRanges}段" else shown
+    }
+
+    fun gapsWithinSpan(indices: Collection<Int>): List<Int> {
+        if (indices.isEmpty()) return emptyList()
+        val present = indices.toSet()
+        val first = present.min()
+        val last = present.max()
+        return (first..last).filter { it !in present }
+    }
+
+    /**
+     * 把内部错误整理成面向用户的一句话。内部章节下标统一加一；同一批次重复九次的
+     * “期望=[221] 实际=[]”聚合成一个连续区间，不再整段铺满卡片。
+     */
+    fun friendlyError(raw: String): String {
+        if (raw.isBlank()) return ""
+        val expected = Regex("""期望=\[([0-9,\s]*)]""")
+            .findAll(raw)
+            .flatMap { match ->
+                match.groupValues[1].split(',')
+                    .mapNotNull { it.trim().toIntOrNull() }
+                    .asSequence()
+            }
+            .toSet()
+        val evidenceByChapter = LinkedHashMap<Int, Int>()
+        val other = raw.split('；')
+            .filterNot { it.contains("章节集合不一致") }
+            .mapNotNull { segment ->
+                val text = segment.trim()
+                val evidence = Regex("""^章节\s+(\d+).*\bevidence\b""", RegexOption.IGNORE_CASE)
+                    .find(text)
+                val chapter = evidence?.groupValues?.get(1)?.toIntOrNull()
+                if (chapter != null) {
+                    evidenceByChapter[chapter] = (evidenceByChapter[chapter] ?: 0) + 1
+                    null
+                } else {
+                    humanizeChapterReferences(text).takeIf { it.isNotBlank() }
+                }
+            }
+            .distinct()
+        val evidenceText = evidenceByChapter.entries
+            .sortedBy { it.key }
+            .take(4)
+            .joinToString("；") { (chapter, count) ->
+                "第${chapter + 1}章：${count}处证据未匹配原文"
+            }
+            .let { summary ->
+                val remaining = (evidenceByChapter.size - 4).coerceAtLeast(0)
+                if (remaining > 0) "$summary；另有${remaining}章存在同类异常" else summary
+            }
+        val batchFailure = expected.takeIf { it.isNotEmpty() }?.let {
+            "本次批次未返回可解析章节：${formatRanges(it)}"
+        }
+        return listOfNotNull(batchFailure)
+            .plus(listOfNotNull(evidenceText.takeIf { it.isNotBlank() }))
+            .plus(other)
+            .joinToString("；")
+            .take(400)
+    }
+
+    private fun humanizeChapterReferences(text: String): String =
+        Regex("""章节\s+(\d+)""").replace(text.trim()) { match ->
+            val index = match.groupValues[1].toIntOrNull()
+            if (index == null) match.value else "第${index + 1}章"
+        }
 }
 
 /**

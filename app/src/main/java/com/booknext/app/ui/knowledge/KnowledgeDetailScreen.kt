@@ -1,0 +1,487 @@
+package com.booknext.app.ui.knowledge
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import coil.compose.AsyncImage
+import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.KnowledgeBuildMode
+import com.booknext.app.ai.KnowledgeBuildPhase
+import com.booknext.app.ai.KnowledgeLiveStatus
+import com.booknext.app.ai.KnowledgeProgressFormat
+import com.booknext.app.data.local.db.KnowledgeBuildStatus
+import com.booknext.app.data.local.db.KnowledgePauseReason
+import com.booknext.app.data.local.db.KnowledgeRunEventEntity
+import com.booknext.app.ui.ai.AiModelSelector
+import com.booknext.app.ui.ai.KnowledgeBuildModeSelector
+import com.booknext.app.ui.reader.KnowledgeReviewDialog
+import java.io.File
+
+private enum class KnowledgeDetailTab(val label: String) {
+    OVERVIEW("概览"),
+    COVERAGE("覆盖"),
+    MODEL("模型"),
+    CORRECTION("纠错"),
+    HISTORY("记录"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun KnowledgeDetailScreen(
+    bookId: String,
+    onBack: () -> Unit,
+    vm: KnowledgeDetailViewModel = hiltViewModel(),
+) {
+    LaunchedEffect(bookId) { vm.open(bookId) }
+    val book by vm.book.collectAsState()
+    val chapters by vm.chapters.collectAsState()
+    val loading by vm.loading.collectAsState()
+    val error by vm.error.collectAsState()
+    val buildState by vm.buildState.collectAsState()
+    val progressMap by vm.progress.collectAsState()
+    val covered by vm.covered.collectAsState()
+    val staleBlocks by vm.staleBlocks.collectAsState()
+    val completedBlocks by vm.completedBlocks.collectAsState()
+    val quality by vm.quality.collectAsState()
+    val selection by vm.selection.collectAsState()
+    val mode by vm.mode.collectAsState()
+    val events by vm.events.collectAsState()
+    val live by KnowledgeLiveStatus.state.collectAsState()
+    var tab by rememberSaveable { mutableStateOf(KnowledgeDetailTab.OVERVIEW) }
+    var reviewOpen by remember { mutableStateOf(false) }
+    var startConfirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(covered.size) { vm.refreshQuality() }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("知识库", style = MaterialTheme.typography.headlineLarge) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { tab = KnowledgeDetailTab.MODEL }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "知识库设置")
+                    }
+                },
+            )
+        },
+    ) { pad ->
+        when {
+            loading -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            book == null -> Box(Modifier.fillMaxSize().padding(pad).padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(error ?: "找不到这本书", color = MaterialTheme.colorScheme.error)
+                    Button(onClick = onBack) { Text("返回知识库中心") }
+                }
+            }
+            book != null -> Column(Modifier.fillMaxSize().padding(pad)) {
+                BookHeader(book!!.title, book!!.author, book!!.coverPath)
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+                TabRow(selectedTabIndex = tab.ordinal) {
+                    KnowledgeDetailTab.entries.forEach { item ->
+                        Tab(
+                            selected = tab == item,
+                            onClick = { tab = item },
+                            text = { Text(item.label) },
+                        )
+                    }
+                }
+                val memory = progressMap[bookId]
+                val total = maxOf(buildState?.totalChapters ?: 0, chapters.size)
+                val done = covered.size
+                val fraction = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
+                val running = buildState?.status == KnowledgeBuildStatus.RUNNING ||
+                    memory?.phase == KnowledgeBuildPhase.CHAPTERS ||
+                    memory?.phase == KnowledgeBuildPhase.LAYERS
+                val currentIndex = buildState?.currentChapterIndex ?: memory?.currentChapterIndex ?: 0
+                when (tab) {
+                    KnowledgeDetailTab.OVERVIEW -> OverviewTab(
+                        done = done,
+                        total = total,
+                        fraction = fraction,
+                        running = running,
+                        status = statusText(
+                            buildState?.status,
+                            done,
+                            total,
+                            buildState?.failedChapters ?: 0,
+                        ),
+                        currentIndex = currentIndex,
+                        failedChapters = buildState?.failedChapters ?: 0,
+                        currentMode = memory?.buildMode ?: mode,
+                        activeModel = buildState?.activeModel ?: memory?.activeModel.orEmpty(),
+                        pauseReason = buildState?.pauseReason,
+                        error = buildState?.lastError,
+                        live = live?.stage,
+                        completedBlocks = completedBlocks,
+                        staleBlocks = staleBlocks,
+                        canBuild = chapters.isNotEmpty(),
+                        onToggle = {
+                            if (running) {
+                                vm.pause()
+                            } else if (selection.source == AiSource.CLOUD) {
+                                startConfirm = true
+                            } else {
+                                vm.confirm()
+                            }
+                        },
+                    )
+                    KnowledgeDetailTab.COVERAGE -> CoverageTab(
+                        chapters = chapters,
+                        covered = covered,
+                        currentIndex = currentIndex,
+                        completedBlocks = completedBlocks,
+                        staleBlocks = staleBlocks,
+                    )
+                    KnowledgeDetailTab.MODEL -> ModelTab(vm, selection, mode)
+                    KnowledgeDetailTab.CORRECTION -> CorrectionTab(
+                        quality = quality,
+                        onOpenReview = { reviewOpen = true },
+                    )
+                    KnowledgeDetailTab.HISTORY -> HistoryTab(events)
+                }
+            }
+        }
+    }
+
+    if (reviewOpen) {
+        KnowledgeReviewDialog(vm = vm, onDismiss = { reviewOpen = false })
+    }
+    if (startConfirm) {
+        val total = buildState?.totalChapters?.takeIf { it > 0 } ?: chapters.size
+        val pending = (total - covered.size).coerceAtLeast(0)
+        AlertDialog(
+            onDismissRequest = { startConfirm = false },
+            title = { Text("在线建立知识库") },
+            text = {
+                Text(
+                    "将把本书未处理的 $pending 章正文发送给当前在线模型服务商。" +
+                        "回答和检索仍只使用阅读进度范围内的知识。",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    startConfirm = false
+                    vm.confirm()
+                }) { Text("继续建立") }
+            },
+            dismissButton = {
+                TextButton(onClick = { startConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun BookHeader(
+    title: String,
+    author: String,
+    coverPath: String?,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AsyncImage(
+            model = coverPath?.let(::File),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.width(42.dp).height(58.dp).clip(RoundedCornerShape(6.dp)),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (author.isNotBlank()) {
+                Text(author, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewTab(
+    done: Int,
+    total: Int,
+    fraction: Float,
+    running: Boolean,
+    status: String,
+    currentIndex: Int,
+    failedChapters: Int,
+    currentMode: KnowledgeBuildMode,
+    activeModel: String,
+    pauseReason: String?,
+    error: String?,
+    live: String?,
+    completedBlocks: Int,
+    staleBlocks: Int,
+    canBuild: Boolean,
+    onToggle: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("成品知识库", style = MaterialTheme.typography.labelLarge)
+                        Text("$done / $total 章", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.headlineSmall)
+                }
+                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().height(6.dp))
+                Text(
+                    buildString {
+                        append(status)
+                        if (failedChapters > 0) append(" · $failedChapters 章未完成")
+                        append(" · 知识块 $completedBlocks 完成")
+                        append(" · $staleBlocks 待复核")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (running) "正在整理" else "建库任务", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            if (running) "第 ${currentIndex + 1} 章" else currentMode.label,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    Button(
+                        onClick = onToggle,
+                        enabled = running || (canBuild && !(total > 0 && done >= total && !running)),
+                    ) {
+                        Text(if (running) "暂停" else if (done > 0) "继续建立" else "现在建立")
+                    }
+                }
+                Text(
+                    listOf(currentMode.label, activeModel.ifBlank { "尚未选择模型" })
+                        .joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                live?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                pauseReason?.let {
+                    Text("暂停原因：${pauseText(it)}", style = MaterialTheme.typography.bodySmall)
+                }
+                error?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        KnowledgeProgressFormat.friendlyError(it),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverageTab(
+    chapters: List<com.booknext.app.ai.BookChapter>,
+    covered: Set<Int>,
+    currentIndex: Int,
+    completedBlocks: Int,
+    staleBlocks: Int,
+) {
+    val blocks = remember(chapters) { chapters.chunked(10) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            "覆盖地图 · $completedBlocks 块完成 · $staleBlocks 块待复核",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                blocks.forEach { block ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        repeat(10) { slot ->
+                            val chapter = block.getOrNull(slot)
+                            val color = when {
+                                chapter == null -> Color.Transparent
+                                chapter.index in covered -> MaterialTheme.colorScheme.primary
+                                chapter.index == currentIndex -> MaterialTheme.colorScheme.secondary
+                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                            Box(
+                                Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(3.dp)).background(color),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            "每格代表一章；主色为已完成，次要色为当前章节，浅色为未完成。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ModelTab(
+    vm: KnowledgeDetailViewModel,
+    selection: com.booknext.app.ai.AiModelSelection,
+    mode: KnowledgeBuildMode,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("建库方式", style = MaterialTheme.typography.titleMedium)
+        KnowledgeBuildModeSelector(selection = mode, onSelect = vm::setMode)
+        Text("建库模型", style = MaterialTheme.typography.titleMedium)
+        AiModelSelector(
+            selection = selection,
+            onlineOptions = vm.onlineOptions(),
+            localOptions = vm.localOptions(),
+            onSelect = vm::setSelection,
+        )
+        Text(
+            if (selection.source == AiSource.LOCAL) {
+                "本机模型固定使用速度模式，逐章分步抽取后再合并。"
+            } else if (mode == KnowledgeBuildMode.SPEED) {
+                "速度模式适合在线小模型：每章分步调用，再合并去重。"
+            } else {
+                "效率模式适合 DeepSeek 等高能力模型，一次整批完成。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun CorrectionTab(
+    quality: KnowledgeQualityCounts,
+    onOpenReview: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("人物", quality.people, Modifier.weight(1f))
+            QualityStat("地点", quality.places, Modifier.weight(1f))
+            QualityStat("势力", quality.factions, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("物品", quality.items, Modifier.weight(1f))
+            QualityStat("事件", quality.events, Modifier.weight(1f))
+            QualityStat("疑似", quality.suspected, Modifier.weight(1f))
+        }
+        Button(onClick = onOpenReview, modifier = Modifier.fillMaxWidth()) {
+            Text("打开人物与知识纠错")
+        }
+    }
+}
+
+@Composable
+private fun QualityStat(label: String, value: Int, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(12.dp)) {
+            Text("$value", style = MaterialTheme.typography.headlineSmall)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun HistoryTab(events: List<KnowledgeRunEventEntity>) {
+    if (events.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("还没有运行记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(events, key = { it.id }) { event ->
+            Surface(shape = RoundedCornerShape(13.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Text(eventTitle(event.eventType), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        KnowledgeProgressFormat.friendlyError(event.message.ifBlank { event.pauseReason.orEmpty() }),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun statusText(status: String?, done: Int, total: Int, failedChapters: Int): String = when {
+    status == KnowledgeBuildStatus.RUNNING -> "建立中"
+    status == KnowledgeBuildStatus.PAUSED -> "已暂停"
+    status == KnowledgeBuildStatus.FAILED -> "整理失败"
+    failedChapters > 0 -> "已整理，仍有章节未完成"
+    total > 0 && done >= total -> "已整理完成"
+    status == null -> "未建立"
+    else -> "待继续"
+}
+
+private fun pauseText(reason: String): String = when (reason) {
+    KnowledgePauseReason.USER -> "用户暂停"
+    KnowledgePauseReason.BOOK_SWITCH -> "切换到另一本书"
+    KnowledgePauseReason.MODEL_SWITCH -> "切换模型或模式"
+    KnowledgePauseReason.INTERACTIVE -> "让路给即时问答"
+    KnowledgePauseReason.APP_RESTART -> "应用上次被中断"
+    else -> reason
+}
+
+private fun eventTitle(type: String): String = when (type) {
+    "started" -> "开始建立"
+    "resumed" -> "继续建立"
+    "paused" -> "任务暂停"
+    "failed" -> "任务失败"
+    "completed" -> "建立完成"
+    else -> type
+}

@@ -8,10 +8,12 @@ import com.booknext.app.data.local.db.KnowledgeBlockEntity
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeFactEntity
 import com.booknext.app.data.local.db.KnowledgeSearchSchema
+import com.booknext.app.ai.KnowledgeNamePolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,9 +39,12 @@ class KnowledgeSearchIndexer @Inject constructor(
     private val mutex = Mutex()
     private var connection: SQLiteConnection? = null
 
-    suspend fun replaceFacts(facts: List<KnowledgeFactEntity>) = replaceAll(
+    suspend fun replaceFacts(
+        facts: List<KnowledgeFactEntity>,
+        entityText: Map<String, String> = emptyMap(),
+    ) = replaceAll(
         facts.map {
-            Document(it.factId, it.bookId, it.chapterIndex, it.predicate, it.objectText)
+            Document(it.factId, it.bookId, it.chapterIndex, it.predicate, factText(it, entityText))
         },
     )
 
@@ -68,29 +73,64 @@ class KnowledgeSearchIndexer @Inject constructor(
     )
 
     suspend fun ensureSnapshotIndexed(snapshot: KnowledgeSnapshot) {
-        val count = runCatching {
+        val entityText = snapshot.entities.associate { entity ->
+            val aliases = snapshot.aliases
+                .filter { it.entityId == entity.entityId }
+                .filter { KnowledgeNamePolicy.usableAlias(it.aliasText) }
+                .map { it.aliasText }
+            entity.entityId to (listOf(entity.canonicalName) + aliases).distinct().joinToString(" ")
+        }
+        val documents = buildList {
+            addAll(snapshot.facts.map {
+                Document(it.factId, it.bookId, it.chapterIndex, it.predicate, factText(it, entityText))
+            })
+            val chapters = snapshot.eventSources.groupBy { it.eventId }
+                .mapValues { (_, sources) -> sources.minOf { it.chapterIndex } }
+            addAll(snapshot.events.map {
+                Document(
+                    docId = it.eventId,
+                    bookId = it.bookId,
+                    chapterIndex = chapters[it.eventId] ?: 0,
+                    title = it.title,
+                    body = listOf(it.description, it.cause, it.result)
+                        .filter { value -> value.isNotBlank() }
+                        .joinToString(" "),
+                )
+            })
+            addAll(snapshot.blocks.map {
+                Document(
+                    docId = it.blockId,
+                    bookId = it.bookId,
+                    chapterIndex = it.endChapter,
+                    title = "第${it.startChapter + 1}~${it.endChapter + 1}章",
+                    body = it.summary,
+                )
+            })
+        }.filter { document ->
+            KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}").isNotBlank()
+        }
+        val count = try {
             withConnection { c ->
                 c.prepare("SELECT COUNT(*) FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
                     statement.bindText(1, snapshot.scope.bookId)
                     if (statement.step()) statement.getInt(0) else 0
                 }
             }
-        }.getOrDefault(0)
-        if (count > 0) return
-        replaceFacts(snapshot.facts)
-        val chapters = snapshot.eventSources.groupBy { it.eventId }
-            .mapValues { (_, sources) -> sources.minOf { it.chapterIndex } }
-        replaceEvents(snapshot.events, chapters)
-        replaceAll(snapshot.blocks.map {
-            Document(
-                docId = it.blockId,
-                bookId = it.bookId,
-                chapterIndex = it.endChapter,
-                title = "第${it.startChapter + 1}~${it.endChapter + 1}章",
-                body = it.summary,
-            )
-        })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            0
+        }
+        if (count == documents.size) return
+        replaceDocuments(documents, deleteBookId = snapshot.scope.bookId)
     }
+
+    private fun factText(fact: KnowledgeFactEntity, entityText: Map<String, String>): String =
+        buildString {
+            append(fact.predicate).append(' ').append(fact.objectText)
+            fact.subjectEntityId?.let(entityText::get)?.let { append(' ').append(it) }
+            fact.objectEntityId?.let(entityText::get)?.let { append(' ').append(it) }
+        }
 
     suspend fun searchIds(
         bookId: String,
@@ -99,7 +139,7 @@ class KnowledgeSearchIndexer @Inject constructor(
         limit: Int,
     ): List<String> = withContext(Dispatchers.IO) {
         val match = KnowledgeSearchSchema.matchQuery(query) ?: return@withContext emptyList()
-        runCatching {
+        try {
             withConnection { c ->
                 c.prepare(
                     "SELECT docId FROM `${KnowledgeSearchSchema.TABLE}` " +
@@ -116,34 +156,52 @@ class KnowledgeSearchIndexer @Inject constructor(
                     }
                 }
             }
-        }.getOrDefault(emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emptyList()
+        }
     }
 
-    private suspend fun replaceAll(documents: List<Document>): Unit = withContext(Dispatchers.IO) {
+    private suspend fun replaceAll(documents: List<Document>): Unit =
+        replaceDocuments(documents, deleteBookId = null)
+
+    private suspend fun replaceDocuments(
+        documents: List<Document>,
+        deleteBookId: String?,
+    ): Unit = withContext(Dispatchers.IO) {
         val indexed = documents.mapNotNull { document ->
             val body = KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}")
             document.takeIf { body.isNotBlank() }?.copy(body = body)
         }
-        if (indexed.isEmpty()) return@withContext
-        runCatching {
+        if (indexed.isEmpty() && deleteBookId == null) return@withContext
+        try {
             withConnection { c ->
                 c.prepare("BEGIN IMMEDIATE").use { it.step() }
                 try {
-                    indexed.forEach { document ->
-                        c.prepare("DELETE FROM `${KnowledgeSearchSchema.TABLE}` WHERE docId=?").use {
-                            it.bindText(1, document.docId)
+                    if (deleteBookId != null) {
+                        c.prepare("DELETE FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use {
+                            it.bindText(1, deleteBookId)
                             it.step()
                         }
+                    }
+                    c.prepare("DELETE FROM `${KnowledgeSearchSchema.TABLE}` WHERE docId=?").use { delete ->
                         c.prepare(
                             "INSERT INTO `${KnowledgeSearchSchema.TABLE}` " +
                                 "(docId, bookId, chapterIndex, title, body) VALUES (?, ?, ?, ?, ?)",
-                        ).use {
-                            it.bindText(1, document.docId)
-                            it.bindText(2, document.bookId)
-                            it.bindLong(3, document.chapterIndex.toLong())
-                            it.bindText(4, document.title)
-                            it.bindText(5, document.body)
-                            it.step()
+                        ).use { insert ->
+                            indexed.forEach { document ->
+                                delete.bindText(1, document.docId)
+                                delete.step()
+                                delete.reset()
+                                insert.bindText(1, document.docId)
+                                insert.bindText(2, document.bookId)
+                                insert.bindLong(3, document.chapterIndex.toLong())
+                                insert.bindText(4, document.title)
+                                insert.bindText(5, document.body)
+                                insert.step()
+                                insert.reset()
+                            }
                         }
                     }
                     c.prepare("COMMIT").use { it.step() }
@@ -152,17 +210,32 @@ class KnowledgeSearchIndexer @Inject constructor(
                     throw t
                 }
             }
-        }.onFailure {
-            Log.e("BookNext", "知识 FTS5 索引写入失败，将回退内存检索", it)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e("BookNext", "知识 FTS5 索引写入失败，将回退内存检索", e)
         }
     }
 
     private suspend fun <T> withConnection(block: (SQLiteConnection) -> T): T = mutex.withLock {
         val c = connection ?: BundledSQLiteDriver().open(databaseFile.absolutePath).also { opened ->
-            ensureFtsSchema(opened)
-            connection = opened
+            try {
+                ensureFtsSchema(opened)
+                connection = opened
+            } catch (t: Throwable) {
+                runCatching { opened.close() }
+                throw t
+            }
         }
-        block(c)
+        try {
+            block(c)
+        } catch (t: Throwable) {
+            runCatching {
+                c.close()
+                connection = null
+            }
+            throw t
+        }
     }
 
     private fun ensureFtsSchema(connection: SQLiteConnection) {

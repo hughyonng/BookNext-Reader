@@ -553,7 +553,14 @@ class AssistantViewModel @Inject constructor(
         _setup.value = s.copy(testing = true, message = null)
         android.util.Log.i("BookNext", "三步配置提交：服务=${cfg.provider.id} 地址=${cfg.baseUrl} 模型=${cfg.model} 有Key=${cfg.hasKey}")
         viewModelScope.launch {
-            val r = client.test(AiClient.Target(cfg.baseUrl, settings.key(), cfg.model))
+            val r = client.test(
+                AiClient.Target(
+                    cfg.baseUrl,
+                    settings.key(),
+                    cfg.model,
+                    cfg.effectiveThinkingBody,
+                ),
+            )
             android.util.Log.i("BookNext", "三步配置结果：${r.ok} ${r.message}")
             settings.setConnected(r.ok)
             _setup.value = _setup.value.copy(testing = false, ok = r.ok, message = r.message)

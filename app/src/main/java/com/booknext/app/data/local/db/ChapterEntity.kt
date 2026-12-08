@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.Query
 import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
 
 /**
  * B1 新增：持久化的章节表。
@@ -37,6 +38,11 @@ data class ChapterEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+data class BookChapterCount(
+    val bookId: String,
+    val count: Int,
+)
+
 /** 这张表对应的 DDL，供迁移脚本和单元测试共用，避免 SQL 文本两处各写一份、容易对不上。 */
 object ChapterSchema {
     const val CREATE_TABLE =
@@ -60,6 +66,9 @@ interface ChapterDao {
 
     @Query("SELECT COUNT(*) FROM chapters WHERE bookId=:bookId")
     suspend fun countForBook(bookId: String): Int
+
+    @Query("SELECT bookId, COUNT(*) AS count FROM chapters GROUP BY bookId")
+    fun observeCounts(): Flow<List<BookChapterCount>>
 
     @Query("DELETE FROM chapters WHERE bookId=:bookId")
     suspend fun clearBook(bookId: String)

@@ -33,8 +33,9 @@ import androidx.room.RoomDatabase
         EventLinkEntity::class,
         KnowledgeBlockEntity::class,
         KnowledgeDependencyEntity::class,
+        KnowledgeLocalPassEntity::class,
     ],
-    version = 16,
+    version = 17,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -55,6 +56,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeEntityGraphDao(): KnowledgeEntityGraphDao
     abstract fun knowledgeEventGraphDao(): KnowledgeEventGraphDao
     abstract fun knowledgeDependencyDao(): KnowledgeDependencyDao
+    abstract fun knowledgeLocalPassDao(): KnowledgeLocalPassDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -223,6 +225,14 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 // FTS5 使用独立的 knowledge_search.db（BundledSQLiteDriver）；
                 // 主数据库只提升版本号，不依赖系统 SQLite 是否包含 FTS 模块。
+            }
+        }
+
+        /** v17：本地小模型逐章三遍抽取的断点缓存。只新增表，旧知识数据保持不变。 */
+        val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(KnowledgeLocalPassSchema.CREATE_TABLE)
+                KnowledgeLocalPassSchema.CREATE_INDICES.forEach { db.execSQL(it) }
             }
         }
     }

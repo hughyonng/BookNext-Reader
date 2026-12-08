@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -105,11 +106,14 @@ object KnowledgeBuildLevel {
 
 object KnowledgePauseReason {
     const val USER = "user"
+    const val BOOK_SWITCH = "book_switch"
     const val THERMAL = "thermal"
     const val NETWORK = "network"
     const val RATE_LIMIT = "rate_limit"
     const val CONTENT_FILTER = "content_filter"
     const val APP_RESTART = "app_restart"
+    const val MODEL_SWITCH = "model_switch"
+    const val INTERACTIVE = "interactive"
 }
 
 object KnowledgeRunEventType {
@@ -171,6 +175,9 @@ interface KnowledgeBuildStateDao {
     @Query("SELECT * FROM book_knowledge_state WHERE bookId=:bookId LIMIT 1")
     fun observeState(bookId: String): Flow<KnowledgeBuildStateEntity?>
 
+    @Query("SELECT * FROM book_knowledge_state ORDER BY updatedAt DESC")
+    fun observeAllStates(): Flow<List<KnowledgeBuildStateEntity>>
+
     @Query("SELECT * FROM book_knowledge_state WHERE status IN ('running','retry_wait') ORDER BY updatedAt DESC")
     suspend fun activeStates(): List<KnowledgeBuildStateEntity>
 
@@ -197,6 +204,16 @@ interface KnowledgeBuildStateDao {
 
     @Upsert
     suspend fun upsertIdentities(rows: List<ChapterIdentityEntity>)
+
+    /**
+     * 章节重排后，旧映射暂时仍占着 stableChapterId 和 chapterIndex 两个唯一键。
+     * 统一在事务内替换，避免逐行 upsert 时触发唯一键冲突。
+     */
+    @Transaction
+    suspend fun replaceIdentities(bookId: String, rows: List<ChapterIdentityEntity>) {
+        clearIdentities(bookId)
+        upsertIdentities(rows)
+    }
 
     @Query("SELECT * FROM chapter_identity_map WHERE bookId=:bookId ORDER BY chapterIndex")
     suspend fun identitiesFor(bookId: String): List<ChapterIdentityEntity>

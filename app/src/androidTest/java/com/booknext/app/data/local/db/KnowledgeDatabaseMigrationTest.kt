@@ -59,7 +59,44 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate16To17AddsLocalPassCheckpointWithoutTouchingKnowledge() {
+        helper.createDatabase(TEST_DB_16_17, 16).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_16_17,
+            17,
+            true,
+            AppDatabase.MIGRATION_16_17,
+        )
+        db.execSQL(
+            "INSERT INTO knowledge_local_passes " +
+                "(bookId, stableChapterId, chapterIndex, passIndex, contentHash, rawOutput, model, promptVersion, updatedAt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1",
+                "chapter-1",
+                0,
+                1,
+                "hash-1",
+                "<CH id=\"1\"><SUMMARY>摘要</SUMMARY></CH>",
+                "本机模型 · Test",
+                1,
+                1L,
+            ),
+        )
+        val count = db.query(
+            "SELECT COUNT(*) FROM knowledge_local_passes WHERE bookId=?",
+            arrayOf("book-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getInt(0)
+        }
+        assertEquals(1, count)
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
+        const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
     }
 }

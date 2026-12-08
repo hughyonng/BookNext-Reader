@@ -33,6 +33,14 @@ data class AiConfig(
     val localReady: Boolean = false,
     /** 选的本机模型名字，例如「Gemma 4 E4B」 */
     val localLabel: String = "",
+    /** 当前在线服务的知识库建库参数；null 以外的旧配置自动使用服务默认值 */
+    val knowledgeTuning: KnowledgeTuning = KnowledgeTuning.defaultsFor(provider),
+    /** 当前本机模型的知识库建库参数；按模型和实际上下文分别保存 */
+    val localKnowledgeTuning: KnowledgeTuning = KnowledgeTuning.defaultsForLocal(8_192),
+    /** 当前在线服务的思考模式与请求参数覆盖 */
+    val thinkingMode: AiThinkingMode = provider.defaultThinkingMode,
+    val thinkingEnabledBody: String = provider.thinkingEnabledBody,
+    val thinkingDisabledBody: String = provider.thinkingDisabledBody,
 ) {
     /** 在线服务配置齐不齐（不保证一定能连上） */
     val cloudUsable: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && (hasKey || !provider.needsKey)
@@ -40,6 +48,11 @@ data class AiConfig(
     /** 页面上选的那一类（在线 AI / 离线 AI）现在能不能用：在线看配置齐不齐，离线看模型下载好没有（第八批） */
     fun usable(src: AiSource): Boolean = if (src == AiSource.LOCAL) localReady else cloudUsable
     val effectiveTranslateModel: String get() = translateModel.ifBlank { model }
+    val effectiveThinkingBody: String
+        get() = when (thinkingMode) {
+            AiThinkingMode.ENABLED -> thinkingEnabledBody
+            AiThinkingMode.DISABLED -> thinkingDisabledBody
+        }.trim()
 
     /** 给用户看的「这一类用的是谁」，例如「硅基流动 · Qwen…」或「本机 Gemma 4 E4B」 */
     fun label(src: AiSource): String = if (src == AiSource.LOCAL) "本机 $localLabel" else "${provider.name} · $model"
@@ -57,7 +70,23 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val keys = ctx.getSharedPreferences(KEY_PREFS, Context.MODE_PRIVATE)
 
-    init { migrateOnline(); migrateEngines() }
+    init {
+        migrateOnline()
+        migrateEngines()
+        migrateLocalKnowledgeBasicMode()
+    }
+
+    /** 本地建库首轮改为“摘要+实体”基础模式，一次性收口旧的 1500/3596 大输出配置。 */
+    private fun migrateLocalKnowledgeBasicMode() {
+        if (prefs.getBoolean("local.knowledge.basic.v1", false)) return
+        val editor = prefs.edit()
+        com.booknext.app.localai.LocalModels.ALL.forEach { model ->
+            editor.putInt("local.${model.id}.knowledge.batch", 1)
+            editor.putInt("local.${model.id}.knowledge.output_per_chapter", 1_000)
+            editor.putInt("local.${model.id}.knowledge.output_limit", 1_600)
+        }
+        editor.putBoolean("local.knowledge.basic.v1", true).apply()
+    }
 
     /**
      * 一次性迁移（11-27，在线翻译加了微软翻译）：老用户升级后也默认用微软翻译；
@@ -95,19 +124,91 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     }
 
     /** 某个服务记住的设置（切换卡片时用） */
-    fun configFor(p: AiProvider): AiConfig = AiConfig(
-        provider = p,
-        // 空串要当成「没填过」，回退到服务默认值；否则模型名会显示成空白，连接测试却还能通过
-        baseUrl = AiStoredText.orDefault(prefs.getString("p.${p.id}.base", null), p.baseUrl),
-        model = AiStoredText.orDefault(prefs.getString("p.${p.id}.model", null), p.defaultModel),
-        translateModel = prefs.getString("p.${p.id}.tmodel", "") ?: "",
-        hasKey = keys.contains("k.${p.id}"),
-        connected = prefs.getBoolean("p.${p.id}.ok", false),
-        detail = prefs.getString("detail", "medium") ?: "medium",
-        customPrompt = prefs.getString("custom", "") ?: "",
-        localReady = localReadyIds().contains(com.booknext.app.localai.LocalModels.chosen(localModelId).id),
-        localLabel = com.booknext.app.localai.LocalModels.chosen(localModelId).label,
-    )
+    fun configFor(p: AiProvider): AiConfig {
+        val localModel = com.booknext.app.localai.LocalModels.chosen(localModelId)
+        val localContext = com.booknext.app.localai.LocalModels.effectiveContextTokens(
+            localModel,
+            qwenContextMode,
+        )
+        return AiConfig(
+            provider = p,
+            // 空串要当成「没填过」，回退到服务默认值；否则模型名会显示成空白，连接测试却还能通过
+            baseUrl = AiStoredText.orDefault(prefs.getString("p.${p.id}.base", null), p.baseUrl),
+            model = AiStoredText.orDefault(prefs.getString("p.${p.id}.model", null), p.defaultModel),
+            translateModel = prefs.getString("p.${p.id}.tmodel", "") ?: "",
+            hasKey = keys.contains("k.${p.id}"),
+            connected = prefs.getBoolean("p.${p.id}.ok", false),
+            detail = prefs.getString("detail", "medium") ?: "medium",
+            customPrompt = prefs.getString("custom", "") ?: "",
+            localReady = localReadyIds().contains(localModel.id),
+            localLabel = localModel.label,
+            knowledgeTuning = KnowledgeTuning(
+                blockChapters = prefs.getInt(
+                    "p.${p.id}.knowledge.block",
+                    p.knowledgeBlockChapters,
+                ),
+                batchChapters = prefs.getInt(
+                    "p.${p.id}.knowledge.batch",
+                    p.knowledgeBatchSize,
+                ),
+                inputCharLimit = prefs.getInt(
+                    "p.${p.id}.knowledge.input",
+                    p.knowledgeInputCharLimit,
+                ),
+                concurrency = prefs.getInt(
+                    "p.${p.id}.knowledge.concurrency",
+                    p.knowledgeConcurrency,
+                ),
+                outputTokensPerChapter = prefs.getInt(
+                    "p.${p.id}.knowledge.output_per_chapter",
+                    p.knowledgeOutputTokensPerChapter,
+                ),
+                outputTokenLimit = prefs.getInt(
+                    "p.${p.id}.knowledge.output_limit",
+                    p.knowledgeOutputTokenLimit,
+                ),
+            ).normalized(),
+            localKnowledgeTuning = localKnowledgeTuning(localModel.id, localContext),
+            thinkingMode = AiThinkingMode.of(
+                prefs.getString("p.${p.id}.thinking.mode", p.defaultThinkingMode.key),
+            ),
+            thinkingEnabledBody = prefs.getString(
+                "p.${p.id}.thinking.enabled",
+                p.thinkingEnabledBody,
+            ) ?: p.thinkingEnabledBody,
+            thinkingDisabledBody = prefs.getString(
+                "p.${p.id}.thinking.disabled",
+                p.thinkingDisabledBody,
+            ) ?: p.thinkingDisabledBody,
+        )
+    }
+
+    private fun localKnowledgeTuning(modelId: String, contextTokens: Int): KnowledgeTuning {
+        val defaults = KnowledgeTuning.defaultsForLocal(contextTokens)
+        return KnowledgeTuning(
+            blockChapters = prefs.getInt(
+                "local.$modelId.knowledge.block",
+                defaults.blockChapters,
+            ),
+            batchChapters = prefs.getInt(
+                "local.$modelId.knowledge.batch",
+                defaults.batchChapters,
+            ),
+            inputCharLimit = prefs.getInt(
+                "local.$modelId.knowledge.input",
+                defaults.inputCharLimit,
+            ),
+            concurrency = 1,
+            outputTokensPerChapter = prefs.getInt(
+                "local.$modelId.knowledge.output_per_chapter",
+                defaults.outputTokensPerChapter,
+            ),
+            outputTokenLimit = prefs.getInt(
+                "local.$modelId.knowledge.output_limit",
+                defaults.outputTokenLimit,
+            ),
+        ).normalizedForLocal(contextTokens)
+    }
 
     fun selectProvider(p: AiProvider) {
         prefs.edit().putString("provider", p.id).apply()
@@ -125,6 +226,179 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         if (changed) e.putBoolean("p.$id.ok", false)
         e.apply()
         _config.value = configFor(_config.value.provider)
+    }
+
+    /** 保存当前在线服务的知识库运行参数；不改变正在运行的任务。 */
+    fun setKnowledgeTuning(value: KnowledgeTuning) {
+        val id = _config.value.provider.id
+        val normalized = value.normalized()
+        prefs.edit()
+            .putInt("p.$id.knowledge.block", normalized.blockChapters)
+            .putInt("p.$id.knowledge.batch", normalized.batchChapters)
+            .putInt("p.$id.knowledge.input", normalized.inputCharLimit)
+            .putInt("p.$id.knowledge.concurrency", normalized.concurrency)
+            .putInt("p.$id.knowledge.output_per_chapter", normalized.outputTokensPerChapter)
+            .putInt("p.$id.knowledge.output_limit", normalized.outputTokenLimit)
+            .apply()
+        _config.value = _config.value.copy(knowledgeTuning = normalized)
+    }
+
+    /** 回到当前服务内置的安全默认值，并删除该服务的参数覆盖。 */
+    fun resetKnowledgeTuning() {
+        val id = _config.value.provider.id
+        prefs.edit()
+            .remove("p.$id.knowledge.block")
+            .remove("p.$id.knowledge.batch")
+            .remove("p.$id.knowledge.input")
+            .remove("p.$id.knowledge.concurrency")
+            .remove("p.$id.knowledge.output_per_chapter")
+            .remove("p.$id.knowledge.output_limit")
+            .apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    /** 保存当前本机模型的知识库参数；上下文或模型变化时会再次自动限幅。 */
+    fun setLocalKnowledgeTuning(value: KnowledgeTuning) {
+        val model = com.booknext.app.localai.LocalModels.chosen(localModelId)
+        val context = com.booknext.app.localai.LocalModels.effectiveContextTokens(model, qwenContextMode)
+        val normalized = value.normalizedForLocal(context)
+        prefs.edit()
+            .putInt("local.${model.id}.knowledge.block", normalized.blockChapters)
+            .putInt("local.${model.id}.knowledge.batch", normalized.batchChapters)
+            .putInt("local.${model.id}.knowledge.input", normalized.inputCharLimit)
+            .putInt("local.${model.id}.knowledge.output_per_chapter", normalized.outputTokensPerChapter)
+            .putInt("local.${model.id}.knowledge.output_limit", normalized.outputTokenLimit)
+            .apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    /** 恢复当前本机模型随上下文自动计算的默认参数。 */
+    fun resetLocalKnowledgeTuning() {
+        val model = com.booknext.app.localai.LocalModels.chosen(localModelId)
+        prefs.edit()
+            .remove("local.${model.id}.knowledge.block")
+            .remove("local.${model.id}.knowledge.batch")
+            .remove("local.${model.id}.knowledge.input")
+            .remove("local.${model.id}.knowledge.concurrency")
+            .remove("local.${model.id}.knowledge.output_per_chapter")
+            .remove("local.${model.id}.knowledge.output_limit")
+            .apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    fun setThinkingMode(value: AiThinkingMode) {
+        val id = _config.value.provider.id
+        prefs.edit().putString("p.$id.thinking.mode", value.key).apply()
+        _config.value = _config.value.copy(thinkingMode = value)
+    }
+
+    fun setThinkingBody(mode: AiThinkingMode, body: String) {
+        val id = _config.value.provider.id
+        val normalized = body.trim()
+        prefs.edit()
+            .putString(
+                when (mode) {
+                    AiThinkingMode.ENABLED -> "p.$id.thinking.enabled"
+                    AiThinkingMode.DISABLED -> "p.$id.thinking.disabled"
+                },
+                normalized,
+            )
+            .apply()
+        _config.value = when (mode) {
+            AiThinkingMode.ENABLED -> _config.value.copy(thinkingEnabledBody = normalized)
+            AiThinkingMode.DISABLED -> _config.value.copy(thinkingDisabledBody = normalized)
+        }
+    }
+
+    fun resetThinkingSettings() {
+        val id = _config.value.provider.id
+        prefs.edit()
+            .remove("p.$id.thinking.mode")
+            .remove("p.$id.thinking.enabled")
+            .remove("p.$id.thinking.disabled")
+            .apply()
+        _config.value = configFor(_config.value.provider)
+    }
+
+    /** 页面级模型选择：设置页只负责配置，页面自己决定使用哪一个。 */
+    fun modelSelection(surface: AiSurface): AiModelSelection {
+        val fallback = defaultModelSelection(surface)
+        return AiModelSelection.parse(prefs.getString("surface.${surface.key}.model", null), fallback)
+    }
+
+    fun setModelSelection(surface: AiSurface, value: AiModelSelection) {
+        prefs.edit().putString("surface.${surface.key}.model", value.key).apply()
+    }
+
+    fun knowledgeBuildMode(): KnowledgeBuildMode =
+        KnowledgeBuildMode.parse(prefs.getString("knowledge.build.mode", null))
+
+    fun setKnowledgeBuildMode(value: KnowledgeBuildMode) {
+        prefs.edit().putString("knowledge.build.mode", value.key).apply()
+    }
+
+    fun knowledgeTarget(bookId: String): KnowledgeCoverageTarget? =
+        prefs.getString("knowledge.target.${bookId}", null)?.let { value ->
+            KnowledgeCoverageTarget.entries.firstOrNull { it.name == value }
+        }
+
+    fun setKnowledgeTarget(bookId: String, target: KnowledgeCoverageTarget) {
+        prefs.edit().putString("knowledge.target.${bookId}", target.name).apply()
+    }
+
+    fun onlineModelOptions(): List<AiModelOption> = allProviders().mapNotNull { provider ->
+        val config = configFor(provider)
+        if (config.baseUrl.isBlank() || config.model.isBlank()) return@mapNotNull null
+        AiModelOption(
+            selection = AiModelSelection(
+                source = AiSource.CLOUD,
+                providerId = provider.id,
+                model = config.model,
+            ),
+            label = "${provider.name} · ${config.model}",
+            shortLabel = provider.name,
+            available = config.cloudUsable,
+            unavailableReason = if (config.cloudUsable) "" else "还没有配置 Key",
+        )
+    }
+
+    fun localModelOptions(): List<AiModelOption> {
+        val ready = localReadyIds()
+        return com.booknext.app.localai.LocalModels.ALL.map { model ->
+            val available = model.id in ready && com.booknext.app.localai.LocalModels.usable(model)
+            AiModelOption(
+                selection = AiModelSelection(
+                    source = AiSource.LOCAL,
+                    localModelId = model.id,
+                ),
+                label = model.label,
+                shortLabel = model.label,
+                available = available,
+                unavailableReason = if (available) "" else "还没有下载这个模型",
+            )
+        }
+    }
+
+    fun providerById(id: String): AiProvider? = allProviders().firstOrNull { it.id == id }
+
+    private fun allProviders(): List<AiProvider> {
+        val custom = _customProviders.value
+        return (AiProviders.ALL.filter { it.id != AiProviders.CUSTOM.id } + custom).distinctBy { it.id }
+    }
+
+    private fun defaultModelSelection(surface: AiSurface): AiModelSelection {
+        val onlineProvider = providerById(prefs.getString("provider", null) ?: "")
+            ?: AiProviders.SILICONFLOW
+        val onlineConfig = configFor(onlineProvider)
+        val localModel = com.booknext.app.localai.LocalModels.chosen(localModelId)
+        val localReady = localModel.id in localReadyIds()
+        val preferLocal = surface == AiSurface.KNOWLEDGE && localReady
+        return AiModelSelection(
+            source = if (preferLocal) AiSource.LOCAL else AiSource.CLOUD,
+            providerId = onlineProvider.id,
+            model = onlineConfig.model,
+            localModelId = localModel.id,
+        )
     }
 
     // ── 自定义服务：支持新增很多个（原来只有一个 custom 槛位，新填的会把上一个顶掉）──
@@ -355,7 +629,10 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
     /** Qwen3.5 的上下文大小：默认标准 4096，在设置里可主动切换到大上下文 8192（A0 第②步摸底新增）。 */
     var qwenContextMode: com.booknext.app.localai.QwenContextMode
         get() = com.booknext.app.localai.QwenContextMode.of(prefs.getString("local.qwen_ctx", null))
-        set(v) { prefs.edit().putString("local.qwen_ctx", v.key).apply() }
+        set(v) {
+            prefs.edit().putString("local.qwen_ctx", v.key).apply()
+            _config.value = configFor(_config.value.provider)
+        }
 
     /** 「用其他应用」里固定到前面的 App（组件名） */
     var pinnedApps: List<String>

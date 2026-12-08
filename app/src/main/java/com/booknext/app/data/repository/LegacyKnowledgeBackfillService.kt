@@ -34,15 +34,24 @@ class LegacyKnowledgeBackfillService @Inject constructor(
         if (stateDao.eventCount(bookId, KnowledgeRunEventType.LEGACY_BACKFILLED) > 0) return
 
         val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
+        val v2CoveredChapters = eventDao.factsVisibleAt(bookId, Int.MAX_VALUE)
+            .asSequence()
+            .filter { it.factType == "SUMMARY" && it.knowledgeType != KnowledgeType.LEGACY_UNVERIFIED.name }
+            .map { it.chapterIndex }
+            .toSet()
         val summaries = legacy.summariesFor(bookId)
+            .filter { legacyChapterAllowed(it.chapterIndex, v2CoveredChapters) }
         val characters = legacy.rawCharactersFor(bookId)
+            .filter { legacyChapterAllowed(it.chapterIndex, v2CoveredChapters) }
         val places = legacy.rawPlacesFor(bookId)
-        if (identities.isEmpty() || (summaries.isEmpty() && characters.isEmpty() && places.isEmpty())) return
+            .filter { legacyChapterAllowed(it.chapterIndex, v2CoveredChapters) }
 
         // 若上次回填中途被杀，重跑前清空 legacy 写入的提及，避免重复；事实和实体使用稳定 ID，可幂等 upsert。
         entityDao.clearLegacyMentions(bookId)
         entityDao.clearLegacyAliases(bookId)
         entityDao.clearLegacyEntities(bookId)
+        eventDao.clearLegacyFacts(bookId)
+        if (identities.isEmpty() || (summaries.isEmpty() && characters.isEmpty() && places.isEmpty())) return
 
         val facts = ArrayList<KnowledgeFactEntity>()
         val mentions = ArrayList<ChapterEntityMentionEntity>()
@@ -174,3 +183,7 @@ class LegacyKnowledgeBackfillService @Inject constructor(
     private fun normalizeAlias(name: String): String =
         ChapterIdentityPlanner.normalizeForIdentity(name)
 }
+
+/** 旧版回填只能补 V2 尚未覆盖的章节，避免在暂停恢复时把 V2 镜像重新导入。 */
+internal fun legacyChapterAllowed(chapterIndex: Int, v2CoveredChapters: Set<Int>): Boolean =
+    chapterIndex !in v2CoveredChapters

@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
@@ -44,6 +45,8 @@ import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.data.local.db.BookDao
 import com.booknext.app.data.local.db.BookEntity
+import com.booknext.app.data.local.db.KnowledgeBuildStateDao
+import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.ui.common.AppListRow
 import com.booknext.app.ui.common.AppSectionCard
 import com.booknext.app.ui.common.AppSectionTitle
@@ -53,16 +56,40 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+
+data class KnowledgeToolsSummary(
+    val totalBooks: Int = 0,
+    val activeBooks: Int = 0,
+    val completedBooks: Int = 0,
+    val doneChapters: Int = 0,
+    val totalChapters: Int = 0,
+) {
+    val fraction: Float get() = if (totalChapters <= 0) 0f else (doneChapters.toFloat() / totalChapters).coerceIn(0f, 1f)
+}
 
 @HiltViewModel
 class ReaderToolsViewModel @Inject constructor(
     settings: AiSettings,
     bookDao: BookDao,
+    knowledgeStateDao: KnowledgeBuildStateDao,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     val recentBooks: StateFlow<List<BookEntity>> = bookDao.observeRecentlyRead()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val knowledgeSummary: StateFlow<KnowledgeToolsSummary> = combine(
+        bookDao.observeAll(),
+        knowledgeStateDao.observeAllStates(),
+    ) { books, states ->
+        KnowledgeToolsSummary(
+            totalBooks = books.size,
+            activeBooks = states.count { it.status == KnowledgeBuildStatus.RUNNING || it.status == KnowledgeBuildStatus.RETRY_WAIT },
+            completedBooks = states.count { it.status == KnowledgeBuildStatus.COMPLETED },
+            doneChapters = states.sumOf { it.doneChapters },
+            totalChapters = states.sumOf { it.totalChapters },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), KnowledgeToolsSummary())
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,10 +97,12 @@ class ReaderToolsViewModel @Inject constructor(
 fun ReaderToolsScreen(
     onOpenBook: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenKnowledge: () -> Unit,
     vm: ReaderToolsViewModel = hiltViewModel(),
 ) {
     val config by vm.config.collectAsState()
     val recent by vm.recentBooks.collectAsState()
+    val knowledge by vm.knowledgeSummary.collectAsState()
     val latest = recent.firstOrNull()
 
     Scaffold(
@@ -98,6 +127,8 @@ fun ReaderToolsScreen(
             verticalArrangement = Arrangement.spacedBy(AppUi.CardGap),
         ) {
             AssistantStatus(config)
+
+            KnowledgeCenterEntry(knowledge, onOpenKnowledge)
 
             AppSectionTitle("常用工具")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -156,6 +187,55 @@ fun ReaderToolsScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeCenterEntry(
+    summary: KnowledgeToolsSummary,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+        Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.LibraryBooks,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(9.dp))
+                Text("知识库中心", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "进入知识库中心",
+                )
+            }
+            Text(
+                when {
+                    summary.totalBooks == 0 -> "还没有可整理的书籍"
+                    summary.activeBooks > 0 -> "${summary.activeBooks} 本正在整理"
+                    else -> "${summary.totalBooks} 本书可管理"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { summary.fraction },
+                modifier = Modifier.fillMaxWidth().height(5.dp),
+            )
+            Text(
+                if (summary.totalChapters > 0) {
+                    "已完成 ${summary.doneChapters}/${summary.totalChapters} 章 · 已完成知识库 ${summary.completedBooks} 本"
+                } else {
+                    "查看进度、失败章节、模型与纠错记录"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
         }
     }
 }

@@ -12,7 +12,14 @@ enum class KnowledgeEntityType { PERSON, PLACE, FACTION, ITEM }
 
 enum class KnowledgeConfidence { HIGH, MEDIUM, LOW }
 
-enum class KnowledgeType { EXPLICIT, INFERRED, UNCERTAIN, CONTRADICTED, LEGACY_UNVERIFIED }
+enum class KnowledgeType {
+    EXPLICIT,
+    INFERRED,
+    UNCERTAIN,
+    CONTRADICTED,
+    LOCAL_FALLBACK,
+    LEGACY_UNVERIFIED,
+}
 
 enum class EntityMentionStatus { PENDING, RESOLVED, SUSPECTED, FAILED }
 
@@ -212,7 +219,13 @@ interface KnowledgeEntityGraphDao {
     @Upsert
     suspend fun upsertEvidenceAll(evidence: List<KnowledgeEvidenceEntity>)
 
-    @Query("SELECT * FROM canonical_entities WHERE bookId=:bookId AND firstSeenChapterIndex<=:maxVisibleChapter ORDER BY canonicalName")
+    @Query(
+        "SELECT * FROM canonical_entities e WHERE e.bookId=:bookId AND (" +
+            "e.firstSeenChapterIndex<=:maxVisibleChapter OR " +
+            "EXISTS (SELECT 1 FROM entity_aliases a WHERE a.entityId=e.entityId AND a.firstSeenChapterIndex<=:maxVisibleChapter) OR " +
+            "EXISTS (SELECT 1 FROM chapter_entity_mentions m WHERE m.entityId=e.entityId AND m.chapterIndex<=:maxVisibleChapter)" +
+            ") ORDER BY e.canonicalName",
+    )
     suspend fun entitiesVisibleAt(bookId: String, maxVisibleChapter: Int): List<CanonicalEntityEntity>
 
     @Query(

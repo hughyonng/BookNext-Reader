@@ -63,6 +63,23 @@ class ChapterIdentityPlannerTest {
         )
     }
 
+    @Test
+    fun titleInheritanceComparesNormalizedCharacterCounts() {
+        val old = planOnce(
+            listOf(BookChapter(0, "第一章 开端", "旧正文，" + "甲".repeat(20))),
+            "stable",
+        )
+        val revised = ChapterIdentityPlanner.plan(
+            "b",
+            old,
+            listOf(BookChapter(0, "第一章 开端", "旧正文" + "甲".repeat(20))),
+            newId = { "new" },
+            now = 2L,
+        )
+        assertEquals("stable-0", revised.single().stableChapterId)
+        assertEquals(23, revised.single().normalizedCharCount)
+    }
+
     private fun planOnce(source: List<BookChapter>, prefix: String): List<ChapterIdentityEntity> {
         var seq = 0
         return ChapterIdentityPlanner.plan(

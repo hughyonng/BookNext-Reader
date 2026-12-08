@@ -7,6 +7,7 @@ import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
 
 @Entity(
     tableName = "chapter_facts",
@@ -185,11 +186,52 @@ interface KnowledgeEventGraphDao {
     @Query("SELECT * FROM chapter_facts WHERE bookId=:bookId AND chapterIndex<=:maxVisibleChapter ORDER BY chapterIndex")
     suspend fun factsVisibleAt(bookId: String, maxVisibleChapter: Int): List<KnowledgeFactEntity>
 
+    @Query(
+        "SELECT DISTINCT chapterIndex FROM chapter_facts " +
+            "WHERE bookId=:bookId AND factType='SUMMARY' " +
+            "AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK') " +
+            "ORDER BY chapterIndex",
+    )
+    fun observeV2SummaryChapterIndices(bookId: String): Flow<List<Int>>
+
+    @Query(
+        "SELECT DISTINCT chapterIndex FROM chapter_facts " +
+            "WHERE bookId=:bookId AND (" +
+            "(factType='SUMMARY' AND knowledgeType!='LEGACY_UNVERIFIED') OR " +
+            "factType='LEGACY_SUMMARY'" +
+            ") ORDER BY chapterIndex",
+    )
+    fun observeBasicSummaryChapterIndices(bookId: String): Flow<List<Int>>
+
+    @Query(
+        "SELECT DISTINCT chapterIndex FROM chapter_facts " +
+            "WHERE bookId=:bookId AND factType='SUMMARY' " +
+            "AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK') " +
+            "ORDER BY chapterIndex",
+    )
+    suspend fun fullV2SummaryChapterIndices(bookId: String): List<Int>
+
+    @Query(
+        "SELECT COUNT(DISTINCT chapterIndex) FROM chapter_facts " +
+            "WHERE bookId=:bookId AND factType='SUMMARY' " +
+            "AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK')",
+    )
+    suspend fun v2SummaryChapterCount(bookId: String): Int
+
+    @Query(
+        "SELECT * FROM chapter_facts WHERE bookId=:bookId AND chapterIndex BETWEEN :startChapter AND :endChapter " +
+            "AND factType='SUMMARY' AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK') " +
+            "ORDER BY chapterIndex",
+    )
+    suspend fun v2SummaryFactsInRange(bookId: String, startChapter: Int, endChapter: Int): List<KnowledgeFactEntity>
+
     @Query("SELECT * FROM chapter_facts WHERE bookId=:bookId AND factId=:factId LIMIT 1")
     suspend fun fact(bookId: String, factId: String): KnowledgeFactEntity?
 
     @Query(
-        "SELECT e.* FROM knowledge_events e WHERE e.bookId=:bookId AND NOT EXISTS (" +
+        "SELECT e.* FROM knowledge_events e WHERE e.bookId=:bookId " +
+            "AND EXISTS (SELECT 1 FROM event_sources own WHERE own.eventId=e.eventId) " +
+            "AND NOT EXISTS (" +
             "SELECT 1 FROM event_sources s WHERE s.eventId=e.eventId AND s.chapterIndex>:maxVisibleChapter) " +
             "ORDER BY e.updatedAt",
     )
@@ -206,6 +248,9 @@ interface KnowledgeEventGraphDao {
 
     @Query("DELETE FROM chapter_facts WHERE bookId=:bookId")
     suspend fun clearFacts(bookId: String)
+
+    @Query("DELETE FROM chapter_facts WHERE bookId=:bookId AND knowledgeType='LEGACY_UNVERIFIED'")
+    suspend fun clearLegacyFacts(bookId: String)
 
     @Query("DELETE FROM knowledge_events WHERE bookId=:bookId")
     suspend fun clearEvents(bookId: String)

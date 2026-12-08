@@ -24,6 +24,8 @@ object ChapterIdentityPlanner {
         val fresh = chapters.sortedBy { it.index }
         val normalized = fresh.map { normalizeForIdentity(it.text) }
         val hashes = normalized.map { sha256(it) }
+        val oldTitleKeys = old.map { normalizeTitle(it.title) }
+        val newTitleKeys = fresh.map { normalizeTitle(it.title) }
 
         val exact = exactHashAlignment(old, hashes)
         val usedOld = exact.values.map { it.chapterIndex }.toMutableSet()
@@ -36,8 +38,9 @@ object ChapterIdentityPlanner {
             charCursor += body.length.toLong()
             val inherited = exact[newIndex] ?: compatibleTitleCandidate(
                 old = old,
-                fresh = fresh,
-                newIndex = newIndex,
+                oldTitleKeys = oldTitleKeys,
+                newTitleKey = newTitleKeys[newIndex],
+                newCharCount = body.length,
                 usedOld = usedOld,
             )
             if (inherited != null) usedOld += inherited.chapterIndex
@@ -137,19 +140,18 @@ object ChapterIdentityPlanner {
      */
     private fun compatibleTitleCandidate(
         old: List<ChapterIdentityEntity>,
-        fresh: List<BookChapter>,
-        newIndex: Int,
+        oldTitleKeys: List<String>,
+        newTitleKey: String,
+        newCharCount: Int,
         usedOld: Set<Int>,
     ): ChapterIdentityEntity? {
-        val chapter = fresh[newIndex]
-        val title = normalizeTitle(chapter.title)
-        if (title.isBlank()) return null
-        val newChars = chapter.text.length.coerceAtLeast(1)
-        val candidates = old.filter {
-            it.chapterIndex !in usedOld &&
-                normalizeTitle(it.title) == title &&
-                it.normalizedCharCount > 0 &&
-                newChars.toDouble() / it.normalizedCharCount in MIN_LENGTH_RATIO..MAX_LENGTH_RATIO
+        if (newTitleKey.isBlank()) return null
+        val newChars = newCharCount.coerceAtLeast(1)
+        val candidates = old.filterIndexed { index, entity ->
+            entity.chapterIndex !in usedOld &&
+                oldTitleKeys[index] == newTitleKey &&
+                entity.normalizedCharCount > 0 &&
+                newChars.toDouble() / entity.normalizedCharCount in MIN_LENGTH_RATIO..MAX_LENGTH_RATIO
         }
         if (candidates.size != 1) return null
         return candidates.first()
@@ -162,7 +164,7 @@ object ChapterIdentityPlanner {
             .replace(Regex("\\s+"), "")
             .lowercase()
 
-    private const val MAX_LCS_CELLS = 25_000_000
+    private const val MAX_LCS_CELLS = 4_000_000
     private const val MIN_LENGTH_RATIO = 0.85
     private const val MAX_LENGTH_RATIO = 1.18
 }

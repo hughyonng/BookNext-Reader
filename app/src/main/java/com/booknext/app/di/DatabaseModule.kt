@@ -17,6 +17,7 @@ import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeEntityGraphDao
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
+import com.booknext.app.data.local.db.KnowledgeLocalPassDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
@@ -60,6 +61,7 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_13_14,
                 AppDatabase.MIGRATION_14_15,
                 AppDatabase.MIGRATION_15_16,
+                AppDatabase.MIGRATION_16_17,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
@@ -85,6 +87,7 @@ object DatabaseModule {
     @Provides fun provideKnowledgeEntityGraphDao(db: AppDatabase): KnowledgeEntityGraphDao = db.knowledgeEntityGraphDao()
     @Provides fun provideKnowledgeEventGraphDao(db: AppDatabase): KnowledgeEventGraphDao = db.knowledgeEventGraphDao()
     @Provides fun provideKnowledgeDependencyDao(db: AppDatabase): KnowledgeDependencyDao = db.knowledgeDependencyDao()
+    @Provides fun provideKnowledgeLocalPassDao(db: AppDatabase): KnowledgeLocalPassDao = db.knowledgeLocalPassDao()
 
     // ── Prefs ──────────────────────────────────────────
 

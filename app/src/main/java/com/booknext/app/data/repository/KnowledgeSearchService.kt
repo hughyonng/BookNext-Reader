@@ -1,11 +1,16 @@
 package com.booknext.app.data.repository
 
-import com.booknext.app.ai.BookCorpus
 import com.booknext.app.ai.KnowledgeCite
+import com.booknext.app.ai.KnowledgeNamePolicy
 import com.booknext.app.data.local.db.KnowledgeBlockEntity
+import com.booknext.app.data.local.db.KnowledgeBlockStatus
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeFactEntity
 import com.booknext.app.data.local.db.KnowledgeType
+import com.booknext.app.data.local.db.KnowledgeTokenizer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,60 +48,20 @@ class KnowledgeSearchService @Inject constructor(
         snapshot: KnowledgeSnapshot,
         query: String,
         limit: Int = 8,
-    ): List<KnowledgeSearchHit> {
-        if (query.isBlank()) return emptyList()
-        val expanded = expandAliases(snapshot, query)
-        val qTokens = BookCorpus.tokens(expanded).distinct()
-        if (qTokens.isEmpty()) return emptyList()
-        runCatching { indexer.ensureSnapshotIndexed(snapshot) }
-        val hits = ArrayList<KnowledgeSearchHit>()
-
-        snapshot.facts
-            .filter { it.knowledgeType != KnowledgeType.CONTRADICTED.name }
-            .forEach { fact ->
-                val score = score(qTokens, "${fact.predicate} ${fact.objectText}")
-                if (score > 0) hits += KnowledgeSearchHit(
-                    kind = "fact:${fact.factType}",
-                    id = fact.factId,
-                    startChapter = fact.chapterIndex,
-                    endChapter = fact.chapterIndex,
-                    evidenceId = fact.evidenceId,
-                    quote = snapshot.evidence.firstOrNull { it.evidenceId == fact.evidenceId }?.quoteText.orEmpty(),
-                    text = fact.objectText,
-                    score = score,
-                )
-            }
-        snapshot.events.forEach { event ->
-            val score = score(qTokens, "${event.title} ${event.description} ${event.cause} ${event.result}")
-            if (score > 0) {
-                val sources = snapshot.eventSources.filter { it.eventId == event.eventId }
-                val firstSource = sources.minByOrNull { it.sequence }
-                hits += KnowledgeSearchHit(
-                    kind = "event",
-                    id = event.eventId,
-                    startChapter = sources.minOfOrNull { it.chapterIndex } ?: 0,
-                    endChapter = sources.maxOfOrNull { it.chapterIndex } ?: 0,
-                    evidenceId = firstSource?.evidenceId,
-                    quote = snapshot.evidence.firstOrNull { it.evidenceId == firstSource?.evidenceId }?.quoteText.orEmpty(),
-                    text = listOf(event.title, event.description, event.result).filter { it.isNotBlank() }.joinToString(" "),
-                    score = score,
-                )
-            }
+    ): List<KnowledgeSearchHit> = withContext(Dispatchers.Default) {
+        if (query.isBlank()) return@withContext emptyList()
+        val expansionTerms = expandAliases(snapshot, query)
+        val expanded = expansionTerms.joinToString(" ")
+        val qTokens = expansionTerms.flatMap(KnowledgeTokenizer::tokens).distinct()
+        if (qTokens.isEmpty()) return@withContext emptyList()
+        try {
+            indexer.ensureSnapshotIndexed(snapshot)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // 内存快照检索仍可使用。
         }
-        snapshot.blocks.forEach { block: KnowledgeBlockEntity ->
-            val score = score(qTokens, block.summary)
-            if (score > 0) hits += KnowledgeSearchHit(
-                kind = "block",
-                id = block.blockId,
-                startChapter = block.startChapter,
-                endChapter = block.endChapter,
-                evidenceId = null,
-                quote = "",
-                text = block.summary,
-                score = score,
-            )
-        }
-        val ftsOrder = runCatching {
+        val ftsIds = try {
             indexer.searchIds(
                 bookId = snapshot.scope.bookId,
                 maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
@@ -107,27 +72,111 @@ class KnowledgeSearchService @Inject constructor(
                 query = expanded,
                 limit = limit * 4,
             )
-        }.getOrDefault(emptyList()).withIndex().associate { it.value to it.index }
-        return hits.sortedWith(
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val ftsOrder = ftsIds.withIndex().associate { it.value to it.index }
+        val recall = ftsOrder.keys
+        val hits = ArrayList<KnowledgeSearchHit>()
+        val aliasesByEntity = snapshot.aliases.groupBy { it.entityId }
+        val evidenceById = snapshot.evidence.associateBy { it.evidenceId }
+        val participantsByEvent = snapshot.eventParticipants.groupBy { it.eventId }
+        val sourcesByEvent = snapshot.eventSources.groupBy { it.eventId }
+        val entityText = snapshot.entities.associate { entity ->
+            val aliases = aliasesByEntity[entity.entityId].orEmpty().map { it.aliasText }
+            entity.entityId to (listOf(entity.canonicalName) + aliases).distinct().joinToString(" ")
+        }
+
+        snapshot.facts
+            .filter { it.knowledgeType != KnowledgeType.CONTRADICTED.name }
+            .filter { recall.isEmpty() || it.factId in recall }
+            .forEach { fact ->
+                val searchable = buildString {
+                    append(fact.predicate).append(' ').append(fact.objectText)
+                    fact.subjectEntityId?.let(entityText::get)?.let { append(' ').append(it) }
+                    fact.objectEntityId?.let(entityText::get)?.let { append(' ').append(it) }
+                }
+                val score = score(qTokens, searchable)
+                if (score > 0) hits += KnowledgeSearchHit(
+                    kind = "fact:${fact.factType}",
+                    id = fact.factId,
+                    startChapter = fact.chapterIndex,
+                    endChapter = fact.chapterIndex,
+                    evidenceId = fact.evidenceId,
+                    quote = fact.evidenceId?.let(evidenceById::get)?.quoteText.orEmpty(),
+                    text = fact.objectText,
+                    score = score,
+                )
+            }
+        snapshot.events.filter { recall.isEmpty() || it.eventId in recall }.forEach { event ->
+            val participants = participantsByEvent[event.eventId].orEmpty()
+                .mapNotNull { entityText[it.entityId] }
+                .joinToString(" ")
+            val score = score(
+                qTokens,
+                "${event.title} ${event.description} ${event.cause} ${event.result} $participants",
+            )
+            if (score > 0) {
+                val sources = sourcesByEvent[event.eventId].orEmpty()
+                val firstSource = sources.minByOrNull { it.sequence }
+                hits += KnowledgeSearchHit(
+                    kind = "event",
+                    id = event.eventId,
+                    startChapter = sources.minOfOrNull { it.chapterIndex } ?: 0,
+                    endChapter = sources.maxOfOrNull { it.chapterIndex } ?: 0,
+                    evidenceId = firstSource?.evidenceId,
+                    quote = firstSource?.evidenceId?.let(evidenceById::get)?.quoteText.orEmpty(),
+                    text = listOf(event.title, event.description, event.result).filter { it.isNotBlank() }.joinToString(" "),
+                    score = score,
+                )
+            }
+        }
+        snapshot.blocks.filter { recall.isEmpty() || it.blockId in recall }.forEach { block: KnowledgeBlockEntity ->
+            val score = score(qTokens, block.summary)
+            if (score > 0) hits += KnowledgeSearchHit(
+                kind = "block",
+                id = block.blockId,
+                startChapter = block.startChapter,
+                endChapter = block.endChapter,
+                evidenceId = null,
+                quote = "",
+                text = if (block.status == KnowledgeBlockStatus.STALE.name) {
+                    "（此阶段摘要可能过期，正在等待后台重建）${block.summary}"
+                } else {
+                    block.summary
+                },
+                score = score,
+            )
+        }
+        hits.sortedWith(
             compareBy<KnowledgeSearchHit> { ftsOrder[it.id] ?: Int.MAX_VALUE }
                 .thenByDescending { it.score }
                 .thenBy { it.chapterIndex },
         ).take(limit)
     }
 
-    private fun expandAliases(snapshot: KnowledgeSnapshot, query: String): String {
-        val normalized = query.lowercase()
+    private fun expandAliases(snapshot: KnowledgeSnapshot, query: String): List<String> {
+        val queryTokens = KnowledgeTokenizer.tokens(query).toSet()
         val aliases = snapshot.aliases
-            .filter { it.aliasText.isNotBlank() && normalized.contains(it.aliasText.lowercase()) }
+            .filter { alias ->
+                if (!KnowledgeNamePolicy.usableAlias(alias.aliasText)) return@filter false
+                if (query.contains(alias.aliasText, ignoreCase = true)) return@filter true
+                val aliasTokens = KnowledgeTokenizer.tokens(alias.aliasText)
+                aliasTokens.size >= 2 &&
+                    aliasTokens.count { it in queryTokens } * 2 >= aliasTokens.size
+            }
             .map { it.entityId }
             .toSet()
-        if (aliases.isEmpty()) return query
+        if (aliases.isEmpty()) return listOf(query)
         val names = snapshot.entities.filter { it.entityId in aliases }.map { it.canonicalName }
-        return (listOf(query) + names).joinToString(" ")
+        val visibleAliases = snapshot.aliases.filter { it.entityId in aliases }.map { it.aliasText }
+        return (listOf(query) + names + visibleAliases).filter { it.isNotBlank() }.distinct()
     }
 
     private fun score(queryTokens: List<String>, text: String): Double {
-        val textTokens = BookCorpus.tokens(text).toSet()
+        val textTokens = KnowledgeTokenizer.tokens(text).toSet()
         if (textTokens.isEmpty()) return 0.0
         val hits = queryTokens.count { it in textTokens }
         if (hits == 0) return 0.0

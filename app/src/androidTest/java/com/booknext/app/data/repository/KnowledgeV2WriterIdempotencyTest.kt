@@ -110,11 +110,19 @@ class KnowledgeV2WriterIdempotencyTest {
             database.bookKnowledgeRevisionDao(),
         )
         return KnowledgeV2Writer(
+            database = database,
             legacy = legacy,
             entityDao = database.knowledgeEntityGraphDao(),
             eventDao = database.knowledgeEventGraphDao(),
             dependencyDao = database.knowledgeDependencyDao(),
             searchIndexer = KnowledgeSearchIndexer(context),
+            correction = KnowledgeCorrectionService(
+                database,
+                database.knowledgeEntityGraphDao(),
+                database.knowledgeEventGraphDao(),
+                database.knowledgeDependencyDao(),
+                database.knowledgeBuildStateDao(),
+            ),
         )
     }
 

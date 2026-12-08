@@ -1,5 +1,8 @@
 package com.booknext.app.ai
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+
 /**
  * B2：拿着一个已经选好引擎的 [TextGenerator]（调用方应该用 [FEATURE] 当 AiEngine.chat() 的 feature 参数，
  * 这样 A1 的请求网关会记录这一批调用），对一章原文做「一次调用 + 失败重试一次」的提取。
@@ -89,12 +92,13 @@ object ChapterExtractor {
         chapterText: String,
         scale: BookScale = BookScale.REGULAR,
         budget: Int = budgetFor(scale),
+        chapterIndex: Int? = null,
     ): Result {
         if (chapterText.isBlank()) return Result(ExtractPrompts.ChapterExtraction(), retried = false, materialChars = 0, failed = false)
         return if (chapterText.length <= budget) {
-            extractOnce(generator, title, author, chapterTitle, chapterText, scale, budget)
+            extractOnce(generator, title, author, chapterTitle, chapterText, scale, budget, chapterIndex)
         } else {
-            extractChunked(generator, title, author, chapterTitle, chapterText, scale, budget)
+            extractChunked(generator, title, author, chapterTitle, chapterText, scale, budget, chapterIndex)
         }
     }
 
@@ -107,9 +111,10 @@ object ChapterExtractor {
         chapterText: String,
         scale: BookScale,
         budget: Int,
+        chapterIndex: Int?,
     ): Result {
         val material1 = chapterText.take(budget)
-        val raw1 = runOnce(generator, title, author, chapterTitle, material1)
+        val raw1 = runOnce(generator, title, author, chapterTitle, material1, attempt = 1, chapterIndex)
         val e1 = ExtractPrompts.parse(raw1.text)
         if (raw1.failed) return Result(e1, retried = false, materialChars = material1.length, failed = true, errorMessage = raw1.errorMessage)
         if (!e1.isEmpty) return Result(e1, retried = false, materialChars = material1.length, failed = false)
@@ -121,7 +126,7 @@ object ChapterExtractor {
             return Result(e1, retried = false, materialChars = material1.length, failed = false)
         }
         val material2 = chapterText.take(halved)
-        val raw2 = runOnce(generator, title, author, chapterTitle, material2)
+        val raw2 = runOnce(generator, title, author, chapterTitle, material2, attempt = 2, chapterIndex)
         val e2 = ExtractPrompts.parse(raw2.text)
         return if (raw2.failed) Result(e1, retried = true, materialChars = material2.length, failed = true, errorMessage = raw2.errorMessage)
         else Result(e2, retried = true, materialChars = material2.length, failed = false)
@@ -146,9 +151,12 @@ object ChapterExtractor {
         chapterText: String,
         scale: BookScale,
         budget: Int,
+        chapterIndex: Int?,
     ): Result {
         val chunks = splitIntoChunks(chapterText, budget)
-        val results = chunks.map { extractOnce(generator, title, author, chapterTitle, it, scale, budget) }
+        val results = chunks.map {
+            extractOnce(generator, title, author, chapterTitle, it, scale, budget, chapterIndex)
+        }
         val extractions = results.map { it.extraction }
 
         val summary = extractions.map { it.summary }.filter { it.isNotBlank() }.joinToString("；")
@@ -209,19 +217,57 @@ object ChapterExtractor {
 
     private data class Raw(val text: String, val failed: Boolean, val errorMessage: String?)
 
-    private suspend fun runOnce(generator: TextGenerator, title: String, author: String, chapterTitle: String, material: String): Raw {
+    private suspend fun runOnce(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapterTitle: String,
+        material: String,
+        attempt: Int,
+        chapterIndex: Int?,
+    ): Raw {
         val messages = ExtractPrompts.messages(title, author, chapterTitle, material)
+        val trace = KnowledgeCallLogger.start(
+            bookTitle = title,
+            model = generator.label,
+            chapterNumbers = listOfNotNull(chapterIndex?.plus(1)),
+            attempt = attempt,
+            messages = messages,
+            maxTokens = null,
+        )
+        val startedAt = System.nanoTime()
         val sb = StringBuilder()
         var failed = false
         var err: String? = null
-        generator.stream(messages, temperature = TEMPERATURE).collect { c ->
-            when (c) {
-                is AiChunk.Text -> sb.append(c.text)
-                is AiChunk.Done -> {}
-                is AiChunk.Failed -> { failed = true; err = c.message }
-                is AiChunk.Stalled -> {}
+        var category = "unknown"
+        try {
+            withContext(trace) {
+                generator.stream(messages, temperature = TEMPERATURE).collect { c ->
+                    when (c) {
+                        is AiChunk.Text -> sb.append(c.text)
+                        is AiChunk.Done -> {}
+                        is AiChunk.Failed -> { failed = true; err = c.message }
+                        is AiChunk.Stalled -> {}
+                    }
+                }
             }
+            category = when {
+                failed -> "http_or_transport_error"
+                sb.isBlank() -> "empty_response"
+                else -> "success"
+            }
+            return Raw(sb.toString(), failed, err)
+        } catch (cancelled: CancellationException) {
+            category = "cancelled"
+            err = cancelled.message
+            throw cancelled
+        } catch (error: Throwable) {
+            category = "http_or_transport_error"
+            err = error.message ?: error::class.simpleName
+            throw error
+        } finally {
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            KnowledgeCallLogger.finish(trace, category, elapsedMs, sb.toString(), err)
         }
-        return Raw(sb.toString(), failed, err)
     }
 }

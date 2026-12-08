@@ -35,7 +35,7 @@ class AiProvidersTest {
 
     // ── 2026-12-02 新增四家（混元/阶跃星辰/小米 MiMo/商汤日日新），核对记录见 AiProvider.kt 头部注释 ──
     @Test fun newPresetsFieldsCorrect() {
-        assertEquals("https://api.hunyuan.cloud.tencent.com/v1", AiProviders.HUNYUAN.baseUrl)
+        assertEquals("https://tokenhub.tencentmaas.com/v1", AiProviders.HUNYUAN.baseUrl)
         assertEquals("hy4-flash", AiProviders.HUNYUAN.defaultModel)
         assertEquals("https://api.stepfun.com/v1", AiProviders.STEPFUN.baseUrl)
         assertEquals("https://api.xiaomimimo.com/v1", AiProviders.MIMO.baseUrl)
@@ -265,19 +265,55 @@ class AiNetTest {
         assertFalse(AiNet.isPrivateHost("api.deepseek.com"))
     }
 
-    @Test fun deepSeekThinkingDisabled() {
-        assertTrue(AiNet.isDeepSeekOfficial("https://api.deepseek.com"))
-        assertTrue(AiNet.isDeepSeekOfficial("https://api.deepseek.com/v1/"))
-        assertTrue(AiNet.isDeepSeekOfficial("api.deepseek.com"))
-        assertFalse(AiNet.isDeepSeekOfficial("https://api.siliconflow.cn/v1"))
-        assertFalse(AiNet.isDeepSeekOfficial("https://open.bigmodel.cn/api/paas/v4"))
-        assertFalse(AiNet.isDeepSeekOfficial("https://deepseek.com.evil.example/v1"))
-        assertFalse(AiNet.isDeepSeekOfficial(""))
+    @Test fun providerThinkingParametersAreMerged() {
         val c = AiClient(okhttp3.OkHttpClient())
-        val off = c.requestBody("deepseek-flash", listOf(ChatMessage("user", "hi")), true, disableThinking = true)
-        assertTrue(off, off.contains("\"thinking\":{\"type\":\"disabled\"}"))
+        val off = c.requestBody(
+            "deepseek-flash",
+            listOf(ChatMessage("user", "hi")),
+            true,
+            thinkingBody = """{"thinking":{"type":"disabled"}}""",
+        )
+        assertEquals("disabled", MiniJson.path(MiniJson.parse(off), "thinking", "type"))
+
+        val low = c.requestBody(
+            "step-3.5-flash",
+            listOf(ChatMessage("user", "hi")),
+            true,
+            thinkingBody = """{"reasoning_effort":"low"}""",
+        )
+        assertEquals("low", MiniJson.path(MiniJson.parse(low), "reasoning_effort"))
+
         val plain = c.requestBody("glm-4.7-flash", listOf(ChatMessage("user", "hi")), true)
+        assertFalse(plain, plain.contains("reasoning_effort"))
         assertFalse(plain, plain.contains("thinking"))
+    }
+
+    @Test fun thinkingBodyCannotOverrideCoreRequestFields() {
+        val c = AiClient(okhttp3.OkHttpClient())
+        val body = c.requestBody(
+            "mimo-v2.6-flash",
+            listOf(ChatMessage("user", "实际消息")),
+            false,
+            thinkingBody = """{"model":"evil","messages":[],"stream":true,"temperature":0.1}""",
+        )
+        val json = MiniJson.parse(body)
+        assertEquals("mimo-v2.6-flash", MiniJson.path(json, "model"))
+        assertEquals(false, MiniJson.path(json, "stream"))
+        assertEquals(0.1, MiniJson.path(json, "temperature"))
+        assertEquals(1, MiniJson.arr(MiniJson.path(json, "messages"))?.size)
+    }
+
+    @Test fun thinkingBodyAcceptsCompactJsonAndRejectsInvalidInput() {
+        assertEquals(
+            "disabled",
+            (AiThinkingBody.parse(""""thinking":{"type":"disabled"}""")["thinking"] as Map<*, *>)["type"],
+        )
+        assertEquals(
+            "enabled",
+            (AiThinkingBody.parse("""{"thinking":{"type":"enabled"}}""")["thinking"] as Map<*, *>)["type"],
+        )
+        assertTrue(AiThinkingBody.parse("   ").isEmpty())
+        assertTrue(runCatching { AiThinkingBody.parse("not json") }.exceptionOrNull() is AiException)
     }
 
     @Test fun normalizeBase() {

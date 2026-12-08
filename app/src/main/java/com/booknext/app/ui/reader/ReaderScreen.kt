@@ -33,6 +33,7 @@ fun ReaderScreen(
     bookId: String,
     onBack: () -> Unit,
     onOpenAiSettings: () -> Unit = {},
+    onOpenKnowledge: (String) -> Unit = {},
     viewModel: ReaderViewModel = hiltViewModel(),
     assistant: AssistantViewModel = hiltViewModel(),
     aiBook: AiBookSessionViewModel = hiltViewModel(),
@@ -508,7 +509,12 @@ fun ReaderScreen(
         )
     }
     if (aiBookOpen) {
-        AiBookSheet(aiBook, onDismiss = { aiBookOpen = false }, onOpenAiSettings = { aiBookOpen = false; onOpenAiSettings() })
+        AiBookSheet(
+            aiBook,
+            onDismiss = { aiBookOpen = false },
+            onOpenAiSettings = { aiBookOpen = false; onOpenAiSettings() },
+            onOpenKnowledge = { bookId -> aiBookOpen = false; onOpenKnowledge(bookId) },
+        )
         // 点了出处：先关面板，阅读页会跳过去
         LaunchedEffect(Unit) { com.booknext.app.ai.AiCorpus.jumps.collect { aiBookOpen = false } }
     }

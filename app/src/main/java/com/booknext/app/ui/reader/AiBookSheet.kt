@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.booknext.app.ai.AiInstruction
 import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.AiSurface
 import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.ChatKind
@@ -91,8 +92,8 @@ import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.ui.ai.AiChatConversation
 import com.booknext.app.ui.ai.AiChatViewModel
+import com.booknext.app.ui.ai.AiModelSelector
 import com.booknext.app.ui.ai.ChatHistoryDialog
-import com.booknext.app.ui.ai.EngineMenu
 import com.booknext.app.ui.common.BookNextIcons
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -101,18 +102,21 @@ fun AiBookSheet(
     vm: AiBookSessionViewModel,
     onDismiss: () -> Unit,
     onOpenAiSettings: () -> Unit,
+    onOpenKnowledge: (String) -> Unit,
     generalVm: AiChatViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val toast by vm.toast.collectAsState()
     val mode by vm.mode.collectAsState()
+    val selection by vm.selection.collectAsState()
     val bookSaved by vm.saved.collectAsState()
     val generalSaved by generalVm.saved.collectAsState()
     var historyOpen by remember { mutableStateOf(false) }
     val allChats = remember(bookSaved, generalSaved) {
         (bookSaved + generalSaved).sortedByDescending { it.updatedAt }
     }
+    LaunchedEffect(Unit) { generalVm.bindSurface(AiSurface.BOOK_SHEET) }
 
     LaunchedEffect(toast) {
         toast?.let {
@@ -152,20 +156,29 @@ fun AiBookSheet(
                 }
             }
             BookModeTabs(mode, vm::setMode)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "问答与聊天模型",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
             Spacer(Modifier.height(4.dp))
+            AiModelSelector(
+                selection = selection,
+                onlineOptions = vm.onlineOptions(),
+                localOptions = vm.localOptions(),
+                onSelect = {
+                    vm.setSelection(it)
+                    generalVm.setSelection(it)
+                },
+            )
+            Spacer(Modifier.height(8.dp))
 
             if (mode == AiBookMode.GENERAL) {
-                val source by generalVm.source.collectAsState()
-                val config by generalVm.config.collectAsState()
-                EngineMenu(
-                    source = source,
-                    onlineLabel = if (config.cloudUsable) "${config.provider.name} · ${config.model}" else "尚未配置",
-                    localLabel = config.localLabel.ifBlank { "本机模型" },
-                    onSelect = generalVm::setSource,
-                )
                 AiChatConversation(generalVm, Modifier.weight(1f))
             } else {
-                BookBody(vm, onOpenAiSettings)
+                BookBody(vm, onOpenAiSettings, onOpenKnowledge)
             }
         }
     }
@@ -226,12 +239,15 @@ private fun BookModeTabs(selected: AiBookMode, onSelect: (AiBookMode) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColumnScope.BookBody(vm: AiBookSessionViewModel, onOpenAiSettings: () -> Unit) {
+private fun ColumnScope.BookBody(
+    vm: AiBookSessionViewModel,
+    onOpenAiSettings: () -> Unit,
+    onOpenKnowledge: (String) -> Unit,
+) {
     val context = LocalContext.current
     val snap by vm.corpus.collectAsState()
     val source by vm.source.collectAsState()
     val config by vm.config.collectAsState()
-    val policy by vm.bookPolicy.collectAsState()
     val guard by vm.guard.collectAsState()
     val turns by vm.turns.collectAsState()
     val instructions by vm.instructions.collectAsState()
@@ -239,32 +255,23 @@ private fun ColumnScope.BookBody(vm: AiBookSessionViewModel, onOpenAiSettings: (
     val usable = config.usable(source)
 
     when {
-        policy.blocks(source) -> {
-            BookSetupCard(source, config, policy, guard, vm::setSource, vm::setBookPolicy, vm::setGuard)
-            val title = if (policy == BookAiPolicy.OFF) "这本书已关闭 AI" else "这本书已设置为「仅本机」"
-            EngineNotReadyCard(title, "请在下面把本书 AI 策略改回可用状态。")
-            return
-        }
         !usable && source == AiSource.CLOUD -> {
-            BookSetupCard(source, config, policy, guard, vm::setSource, vm::setBookPolicy, vm::setGuard)
             EngineNotReadyCard(
                 "在线 AI 还没连接",
-                "连接在线 AI 后可以使用书籍问答、本章要点、前情提要和人物关系。",
+                "请在设置里配置所选在线服务，或在上方选择其他模型。",
                 "去设置 AI", onOpenAiSettings,
             )
             return
         }
         !usable -> {
-            BookSetupCard(source, config, policy, guard, vm::setSource, vm::setBookPolicy, vm::setGuard)
             EngineNotReadyCard(
                 "离线 AI 还没准备好",
-                "设置里选的模型「${config.localLabel}」还没下载或导入。",
+                "所选本机模型还没下载或导入。",
                 "去下载本机模型", onOpenAiSettings,
             )
             return
         }
         snap == null -> {
-            BookSetupCard(source, config, policy, guard, vm::setSource, vm::setBookPolicy, vm::setGuard)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
@@ -279,11 +286,15 @@ private fun ColumnScope.BookBody(vm: AiBookSessionViewModel, onOpenAiSettings: (
         Modifier.weight(1f).fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            BookSetupCard(source, config, policy, guard, vm::setSource, vm::setBookPolicy, vm::setGuard)
-        }
         if (!imeVisible) {
-            item { KnowledgeStatusCard(vm, snap?.chapters.orEmpty()) }
+            item { BookGuardCard(guard, vm::setGuard) }
+            item {
+                CompactKnowledgeCard(
+                    vm = vm,
+                    chapters = snap?.chapters.orEmpty(),
+                    onOpenKnowledge = onOpenKnowledge,
+                )
+            }
             item {
                 BookQuickQuestions(
                     onTool = vm::runTool,
@@ -352,6 +363,35 @@ private fun ColumnScope.BookBody(vm: AiBookSessionViewModel, onOpenAiSettings: (
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, "发送问题")
             }
+        }
+    }
+}
+
+@Composable
+private fun BookGuardCard(
+    guard: Boolean,
+    onGuard: (Boolean) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Default.HelpOutline, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text("只用我读过的部分", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "防剧透：不会用到后面还没读的内容",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = guard, onCheckedChange = onGuard)
         }
     }
 }
@@ -521,7 +561,7 @@ private fun EmptyBookChat(modifier: Modifier = Modifier) {
             BookNextIcons.AiAssistant,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary.copy(alpha = .45f),
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(28.dp),
         )
         Spacer(Modifier.height(14.dp))
         Text(
@@ -567,22 +607,22 @@ private fun BookQuickQuestions(
                         onClick = item.action,
                         shape = RoundedCornerShape(15.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(9.dp),
+                                shape = RoundedCornerShape(7.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
                             ) {
                                 Icon(
                                     item.icon,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(6.dp).size(17.dp),
+                                    modifier = Modifier.padding(4.dp).size(14.dp),
                                 )
                             }
                             Text(

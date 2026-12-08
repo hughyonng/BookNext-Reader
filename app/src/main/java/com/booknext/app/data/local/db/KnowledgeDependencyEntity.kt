@@ -102,7 +102,7 @@ interface KnowledgeDependencyDao {
 
     @Query(
         "SELECT * FROM knowledge_blocks WHERE bookId=:bookId AND endChapter<=:maxVisibleChapter " +
-            "AND status='COMPLETED' ORDER BY blockIndex",
+            "AND status IN ('COMPLETED','STALE') ORDER BY blockIndex",
     )
     suspend fun blocksVisibleAt(bookId: String, maxVisibleChapter: Int): List<KnowledgeBlockEntity>
 
@@ -114,6 +114,12 @@ interface KnowledgeDependencyDao {
 
     @Query("SELECT COUNT(*) FROM knowledge_blocks WHERE bookId=:bookId AND status='STALE'")
     fun observeStaleBlockCount(bookId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM knowledge_blocks WHERE bookId=:bookId AND status='COMPLETED'")
+    fun observeCompletedBlockCount(bookId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM knowledge_blocks WHERE bookId=:bookId AND status='COMPLETED'")
+    suspend fun completedBlockCount(bookId: String): Int
 
     @Query(
         "UPDATE knowledge_blocks SET status='STALE', updatedAt=:now " +

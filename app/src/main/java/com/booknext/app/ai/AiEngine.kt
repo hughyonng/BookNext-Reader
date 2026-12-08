@@ -2,6 +2,7 @@ package com.booknext.app.ai
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.CancellationException
 import com.booknext.app.localai.LocalLlm
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -16,6 +17,27 @@ interface TextGenerator {
 
     /** 缓存键里区分引擎和模型用 */
     val cacheTag: String
+
+    /** 是否是设备内模型。批次策略不能再靠模型名里有没有 Qwen 猜来源。 */
+    val isLocal: Boolean get() = false
+
+    /** 知识抽取单次输入的安全字符预算。 */
+    val inputCharLimit: Int get() = 12_000
+
+    /** 单次输出 token 上限，供动态 max_tokens 使用。 */
+    val outputTokenLimit: Int get() = 6_000
+
+    /** 知识库结构化抽取的单批章数上限。 */
+    val knowledgeBatchSize: Int get() = 2
+
+    /** 一个知识块包含的章节数。 */
+    val knowledgeBlockChapters: Int get() = 10
+
+    /** 知识库结构化抽取并发。 */
+    val knowledgeConcurrency: Int get() = 1
+
+    /** 知识库结构化抽取的每章输出预算。 */
+    val knowledgeOutputTokensPerChapter: Int get() = 1_500
 
     /**
      * 边生成边返回；最后一定以 Done 或 Failed 结束。
@@ -35,15 +57,33 @@ interface TextGenerator {
 class CloudGenerator(
     private val client: AiClient,
     private val target: AiClient.Target,
+    private val provider: AiProvider,
     override val label: String,
     override val cacheTag: String,
+    private val knowledgeTuning: KnowledgeTuning = KnowledgeTuning.defaultsFor(provider),
 ) : TextGenerator {
+    override val inputCharLimit: Int get() = knowledgeTuning.inputCharLimit
+    override val outputTokenLimit: Int get() = knowledgeTuning.outputTokenLimit
+    override val knowledgeBlockChapters: Int get() = knowledgeTuning.blockChapters
+    override val knowledgeBatchSize: Int get() = knowledgeTuning.batchChapters
+    override val knowledgeConcurrency: Int get() = knowledgeTuning.concurrency
+    override val knowledgeOutputTokensPerChapter: Int get() = knowledgeTuning.outputTokensPerChapter
+
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
         client.stream(target, messages, maxTokens, temperature)
 
     override suspend fun complete(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Result<String> =
-        runCatching {
+        try {
+            Result.success(
             client.complete(target, messages, maxTokens ?: 2048, temperature ?: 0.4)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val code = generateSequence(e) { it.cause }
+                .filterIsInstance<AiException>()
+                .firstNotNullOfOrNull { it.httpCode }
+            Result.failure(AiException(AiErrors.fromException(e), code, e))
         }
 }
 
@@ -67,6 +107,14 @@ class AiEngine @Inject constructor(
     /** 这一类现在能不能用（在线看配置是否齐全，离线看模型是否下载好；都不保证一定成功） */
     fun usable(src: AiSource): Boolean = settings.config.value.usable(src)
 
+    fun usable(selection: AiModelSelection): Boolean = when (selection.source) {
+        AiSource.LOCAL -> local.availability(selection.localModelId).ready
+        AiSource.CLOUD -> settings.providerById(selection.providerId)?.let { provider ->
+            val cfg = settings.configFor(provider)
+            cfg.cloudUsable
+        } ?: false
+    }
+
     /**
      * 解读 / 问书 / 章节工具 / 追问 / 查词用的生成器。
      * [feature]（A1 统一请求网关用）标识这次是哪个场景，例如 "explain"/"ask_book"/"tool_points"；
@@ -76,8 +124,36 @@ class AiEngine @Inject constructor(
      * 不自动换成另一个来源。
      */
     fun chat(src: AiSource, feature: String = "", bookKey: String = ""): TextGenerator {
+        val cfg = settings.config.value
+        val selection = if (src == AiSource.LOCAL) {
+            AiModelSelection(
+                source = AiSource.LOCAL,
+                localModelId = com.booknext.app.localai.LocalModels.chosen(settings.localModelId).id,
+            )
+        } else {
+            AiModelSelection(
+                source = AiSource.CLOUD,
+                providerId = cfg.provider.id,
+                model = cfg.model,
+            )
+        }
+        return chat(selection, feature, bookKey)
+    }
+
+    /** 页面选择的模型。设置页只负责配置，这里不依赖全局选中服务。 */
+    fun chat(selection: AiModelSelection, feature: String = "", bookKey: String = ""): TextGenerator {
         val policy = settings.bookPolicy(bookKey)
-        val inner = if (policy.blocks(src)) UnavailableGenerator(bookPolicyBlockedReason(policy, src)) else chatInner(src)
+        val inner = if (policy.blocks(selection.source)) {
+            UnavailableGenerator(bookPolicyBlockedReason(policy, selection.source))
+        } else {
+            chatInner(selection)
+        }
+        return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
+    }
+
+    /** 知识库只认页面/设置里单独选择的建库模型，不受聊天模型影响。 */
+    fun knowledge(selection: AiModelSelection, feature: String = "", bookKey: String = ""): TextGenerator {
+        val inner = chatInner(selection)
         return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
     }
 
@@ -87,19 +163,46 @@ class AiEngine @Inject constructor(
      */
     private fun chatInner(src: AiSource): TextGenerator {
         val cfg = settings.config.value
-        return if (src == AiSource.LOCAL) {
-            val av = local.availability()
-            if (av.ready) local.generator() else UnavailableGenerator(av.reason ?: "离线 AI 还不能用")
-        } else if (!cfg.cloudUsable) {
-            UnavailableGenerator("在线 AI 还没连接：请在「我的 → 设置 → AI 助手」里连接你自己的 AI 服务，或改用离线 AI")
-        } else {
-            CloudGenerator(
-                client,
-                AiClient.Target(cfg.baseUrl, settings.key(), cfg.model),
-                label = "${cfg.provider.name} · ${cfg.model}",
-                cacheTag = cfg.provider.id + "/" + cfg.model,
+        val selection = if (src == AiSource.LOCAL) {
+            AiModelSelection(
+                source = AiSource.LOCAL,
+                localModelId = com.booknext.app.localai.LocalModels.chosen(settings.localModelId).id,
             )
+        } else {
+            AiModelSelection(AiSource.CLOUD, cfg.provider.id, cfg.model, "")
         }
+        return chatInner(selection)
+    }
+
+    private fun chatInner(selection: AiModelSelection): TextGenerator {
+        if (selection.source == AiSource.LOCAL) {
+            val av = local.availability(selection.localModelId)
+            return if (av.ready) {
+                local.generator(selection.localModelId)
+            } else {
+                UnavailableGenerator(av.reason ?: "本机模型还不能用")
+            }
+        }
+        val provider = settings.providerById(selection.providerId)
+            ?: return UnavailableGenerator("找不到这个在线服务，请到「设置 → AI 助手」重新配置")
+        val cfg = settings.configFor(provider)
+        if (!cfg.cloudUsable) {
+            return UnavailableGenerator("${provider.name} 还没配置好，请到「设置 → AI 助手」填写 Key 和模型")
+        }
+        val model = selection.model.ifBlank { cfg.model }
+        return CloudGenerator(
+            client,
+            AiClient.Target(
+                cfg.baseUrl,
+                settings.key(provider.id),
+                model,
+                cfg.effectiveThinkingBody,
+            ),
+            provider,
+            label = "${provider.name} · $model",
+            cacheTag = "${provider.id}/$model",
+            knowledgeTuning = cfg.knowledgeTuning,
+        )
     }
 
     /** A3：这本书的策略挡住这个来源时给的原因文案，和 UI 上"去修改本书策略"的入口对应 */
@@ -119,9 +222,16 @@ class AiEngine @Inject constructor(
         val m = cfg.effectiveTranslateModel
         val inner = CloudGenerator(
             client,
-            AiClient.Target(cfg.baseUrl, settings.key(), m),
+            AiClient.Target(
+                cfg.baseUrl,
+                settings.key(),
+                m,
+                cfg.effectiveThinkingBody,
+            ),
+            cfg.provider,
             label = "${cfg.provider.name} · $m",
             cacheTag = cfg.provider.id + "/" + m,
+            knowledgeTuning = cfg.knowledgeTuning,
         )
         return if (feature.isBlank()) inner else GatewayGenerator(inner, feature, bookKey)
     }

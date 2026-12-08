@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "description": "六章试点题库模板。只允许人工填写 expectedChapters / expectedEntities；不要粘贴模型生成答案冒充标注真值。",
+  "bookSource": {
+    "bookId": "fill-after-selecting-a-book",
+    "coveredChapterRange": [171, 274]
+  },
+  "pilotChapters": [171, 175, 186, 227, 260, 274],
+  "samples": []
+}

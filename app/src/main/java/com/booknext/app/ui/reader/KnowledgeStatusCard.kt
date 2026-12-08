@@ -13,52 +13,138 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.booknext.app.ai.BookChapter
+import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.KnowledgeBuildPhase
-import com.booknext.app.ai.KnowledgeBuildProgressText
-import com.booknext.app.ai.KnowledgeBatchPolicy
+import com.booknext.app.ai.KnowledgeLiveStatus
+import com.booknext.app.ai.KnowledgeBatchPlanner
+import com.booknext.app.ai.KnowledgeBlockPlanner
+import com.booknext.app.ai.KnowledgeBuildMode
+import com.booknext.app.ai.KnowledgeProgressFormat
 import com.booknext.app.data.local.db.KnowledgeRunEventEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.data.local.db.KnowledgePauseReason
+import com.booknext.app.ui.ai.AiModelSelector
+import com.booknext.app.ui.ai.KnowledgeBuildModeSelector
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<BookChapter>) {
     val pending by vm.knowledgeOffer.collectAsState()
-    val persisted by vm.knowledgeState.collectAsState()
+    val persistedState by vm.knowledgeState.collectAsState()
+    val currentBookId = vm.currentBookKey()
+    val persisted = persistedState?.takeIf { it.bookId == currentBookId }
     val events by vm.knowledgeEvents.collectAsState()
     val legacyCount by vm.legacyKnowledgeCount.collectAsState()
     val staleBlocks by vm.staleKnowledgeBlocks.collectAsState()
+    val completedBlocks by vm.completedKnowledgeBlocks.collectAsState()
     val v2Covered by vm.v2CoveredChapters.collectAsState()
+    val coveredIndices by vm.v2CoveredChapterIndices.collectAsState()
     val progressMap by vm.knowledgeProgress.collectAsState()
+    val config by vm.config.collectAsState()
+    val knowledgeSelection by vm.knowledgeSelection.collectAsState()
+    val knowledgeBuildMode by vm.knowledgeBuildMode.collectAsState()
+    val source = knowledgeSelection.source
+    val multiPass = knowledgeBuildMode.usesMultiPass(source == AiSource.LOCAL)
+    val liveStage by KnowledgeLiveStatus.state.collectAsState()
+    var stageTick by remember(liveStage?.callId) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(liveStage?.callId) {
+        while (liveStage != null) {
+            stageTick = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val tuning = if (source == AiSource.LOCAL) {
+        config.localKnowledgeTuning
+    } else {
+        config.knowledgeTuning
+    }
     val memory = progressMap[vm.currentBookKey()]
     var expanded by remember { mutableStateOf(false) }
     var reviewOpen by remember { mutableStateOf(false) }
 
     val total = persisted?.totalChapters?.takeIf { it > 0 } ?: memory?.totalChapters ?: 0
-    val done = if (v2Covered >= 0) v2Covered else persisted?.doneChapters ?: memory?.doneChapters ?: 0
+    val done = if (v2Covered >= 0) coveredIndices.size else persisted?.doneChapters ?: memory?.doneChapters ?: 0
     val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
     val status = persisted?.status
+    val running = status == KnowledgeBuildStatus.RUNNING ||
+        memory?.phase == KnowledgeBuildPhase.CHAPTERS ||
+        memory?.phase == KnowledgeBuildPhase.LAYERS
     val v2Finished = total > 0 && done >= total
-    val currentChapter = (persisted?.currentChapterIndex ?: memory?.currentChapterIndex ?: 0) + 1
-    val currentBlockStart = persisted?.currentBlockStart ?: ((currentChapter - 1) / 10 * 10)
-    val currentBlockEnd = persisted?.currentBlockEnd ?: (currentBlockStart + 9).coerceAtMost((total - 1).coerceAtLeast(0))
-    val currentBlockNumber = if (total > 0) currentBlockStart / 10 + 1 else 0
+    val currentIndex = persisted?.currentChapterIndex ?: memory?.currentChapterIndex ?: 0
+    val currentBuildMode = memory?.buildMode ?: knowledgeBuildMode
+    val blockSize = if (running) {
+        memory?.blockSize?.takeIf { it > 0 } ?: tuning.blockChapters
+    } else {
+        tuning.blockChapters
+    }
+    val currentBlockStart = if (running) {
+        persisted?.currentBlockStart ?: (currentIndex / blockSize * blockSize)
+    } else {
+        currentIndex / blockSize * blockSize
+    }
+    val currentBlockEnd = if (running) {
+        persisted?.currentBlockEnd
+            ?: (currentBlockStart + blockSize - 1).coerceAtMost((total - 1).coerceAtLeast(0))
+    } else {
+        (currentBlockStart + blockSize - 1).coerceAtMost((total - 1).coerceAtLeast(0))
+    }
     val totalBlocks = persisted?.l1TotalBlocks?.takeIf { it > 0 }
         ?: memory?.l1TotalBlocks?.takeIf { it > 0 }
-        ?: if (total > 0) (total + 9) / 10 else 0
-    val doneBlocks = persisted?.l1DoneBlocks ?: memory?.l1DoneBlocks ?: 0
+        ?: if (total > 0) (total + blockSize - 1) / blockSize else 0
     val activeModel = persisted?.activeModel?.takeIf { it.isNotBlank() } ?: memory?.activeModel.orEmpty()
-    val batchSize = memory?.batchSize?.takeIf { it > 0 }
-        ?: KnowledgeBatchPolicy.sizeFor(activeModel)
+    val batchSize = if (running) {
+        memory?.batchSize?.takeIf { it > 0 }
+            ?: tuning.effectiveBatchChapters
+    } else {
+        tuning.effectiveBatchChapters
+    }
+    val batchInputChars = if (running) {
+        memory?.batchInputChars?.takeIf { it > 0 }
+            ?: KnowledgeBatchPlanner.inputCharBudget(tuning.inputCharLimit)
+    } else {
+        KnowledgeBatchPlanner.inputCharBudget(tuning.inputCharLimit)
+    }
+    val coverageText = KnowledgeProgressFormat.formatRanges(coveredIndices)
+    val gaps = KnowledgeProgressFormat.gapsWithinSpan(coveredIndices)
+    val gapText = KnowledgeProgressFormat.formatRanges(gaps)
+    val currentBlockPlan = remember(chapters, blockSize, currentIndex) {
+        KnowledgeBlockPlanner.blocks(chapters, blockSize)
+            .firstOrNull { currentIndex in it.startChapterIndex..it.endChapterIndex }
+    }
+    val plannedBatches = remember(currentBlockPlan, coveredIndices, batchSize, batchInputChars, source) {
+        val block = currentBlockPlan ?: return@remember emptyList()
+        val pending = block.chapters.filter { it.index !in coveredIndices }
+        if (multiPass) {
+            pending.map(::listOf)
+        } else {
+            KnowledgeBatchPlanner.balancedBatches(
+                chapters = pending,
+                maxChapters = batchSize,
+                maxInputChars = batchInputChars,
+            )
+        }
+    }
+    val plannedBatchText = if (multiPass) {
+        if (plannedBatches.isEmpty()) "" else "逐章执行，每章 3 遍"
+    } else {
+        plannedBatches.joinToString(" → ") { batch ->
+            KnowledgeProgressFormat.formatRanges(batch.map { it.index })
+        }
+    }
     val label = when {
         pending != null -> "等待确认"
         status == KnowledgeBuildStatus.RUNNING -> "建立中"
@@ -79,6 +165,8 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
         status == KnowledgeBuildStatus.COMPLETED && !v2Finished -> "继续建立"
         status == KnowledgeBuildStatus.COMPLETED -> "已整理完成"
         legacyCount > 0 -> "升级知识库"
+        chapters.isNotEmpty() &&
+            (status == null || status == KnowledgeBuildStatus.PENDING) -> "现在建立"
         else -> null
     }
 
@@ -90,17 +178,18 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("本书知识库", style = MaterialTheme.typography.titleSmall)
+                    Text("知识库", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        if (total > 0 && status == KnowledgeBuildStatus.RUNNING) {
-                            "建立中 · 块 $currentBlockNumber/$totalBlocks · 已覆盖 $done/$total 章"
+                        if (total > 0 && running) {
+                            "建立中 · $done/$total 章 · 知识块 $completedBlocks/$totalBlocks"
                         } else if (total > 0) {
-                            "$label · $done/$total 章"
+                            "$label · $done/$total 章 · 知识块 $completedBlocks/$totalBlocks"
                         } else {
                             label
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
                 primary?.let { text ->
@@ -119,79 +208,148 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
                 progress = { fraction },
                 modifier = Modifier.fillMaxWidth().height(5.dp),
             )
-            if (pending != null) {
+            if (running && total > 0) {
+                Text(
+                    if (multiPass) {
+                        "正在处理：第 ${currentIndex + 1} 章 · 逐章三遍"
+                    } else {
+                        "正在请求：第 ${currentIndex + 1} 章起 · 本批最多 $batchSize 章"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                liveStage?.let { live ->
+                    val elapsed = ((stageTick - live.startedAt).coerceAtLeast(0) / 1000)
+                    Text(
+                        "${live.stage} · 已等待 ${elapsed} 秒",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            if (pending != null && source == AiSource.CLOUD) {
                 Text(
                     "在线建库会发送未读章节；回答仍只使用已读范围。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            if (primary == "现在建立" && source == AiSource.LOCAL) {
+                Text(
+                    "在本机建立知识库，不会把章节发送到网络。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (expanded) {
                 val continuous = persisted?.continuousCoverageEnd ?: memory?.continuousCoverageEnd ?: -1
-                if (status == KnowledgeBuildStatus.RUNNING) {
+                if (running) {
                     Text(
-                        "当前处理：第 ${currentBlockStart + 1}–${currentBlockEnd + 1} 章 · 每批最多 $batchSize 章",
+                        "当前范围：第 ${currentBlockStart + 1}–${currentBlockEnd + 1} 章",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                } else if (status == KnowledgeBuildStatus.PAUSED && total > 0) {
                     Text(
-                        "全书记忆覆盖：$done/$total 章 · 知识块：$doneBlocks/$totalBlocks",
+                        "暂停位置：第 ${currentIndex + 1} 章起的批次",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    "已完成：$coverageText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (gaps.isNotEmpty()) {
+                    Text(
+                        "覆盖区间内缺口：$gapText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    "知识块：$completedBlocks/$totalBlocks 完成 · $staleBlocks 待复核",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "块大小：每 $blockSize 章一块；当前块第 ${currentBlockStart + 1}–${currentBlockEnd + 1} 章",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (plannedBatchText.isNotBlank()) {
+                    Text(
+                        "当前块预计批次：$plannedBatchText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (activeModel.isNotBlank()) {
-                        Text(
-                            "当前模型：$activeModel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                }
+                if (continuous >= 0) {
                     Text(
-                        "当前批次返回前，覆盖章数不会增加；不是任务停住。",
+                        "从第 1 章起连续覆盖到第 ${continuous + 1} 章",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (activeModel.isNotBlank()) {
+                    Text(
+                        "当前任务：${currentBuildMode.label} · $activeModel",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Text(
-                    buildString {
-                        append("当前：第 ${((persisted?.currentChapterIndex ?: memory?.currentChapterIndex ?: 0) + 1)} 章")
-                        if (continuous >= 0) append(" · 连续覆盖到第 ${continuous + 1} 章")
-                        if ((persisted?.failedChapters ?: memory?.failedChapters ?: 0) > 0) {
-                            append(" · ${persisted?.failedChapters ?: memory?.failedChapters} 章失败待重试")
-                        }
-                    },
+                    "建库方式",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                KnowledgeBuildModeSelector(
+                    selection = knowledgeBuildMode,
+                    onSelect = vm::setKnowledgeBuildMode,
+                )
+                Text(
+                    "建库模型",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AiModelSelector(
+                    selection = knowledgeSelection,
+                    onlineOptions = vm.onlineOptions(),
+                    localOptions = vm.localOptions(),
+                    onSelect = vm::setKnowledgeSelection,
+                )
+                Text(
+                    "切换模型或模式会先暂停当前任务；点击“继续建立”后从已有进度接着处理。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                persisted?.pauseReason?.let {
-                    Text("暂停原因：${pauseReasonText(it)}", style = MaterialTheme.typography.bodySmall)
-                }
-                persisted?.lastError?.takeIf { it.isNotBlank() }?.let {
-                    Text("最近错误：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-                if ((persisted?.l1TotalBlocks ?: 0) > 0) {
+                if (multiPass) {
                     Text(
-                        "L1 地图：${persisted?.l1DoneBlocks ?: 0}/${persisted?.l1TotalBlocks} 块",
+                        if (source == AiSource.LOCAL) {
+                            "本机模型按章分三遍：摘要与人物 → 地点、势力、物品与别名 → 原文事件；三遍齐全后才计入完成。"
+                        } else {
+                            "速度模式按章分三遍：摘要与人物 → 地点、势力、物品与别名 → 原文事件；三遍齐全后才计入完成。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (staleBlocks > 0) {
+                if (running) {
                     Text(
-                        "有 $staleBlocks 个知识块因人工纠正待复核",
+                        "本批返回后，覆盖区间才会更新。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                persisted?.pauseReason?.let {
+                    Text("暂停原因：${pauseReasonText(it)}", style = MaterialTheme.typography.bodySmall)
+                }
+                persisted?.lastError?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        "最近异常：${KnowledgeProgressFormat.friendlyError(it)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                memory?.let {
-                    if (it.phase != KnowledgeBuildPhase.IDLE) {
-                        Text(
-                            KnowledgeBuildProgressText.describe(it),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (pending != null) {
+                if (pending != null && source == AiSource.CLOUD) {
                     Text(
                         "在线建库会把未读章节发送给当前 AI 服务商；回答仍只使用已读范围。",
                         style = MaterialTheme.typography.bodySmall,
@@ -207,7 +365,15 @@ internal fun KnowledgeStatusCard(vm: AiBookSessionViewModel, chapters: List<Book
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    events.take(5).forEach { event ->
+                    val latestRunStart = events.indexOfFirst {
+                        it.eventType == "started" || it.eventType == "resumed"
+                    }
+                    val currentRunEvents = if (latestRunStart >= 0) {
+                        events.take(latestRunStart + 1)
+                    } else {
+                        events
+                    }
+                    currentRunEvents.take(5).forEach { event ->
                         Text(
                             runEventText(event),
                             style = MaterialTheme.typography.bodySmall,
@@ -241,16 +407,21 @@ private fun runEventText(event: KnowledgeRunEventEntity): String {
         "correction_marked_wrong" -> "标错停用"
         else -> event.eventType
     }
-    val detail = event.message.ifBlank { event.pauseReason.orEmpty() }
-    return "· $kind" + if (detail.isBlank()) "" else "：$detail"
+    val detail = KnowledgeProgressFormat.friendlyError(
+        event.message.ifBlank { event.pauseReason.orEmpty() },
+    )
+    return "· $kind" + if (detail.isBlank()) "" else "：${detail.take(180)}"
 }
 
 private fun pauseReasonText(reason: String): String = when (reason) {
     KnowledgePauseReason.USER -> "用户暂停"
+    KnowledgePauseReason.BOOK_SWITCH -> "切换到另一本书"
     KnowledgePauseReason.THERMAL -> "设备温度过高"
     KnowledgePauseReason.NETWORK -> "网络中断"
     KnowledgePauseReason.RATE_LIMIT -> "服务商限流"
     KnowledgePauseReason.CONTENT_FILTER -> "内容风控"
     KnowledgePauseReason.APP_RESTART -> "应用上次被中断"
+    KnowledgePauseReason.MODEL_SWITCH -> "切换本机模型"
+    KnowledgePauseReason.INTERACTIVE -> "让路给即时问答"
     else -> reason
 }

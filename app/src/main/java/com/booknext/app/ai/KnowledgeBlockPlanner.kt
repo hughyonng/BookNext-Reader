@@ -10,22 +10,43 @@ data class KnowledgeBlockPlan(
 object KnowledgeBlockPlanner {
     const val BLOCK_SIZE = 10
 
-    fun blocks(chapters: List<BookChapter>): List<KnowledgeBlockPlan> {
+    fun blocks(
+        chapters: List<BookChapter>,
+        blockSize: Int = BLOCK_SIZE,
+    ): List<KnowledgeBlockPlan> {
         if (chapters.isEmpty()) return emptyList()
+        require(blockSize > 0)
         val sorted = chapters.sortedBy { it.index }
-        return sorted.chunked(BLOCK_SIZE).mapIndexed { blockIndex, chunk ->
-            KnowledgeBlockPlan(blockIndex, chunk.first().index, chunk.last().index, chunk)
-        }
+        return sorted.groupBy { it.index / blockSize }
+            .toSortedMap()
+            .map { (blockIndex, group) ->
+                val start = blockIndex * blockSize
+                val end = (start + blockSize - 1).coerceAtMost(sorted.last().index)
+                KnowledgeBlockPlan(blockIndex, start, end, group)
+            }
     }
 
-    /** 当前阅读位置所在块最先，然后前后交替，再扫其余块。 */
-    fun prioritizedBlocks(chapters: List<BookChapter>, currentChapter: Int): List<KnowledgeBlockPlan> {
-        val all = blocks(chapters)
+    /**
+     * 当前阅读位置所在块最先。
+     * 防剧透开启时先向已读方向扫完，再处理未读方向；关闭时前后交替。
+     */
+    fun prioritizedBlocks(
+        chapters: List<BookChapter>,
+        currentChapter: Int,
+        guardEnabled: Boolean = false,
+        blockSize: Int = BLOCK_SIZE,
+    ): List<KnowledgeBlockPlan> {
+        val all = blocks(chapters, blockSize)
         if (all.isEmpty()) return emptyList()
         val current = all.indexOfFirst { currentChapter in it.startChapterIndex..it.endChapterIndex }
             .takeIf { it >= 0 } ?: 0
         val ordered = ArrayList<KnowledgeBlockPlan>(all.size)
         ordered += all[current]
+        if (guardEnabled) {
+            for (index in current - 1 downTo 0) ordered += all[index]
+            for (index in current + 1 until all.size) ordered += all[index]
+            return ordered
+        }
         var distance = 1
         while (ordered.size < all.size) {
             all.getOrNull(current - distance)?.let(ordered::add)

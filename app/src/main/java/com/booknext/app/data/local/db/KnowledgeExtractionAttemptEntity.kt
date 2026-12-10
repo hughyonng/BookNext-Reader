@@ -45,6 +45,8 @@ data class KnowledgeExtractionAttemptEntity(
 object KnowledgeExtractionAttemptMode {
     const val DIRECT = "direct"
     const val MULTI_PASS = "multi_pass"
+    const val EVENT_PRESENCE = "event_presence"
+    const val EVENT_FALLBACK = "event_fallback"
 }
 
 object KnowledgeExtractionAttemptSchema {

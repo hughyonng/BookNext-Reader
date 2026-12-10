@@ -10,6 +10,7 @@ import com.booknext.app.ai.KnowledgeBatchPlanner
 import com.booknext.app.ai.KnowledgeChunkExtractor
 import com.booknext.app.ai.KnowledgeChunkPrompts
 import com.booknext.app.ai.KnowledgeChapterDraft
+import com.booknext.app.ai.KnowledgeEventConfirmationPolicy
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeCoverageTarget
 import com.booknext.app.ai.KnowledgeFailureAction
@@ -177,7 +178,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         onBatchStart(block.chapters)
         val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
         val directStartedAt = System.currentTimeMillis()
-        val direct = try {
+        var direct = try {
             KnowledgeChunkExtractor.extract(
                 generator = generator,
                 title = title,
@@ -214,6 +215,19 @@ class KnowledgeV2IngestionService @Inject constructor(
             promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
             schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
             startedAt = directStartedAt,
+            result = direct,
+        )
+        direct = confirmPendingEvents(
+            bookId = bookId,
+            generator = generator,
+            title = title,
+            author = author,
+            chapters = block.chapters,
+            identities = identities,
+            model = generator.label,
+            promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+            schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+            attempt = attempt,
             result = direct,
         )
         val expected = block.chapters.map { it.index }.toSet()
@@ -438,7 +452,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         var attempt = 1
         while (true) {
             val startedAt = System.currentTimeMillis()
-            val result = try {
+            var result = try {
                 KnowledgeChunkExtractor.extract(
                     generator = generator,
                     title = title,
@@ -479,6 +493,19 @@ class KnowledgeV2IngestionService @Inject constructor(
                 startedAt = startedAt,
                 result = result,
             )
+            result = confirmPendingEvents(
+                bookId = bookId,
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = listOf(chapter),
+                identities = mapOf(chapter.index to identity),
+                model = generator.label,
+                promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                attempt = attempt,
+                result = result,
+            )
             if (!result.failed) return result
             val action = KnowledgeRetryPolicy.action(
                 failure = result.failureType,
@@ -489,6 +516,114 @@ class KnowledgeV2IngestionService @Inject constructor(
             delay(KnowledgeRetryPolicy.retryDelayMs(attempt, result.failureType))
             attempt++
         }
+    }
+
+    private suspend fun confirmPendingEvents(
+        bookId: String,
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+        identities: Map<Int, com.booknext.app.data.local.db.ChapterIdentityEntity>,
+        model: String,
+        promptVersion: Int,
+        schemaVersion: Int,
+        attempt: Int,
+        result: KnowledgeChunkExtractor.Result,
+    ): KnowledgeChunkExtractor.Result {
+        val pending = chapters.filter { chapter ->
+            result.eventStates[chapter.index] ==
+                com.booknext.app.ai.KnowledgeExtractionCompletion.PARTIAL &&
+                result.chapterStates[chapter.index]?.status ==
+                com.booknext.app.ai.KnowledgeExtractionCompletion.PARTIAL
+        }
+        var resolved = result
+        pending.forEach { chapter ->
+            val startedAt = System.currentTimeMillis()
+            val confirmation = try {
+                KnowledgeChunkExtractor.confirmEventPresence(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    chapter = chapter,
+                    attempt = attempt,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                attemptRecorder.recordEventConfirmation(
+                    bookId = bookId,
+                    chapter = chapter,
+                    identity = identities[chapter.index],
+                    model = model,
+                    status = KnowledgeChunkExtractor.EventPresence.UNKNOWN,
+                    promptVersion = promptVersion,
+                    schemaVersion = schemaVersion,
+                    startedAt = startedAt,
+                    finishReason = null,
+                    errorCode = KnowledgeRetryPolicy.classify(error).name,
+                )
+                return@forEach
+            }
+            attemptRecorder.recordEventConfirmation(
+                bookId = bookId,
+                chapter = chapter,
+                identity = identities[chapter.index],
+                model = model,
+                status = confirmation.status,
+                promptVersion = promptVersion,
+                schemaVersion = schemaVersion,
+                startedAt = startedAt,
+                finishReason = confirmation.finishReason,
+                errorCode = confirmation.failureType.takeUnless {
+                    it == KnowledgeCallFailure.NONE
+                }?.name,
+            )
+            if (confirmation.status == KnowledgeChunkExtractor.EventPresence.NONE) {
+                resolved = KnowledgeEventConfirmationPolicy.applyNoEvents(resolved, chapter.index)
+            } else if (confirmation.status == KnowledgeChunkExtractor.EventPresence.PRESENT) {
+                val fallbackStartedAt = System.currentTimeMillis()
+                val fallback = try {
+                    KnowledgeChunkExtractor.extractEventCandidates(
+                        generator = generator,
+                        title = title,
+                        author = author,
+                        chapter = chapter,
+                        attempt = attempt,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    null
+                }
+                if (fallback != null) {
+                    attemptRecorder.recordEventFallback(
+                        bookId = bookId,
+                        chapter = chapter,
+                        identity = identities[chapter.index],
+                        model = model,
+                        fallback = fallback,
+                        promptVersion = promptVersion,
+                        schemaVersion = schemaVersion,
+                        startedAt = fallbackStartedAt,
+                    )
+                    when {
+                        fallback.events.isNotEmpty() ->
+                            resolved = KnowledgeEventConfirmationPolicy.applyEvents(
+                                resolved,
+                                chapter.index,
+                                fallback.events,
+                            )
+                        fallback.confirmedEmpty ->
+                            resolved = KnowledgeEventConfirmationPolicy.applyNoEvents(
+                                resolved,
+                                chapter.index,
+                            )
+                    }
+                }
+            }
+        }
+        return resolved
     }
 
     /**

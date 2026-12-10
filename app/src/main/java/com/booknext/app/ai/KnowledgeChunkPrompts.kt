@@ -53,8 +53,8 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 4
-    const val SCHEMA_VERSION = 4
+    const val PROMPT_VERSION = 5
+    const val SCHEMA_VERSION = 5
 
     private val chapterRegex = Regex(
         """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
@@ -214,6 +214,71 @@ object KnowledgeChunkPrompts {
         return listOf(ChatMessage("system", sys), ChatMessage("user", user))
     }
 
+    /** 一次只判断“有没有具体事件”的聚焦复核，避免完整输出协议里顺带漏写 NO_EVENTS。 */
+    fun eventPresenceMessages(
+        title: String,
+        author: String,
+        chapter: BookChapter,
+    ): List<ChatMessage> {
+        val system = """
+            你只负责判断这一章原文是否存在至少一个具体的剧情事件。
+            只使用用户给出的原文，不得补充书外知识，不得猜测。
+            具体事件必须有原文中实际出现的人物参与，并发生动作、对话、冲突、发现、旅行或状态变化。
+            纯环境描写、背景说明、抒情、目录、版权和总结不算事件。
+            只输出以下两种标签之一，不要输出解释、Markdown 或其他 XML：
+            <EVENT_STATUS>PRESENT</EVENT_STATUS>
+            <EVENT_STATUS>NONE</EVENT_STATUS>
+            如果不确定，也必须选择更保守的 NONE。
+        """.trimIndent()
+        val user = buildString {
+            if (title.isNotBlank()) append("<BOOK title=\"").append(escapeAttr(title)).append("\"/>\n")
+            if (author.isNotBlank()) append("<AUTHOR name=\"").append(escapeAttr(author)).append("\"/>\n")
+            append("<SOURCE id=\"1\" title=\"").append(escapeAttr(chapter.title)).append("\">\n")
+            append(chapter.text.trim()).append("\n</SOURCE>")
+        }
+        return listOf(ChatMessage("system", system), ChatMessage("user", user))
+    }
+
+    /**
+     * 事件补提取协议：模型只返回原句 ID，代码负责把 ID 回填成逐字原文和字符范围。
+     * 这避免模型复制引号、截断 evidence 或改写原文导致整条事件被丢弃。
+     */
+    fun eventCandidateMessages(
+        title: String,
+        author: String,
+        chapter: BookChapter,
+        sentences: List<KnowledgeSentenceSlice>,
+    ): List<ChatMessage> {
+        val system = """
+            你只从给定的原句列表中提取具体剧情事件。
+            每个事件必须使用一个原句 id，不能自己复制、改写或拼接原文。
+            事件描述要简洁具体；participants/actor/patient 只填写原句中有名有姓的人物提及。
+            event_type 只能是 action/dialogue/conflict/travel/discovery/state_change。
+            如果没有任何符合条件的完整事件，输出 <NO_EVENTS/>。
+            只输出 XML，不输出解释或 Markdown。
+        """.trimIndent()
+        val user = buildString {
+            if (title.isNotBlank()) append("<BOOK title=\"").append(escapeAttr(title)).append("\"/>\n")
+            if (author.isNotBlank()) append("<AUTHOR name=\"").append(escapeAttr(author)).append("\"/>\n")
+            append("<SENTENCES chapter=\"").append(escapeAttr(chapter.title)).append("\">\n")
+            sentences.forEach { sentence ->
+                append("<S id=\"").append(sentence.id).append("\">")
+                    .append(escapeText(sentence.text))
+                    .append("</S>\n")
+            }
+            append("</SENTENCES>\n")
+            append(
+                """
+                每个事件输出一行：
+                <EVENT sentence="原句id" participants="人物A|人物B" actor="人物A" patient="人物B" event_type="action">一个具体事件</EVENT>
+                没有任何事件时只输出 <NO_EVENTS/>。
+                不要输出没有 sentence id 的事件。
+                """.trimIndent(),
+            )
+        }
+        return listOf(ChatMessage("system", system), ChatMessage("user", user))
+    }
+
     fun parse(raw: String, expectedChapterIds: List<Int>): KnowledgeChunkDraft {
         val issues = ArrayList<String>()
         val parsed = LinkedHashMap<Int, KnowledgeChapterDraft>()
@@ -336,6 +401,9 @@ object KnowledgeChunkPrompts {
 
     private fun escapeAttr(value: String): String =
         value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun escapeText(value: String): String =
+        value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     private fun unescape(value: String): String =
         value.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")

@@ -94,6 +94,87 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
         )
     }
 
+    suspend fun recordEventConfirmation(
+        bookId: String,
+        chapter: BookChapter,
+        identity: ChapterIdentityEntity?,
+        model: String,
+        status: KnowledgeChunkExtractor.EventPresence,
+        promptVersion: Int,
+        schemaVersion: Int,
+        startedAt: Long,
+        finishReason: String?,
+        errorCode: String?,
+    ) {
+        if (bookId.isBlank()) return
+        val now = System.currentTimeMillis()
+        val completion = when (status) {
+            KnowledgeChunkExtractor.EventPresence.NONE ->
+                KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            KnowledgeChunkExtractor.EventPresence.PRESENT,
+            KnowledgeChunkExtractor.EventPresence.UNKNOWN ->
+                KnowledgeExtractionCompletion.INVALID
+        }
+        dao.insertAll(
+            listOf(
+                row(
+                    bookId = bookId,
+                    chapter = chapter,
+                    identity = identity,
+                    model = model,
+                    mode = com.booknext.app.data.local.db.KnowledgeExtractionAttemptMode.EVENT_PRESENCE,
+                    passIndex = 0,
+                    promptVersion = promptVersion,
+                    schemaVersion = schemaVersion,
+                    status = completion,
+                    finishReason = finishReason,
+                    errorCode = errorCode,
+                    startedAt = startedAt,
+                    updatedAt = now,
+                ),
+            ),
+        )
+    }
+
+    suspend fun recordEventFallback(
+        bookId: String,
+        chapter: BookChapter,
+        identity: ChapterIdentityEntity?,
+        model: String,
+        fallback: KnowledgeChunkExtractor.EventCandidateResult,
+        promptVersion: Int,
+        schemaVersion: Int,
+        startedAt: Long,
+    ) {
+        if (bookId.isBlank()) return
+        val completion = when {
+            fallback.events.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
+            fallback.confirmedEmpty -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            else -> KnowledgeExtractionCompletion.INVALID
+        }
+        dao.insertAll(
+            listOf(
+                row(
+                    bookId = bookId,
+                    chapter = chapter,
+                    identity = identity,
+                    model = model,
+                    mode = com.booknext.app.data.local.db.KnowledgeExtractionAttemptMode.EVENT_FALLBACK,
+                    passIndex = 0,
+                    promptVersion = promptVersion,
+                    schemaVersion = schemaVersion,
+                    status = completion,
+                    finishReason = fallback.finishReason,
+                    errorCode = fallback.failureType.takeUnless {
+                        it == KnowledgeCallFailure.NONE
+                    }?.name,
+                    startedAt = startedAt,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            ),
+        )
+    }
+
     private fun fallbackState(result: KnowledgeChunkExtractor.Result): KnowledgeChapterExtractionState =
         if (result.draft != null && result.failedChapterIds.isEmpty() && !result.failed) {
             KnowledgeChapterExtractionState(KnowledgeExtractionCompletion.COMPLETE)

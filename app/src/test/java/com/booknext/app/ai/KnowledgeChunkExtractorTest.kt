@@ -190,6 +190,56 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
+    fun focusedPresenceCheckParsesNoneAndPresent() = kotlinx.coroutines.runBlocking {
+        val chapter = BookChapter(0, "第一章", "清晨的村庄很安静。")
+        val none = KnowledgeChunkExtractor.confirmEventPresence(
+            generator = FakeGenerator("<EVENT_STATUS>NONE</EVENT_STATUS>"),
+            title = "测试书",
+            author = "作者",
+            chapter = chapter,
+        )
+        val present = KnowledgeChunkExtractor.confirmEventPresence(
+            generator = FakeGenerator("<EVENT_STATUS>PRESENT</EVENT_STATUS>"),
+            title = "测试书",
+            author = "作者",
+            chapter = chapter,
+        )
+        assertEquals(KnowledgeChunkExtractor.EventPresence.NONE, none.status)
+        assertFalse(none.failed)
+        assertEquals(KnowledgeChunkExtractor.EventPresence.PRESENT, present.status)
+        assertFalse(present.failed)
+    }
+
+    @Test
+    fun focusedPresenceCheckRejectsUnstructuredAnswer() = kotlinx.coroutines.runBlocking {
+        val result = KnowledgeChunkExtractor.confirmEventPresence(
+            generator = FakeGenerator("本章可能有事件"),
+            title = "测试书",
+            author = "作者",
+            chapter = BookChapter(0, "第一章", "测试正文。"),
+        )
+        assertEquals(KnowledgeChunkExtractor.EventPresence.UNKNOWN, result.status)
+        assertTrue(result.failed)
+    }
+
+    @Test
+    fun sentenceIdFallbackReturnsExactSourceQuote() = kotlinx.coroutines.runBlocking {
+        val chapter = BookChapter(0, "第一章", "甲在屋里等待消息。乙快步走进来。")
+        val result = KnowledgeChunkExtractor.extractEventCandidates(
+            generator = FakeGenerator(
+                """<EVENT sentence="2" participants="乙" actor="乙" event_type="travel">乙走进来</EVENT>""",
+            ),
+            title = "测试书",
+            author = "作者",
+            chapter = chapter,
+        )
+        assertFalse(result.failed)
+        assertEquals(1, result.events.size)
+        assertEquals("乙快步走进来。", result.events.single().quote)
+        assertEquals(9L, result.events.single().charStart)
+    }
+
+    @Test
     fun missingEventMarkerMakesEventAspectPartial() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="0">

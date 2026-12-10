@@ -8,6 +8,31 @@ import kotlinx.coroutines.withContext
  * 拆分重试、逐章事务写入、实体归并由上层流水线负责。
  */
 object KnowledgeChunkExtractor {
+    enum class EventPresence {
+        PRESENT,
+        NONE,
+        UNKNOWN,
+    }
+
+    data class EventPresenceResult(
+        val status: EventPresence,
+        val failed: Boolean,
+        val raw: String = "",
+        val finishReason: String? = null,
+        val failureType: KnowledgeCallFailure = KnowledgeCallFailure.NONE,
+        val errorMessage: String? = null,
+    )
+
+    data class EventCandidateResult(
+        val events: List<KnowledgeEvidenceCandidate> = emptyList(),
+        val confirmedEmpty: Boolean = false,
+        val failed: Boolean = false,
+        val raw: String = "",
+        val finishReason: String? = null,
+        val failureType: KnowledgeCallFailure = KnowledgeCallFailure.NONE,
+        val errorMessage: String? = null,
+    )
+
     data class Result(
         val draft: KnowledgeChunkDraft?,
         val failed: Boolean,
@@ -218,6 +243,290 @@ object KnowledgeChunkExtractor {
                 errorForLog,
                 droppedEventsForLog,
                 droppedEntitiesForLog,
+            )
+        }
+    }
+
+    suspend fun confirmEventPresence(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapter: BookChapter,
+        attempt: Int = 1,
+    ): EventPresenceResult {
+        val messages = KnowledgeChunkPrompts.eventPresenceMessages(title, author, chapter)
+        val maxTokens = 96
+        val trace = KnowledgeCallLogger.start(
+            bookTitle = title,
+            model = generator.label,
+            chapterNumbers = listOf(chapter.index + 1),
+            attempt = attempt,
+            messages = messages,
+            maxTokens = maxTokens,
+            passLabel = "事件存在性复核",
+        )
+        KnowledgeLiveStatus.start(trace)
+        val startedAt = System.nanoTime()
+        var raw = ""
+        var category = "unknown"
+        var error: String? = null
+        try {
+            val complete = withContext(trace) {
+                generator.complete(messages, maxTokens = maxTokens, temperature = 0.0)
+            }
+            if (complete != null) {
+                val value = complete.getOrElse { failure ->
+                    val failureType = KnowledgeRetryPolicy.classify(failure)
+                    category = KnowledgeRetryPolicy.category(failureType)
+                    error = failure.message ?: "事件存在性复核失败"
+                    return EventPresenceResult(
+                        status = EventPresence.UNKNOWN,
+                        failed = true,
+                        finishReason = trace.finishReason,
+                        failureType = failureType,
+                        errorMessage = error,
+                    )
+                }
+                raw = value
+            } else {
+                val text = StringBuilder()
+                var streamFailure: String? = null
+                withContext(trace) {
+                    generator.stream(messages, maxTokens = maxTokens, temperature = 0.0).collect { chunk ->
+                        when (chunk) {
+                            is AiChunk.Text -> text.append(chunk.text)
+                            is AiChunk.Failed -> streamFailure = chunk.message
+                            AiChunk.Done, is AiChunk.Stalled -> Unit
+                        }
+                    }
+                }
+                raw = text.toString()
+                if (streamFailure != null) {
+                    val failureType = KnowledgeRetryPolicy.classify(AiException(streamFailure))
+                    category = KnowledgeRetryPolicy.category(failureType)
+                    error = streamFailure
+                    return EventPresenceResult(
+                        status = EventPresence.UNKNOWN,
+                        failed = true,
+                        raw = raw,
+                        finishReason = trace.finishReason,
+                        failureType = failureType,
+                        errorMessage = error,
+                    )
+                }
+            }
+            val finishReason = trace.finishReason
+            if (finishReason.equals("length", ignoreCase = true)) {
+                category = "output_truncated"
+                error = "事件存在性复核被 max_tokens 截断"
+                return EventPresenceResult(
+                    status = EventPresence.UNKNOWN,
+                    failed = true,
+                    raw = raw,
+                    finishReason = finishReason,
+                    failureType = KnowledgeCallFailure.OUTPUT_TRUNCATED,
+                    errorMessage = error,
+                )
+            }
+            val normalized = raw.uppercase()
+            val status = when {
+                Regex("""<EVENT_STATUS>\s*NONE\s*</EVENT_STATUS>""").containsMatchIn(normalized) ->
+                    EventPresence.NONE
+                Regex("""<EVENT_STATUS>\s*PRESENT\s*</EVENT_STATUS>""").containsMatchIn(normalized) ->
+                    EventPresence.PRESENT
+                else -> EventPresence.UNKNOWN
+            }
+            if (status == EventPresence.UNKNOWN) {
+                category = "parse_error"
+                error = "事件存在性复核没有返回 PRESENT 或 NONE"
+                return EventPresenceResult(
+                    status = status,
+                    failed = true,
+                    raw = raw,
+                    finishReason = finishReason,
+                    failureType = KnowledgeCallFailure.PARSE_ERROR,
+                    errorMessage = error,
+                )
+            }
+            category = "success"
+            return EventPresenceResult(
+                status = status,
+                failed = false,
+                raw = raw,
+                finishReason = finishReason,
+            )
+        } catch (cancelled: CancellationException) {
+            category = "cancelled"
+            error = cancelled.message
+            throw cancelled
+        } catch (failure: Throwable) {
+            category = "http_or_transport_error"
+            error = failure.message ?: failure::class.simpleName
+            throw failure
+        } finally {
+            KnowledgeLiveStatus.clear(trace)
+            KnowledgeCallLogger.finish(
+                trace,
+                category,
+                (System.nanoTime() - startedAt) / 1_000_000,
+                raw,
+                error,
+            )
+        }
+    }
+
+    suspend fun extractEventCandidates(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapter: BookChapter,
+        attempt: Int = 1,
+    ): EventCandidateResult {
+        val sentences = KnowledgeSentenceIndex.split(chapter.text)
+        if (sentences.isEmpty()) {
+            return EventCandidateResult(failed = true, errorMessage = "章节没有可用于事件提取的原句")
+        }
+        val messages = KnowledgeChunkPrompts.eventCandidateMessages(title, author, chapter, sentences)
+        val maxTokens = minOf(3_000, generator.outputTokenLimit).coerceAtLeast(800)
+        val trace = KnowledgeCallLogger.start(
+            bookTitle = title,
+            model = generator.label,
+            chapterNumbers = listOf(chapter.index + 1),
+            attempt = attempt,
+            messages = messages,
+            maxTokens = maxTokens,
+            passLabel = "事件原句补提取",
+        )
+        KnowledgeLiveStatus.start(trace)
+        val startedAt = System.nanoTime()
+        var raw = ""
+        var category = "unknown"
+        var error: String? = null
+        try {
+            val complete = withContext(trace) {
+                generator.complete(messages, maxTokens = maxTokens, temperature = 0.0)
+            }
+            if (complete != null) {
+                raw = complete.getOrElse { failure ->
+                    val failureType = KnowledgeRetryPolicy.classify(failure)
+                    category = KnowledgeRetryPolicy.category(failureType)
+                    error = failure.message ?: "事件原句补提取失败"
+                    return EventCandidateResult(
+                        failed = true,
+                        finishReason = trace.finishReason,
+                        failureType = failureType,
+                        errorMessage = error,
+                    )
+                }
+            } else {
+                val text = StringBuilder()
+                var streamFailure: String? = null
+                withContext(trace) {
+                    generator.stream(messages, maxTokens = maxTokens, temperature = 0.0).collect { chunk ->
+                        when (chunk) {
+                            is AiChunk.Text -> text.append(chunk.text)
+                            is AiChunk.Failed -> streamFailure = chunk.message
+                            AiChunk.Done, is AiChunk.Stalled -> Unit
+                        }
+                    }
+                }
+                raw = text.toString()
+                if (streamFailure != null) {
+                    val failureType = KnowledgeRetryPolicy.classify(AiException(streamFailure))
+                    category = KnowledgeRetryPolicy.category(failureType)
+                    error = streamFailure
+                    return EventCandidateResult(
+                        failed = true,
+                        raw = raw,
+                        finishReason = trace.finishReason,
+                        failureType = failureType,
+                        errorMessage = error,
+                    )
+                }
+            }
+            if (trace.finishReason.equals("length", ignoreCase = true)) {
+                category = "output_truncated"
+                error = "事件原句补提取被 max_tokens 截断"
+                return EventCandidateResult(
+                    failed = true,
+                    raw = raw,
+                    finishReason = trace.finishReason,
+                    failureType = KnowledgeCallFailure.OUTPUT_TRUNCATED,
+                    errorMessage = error,
+                )
+            }
+            val byId = sentences.associateBy { it.id }
+            val attr = Regex("""([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*["']([^"']*)["']""")
+            val eventTags = Regex("""(?is)<EVENT(?:\s+([^>]*?))?>(.*?)</EVENT>""")
+            val parsed = eventTags.findAll(raw).mapNotNull { match ->
+                val values = attr.findAll(match.groupValues[1]).associate {
+                    it.groupValues[1].lowercase() to it.groupValues[2]
+                }
+                val sentence = values["sentence"]?.toIntOrNull()?.let(byId::get) ?: return@mapNotNull null
+                val description = match.groupValues[2]
+                    .replace(Regex("(?is)<[^>]+>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (description.isBlank()) return@mapNotNull null
+                KnowledgeSentenceIndex.eventCandidate(
+                    slice = sentence,
+                    text = description,
+                    participants = (values["participants"] ?: "").split("|", "、")
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() },
+                    actor = values["actor"].orEmpty(),
+                    patient = values["patient"].orEmpty(),
+                    eventType = values["event_type"].orEmpty().ifBlank { "ACTION" }.uppercase(),
+                    importance = values["importance"].orEmpty().ifBlank { "NORMAL" }.uppercase(),
+                )
+            }.distinctBy { ChapterIdentityPlanner.normalizeForIdentity(it.quote) }.toList()
+            val maximumEvents = (chapter.text.length / 300).coerceIn(6, 16)
+            if (parsed.size > maximumEvents) {
+                category = "event_overflow"
+                error = "事件原句补提取过密：${parsed.size} 条，章节上限 $maximumEvents"
+                return EventCandidateResult(
+                    failed = true,
+                    raw = raw,
+                    finishReason = trace.finishReason,
+                    failureType = KnowledgeCallFailure.PARSE_ERROR,
+                    errorMessage = error,
+                )
+            }
+            val noEvents = Regex("""(?is)<NO_EVENTS\s*/>""").containsMatchIn(raw)
+            if (parsed.isEmpty() && !noEvents) {
+                category = "parse_error"
+                error = "事件原句补提取没有返回可验证事件或 NO_EVENTS"
+                return EventCandidateResult(
+                    failed = true,
+                    raw = raw,
+                    finishReason = trace.finishReason,
+                    failureType = KnowledgeCallFailure.PARSE_ERROR,
+                    errorMessage = error,
+                )
+            }
+            category = "success"
+            return EventCandidateResult(
+                events = parsed,
+                confirmedEmpty = parsed.isEmpty() && noEvents,
+                raw = raw,
+                finishReason = trace.finishReason,
+            )
+        } catch (cancelled: CancellationException) {
+            category = "cancelled"
+            error = cancelled.message
+            throw cancelled
+        } catch (failure: Throwable) {
+            category = "http_or_transport_error"
+            error = failure.message ?: failure::class.simpleName
+            throw failure
+        } finally {
+            KnowledgeLiveStatus.clear(trace)
+            KnowledgeCallLogger.finish(
+                trace,
+                category,
+                (System.nanoTime() - startedAt) / 1_000_000,
+                raw,
+                error,
             )
         }
     }

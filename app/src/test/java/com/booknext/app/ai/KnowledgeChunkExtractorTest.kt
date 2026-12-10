@@ -401,6 +401,23 @@ class KnowledgeChunkExtractorTest {
         assertTrue(result.errorMessage.orEmpty().contains("奖项或出版机构"))
     }
 
+    @Test
+    fun extractorSplitsOversizedChapterAndMergesUnderOriginalIndex() = kotlinx.coroutines.runBlocking {
+        val source = (1..800).joinToString("") { "第${it}句用于组成超长章节。" }
+        val result = KnowledgeChunkExtractor.extract(
+            generator = SegmentFakeGenerator(),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(17, "超长章", source)),
+            includeBlockSummary = false,
+        )
+        assertFalse(result.failed)
+        assertEquals("success_chunked_long_chapter", result.resultCategory)
+        assertEquals(17, result.draft?.chapters?.single()?.chapterIndex)
+        assertTrue(result.raw.contains("SEGMENT 2/"))
+        assertEquals(KnowledgeExtractionCompletion.EMPTY_CONFIRMED, result.eventStates[17])
+    }
+
     private class FakeGenerator(
         private val raw: String,
         private val finishReason: String? = null,
@@ -414,6 +431,25 @@ class KnowledgeChunkExtractorTest {
         ): Flow<AiChunk> = flow {
             currentCoroutineContext()[KnowledgeCallTrace]?.finishReason = finishReason
             emit(AiChunk.Text(raw))
+            emit(AiChunk.Done)
+        }
+    }
+
+    private class SegmentFakeGenerator : TextGenerator {
+        override val label = "fake-segment"
+        override val cacheTag = "fake-segment"
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            val sourceId = Regex("""<SOURCE\s+id="(\d+)"""")
+                .find(messages.last().content)
+                ?.groupValues
+                ?.get(1)
+                ?: "0"
+            emit(AiChunk.Text("<CH id=\"$sourceId\"><SUMMARY>分段摘要。</SUMMARY><NO_EVENTS/></CH>"))
             emit(AiChunk.Done)
         }
     }

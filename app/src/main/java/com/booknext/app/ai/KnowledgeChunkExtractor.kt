@@ -65,6 +65,38 @@ object KnowledgeChunkExtractor {
         localPass: KnowledgeLocalPass? = null,
         knownCharacters: List<String> = emptyList(),
     ): Result {
+        if (chapters.size == 1) {
+            val plan = KnowledgeChapterSegmenter.plan(chapters.single(), generator)
+            if (plan.requiresSplit) {
+                return extractSplit(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    plan = plan,
+                    attempt = attempt,
+                    forceEvents = forceEvents,
+                    localPass = localPass,
+                    knownCharacters = knownCharacters,
+                )
+            }
+        }
+        return extractOnce(
+            generator, title, author, chapters, includeBlockSummary,
+            attempt, forceEvents, localPass, knownCharacters,
+        )
+    }
+
+    private suspend fun extractOnce(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+        includeBlockSummary: Boolean,
+        attempt: Int = 1,
+        forceEvents: Boolean = false,
+        localPass: KnowledgeLocalPass? = null,
+        knownCharacters: List<String> = emptyList(),
+    ): Result {
         if (chapters.isEmpty()) return Result(null, failed = true, errorMessage = "没有待抽取章节")
         if (localPass != null && chapters.size != 1) {
             return Result(null, failed = true, errorMessage = "本地分遍抽取每次必须只处理一章")
@@ -244,6 +276,95 @@ object KnowledgeChunkExtractor {
                 droppedEntitiesForLog,
             )
         }
+    }
+
+    private suspend fun extractSplit(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        plan: KnowledgeChapterSegmentPlan,
+        attempt: Int,
+        forceEvents: Boolean,
+        localPass: KnowledgeLocalPass?,
+        knownCharacters: List<String>,
+    ): Result {
+        val segmentResults = plan.segments.map { segment ->
+            extractOnce(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = listOf(segment),
+                includeBlockSummary = false,
+                attempt = attempt,
+                forceEvents = forceEvents,
+                localPass = localPass,
+                knownCharacters = knownCharacters,
+            )
+        }
+        val drafts = segmentResults.mapNotNull { result ->
+            result.draft?.chapters?.firstOrNull()?.copy(chapterIndex = plan.original.index)
+        }
+        val merged = KnowledgeChapterSegmentMerger.merge(plan, drafts)
+        val failedResult = segmentResults.firstOrNull { it.failed }
+        val issues = buildList {
+            addAll(segmentResults.flatMap { it.draft?.issues.orEmpty() })
+            segmentResults.mapIndexedNotNull { index, result ->
+                result.errorMessage?.takeIf { it.isNotBlank() }?.let { "第 ${index + 1} 段：$it" }
+            }.forEach(::add)
+        }.distinct()
+        val eventsRequired = localPass == KnowledgeLocalPass.EVENTS ||
+            (localPass == null && !(generator.isLocal && !forceEvents))
+        val mergedEvents = merged?.events.orEmpty()
+        val eventState = when {
+            failedResult != null -> KnowledgeExtractionCompletion.PARTIAL
+            mergedEvents.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
+            merged?.eventsConfirmedEmpty == true -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            else -> KnowledgeExtractionCompletion.PARTIAL
+        }
+        val completed = failedResult == null && merged != null &&
+            (
+                !eventsRequired ||
+                    eventState == KnowledgeExtractionCompletion.COMPLETE ||
+                    eventState == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+                )
+        return Result(
+            draft = merged?.let { KnowledgeChunkDraft(null, listOf(it), issues) },
+            failed = !completed,
+            formatMismatch = segmentResults.any { it.formatMismatch },
+            errorMessage = issues.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            raw = segmentResults.mapIndexed { index, result ->
+                "<!-- SEGMENT ${index + 1}/${segmentResults.size} -->\n${result.raw}"
+            }.joinToString("\n"),
+            resultCategory = when {
+                completed -> "success_chunked_long_chapter"
+                else -> failedResult?.resultCategory ?: "parse_error"
+            },
+            failureType = if (completed) {
+                KnowledgeCallFailure.NONE
+            } else {
+                failedResult?.failureType ?: KnowledgeCallFailure.PARSE_ERROR
+            },
+            failedChapterIds = if (completed) emptySet() else setOf(plan.original.index),
+            droppedEvents = segmentResults.sumOf { it.droppedEvents },
+            droppedEntities = segmentResults.sumOf { it.droppedEntities },
+            finishReason = failedResult?.finishReason
+                ?: segmentResults.firstNotNullOfOrNull { it.finishReason },
+            chapterStates = mapOf(
+                plan.original.index to KnowledgeChapterExtractionState(
+                    status = if (completed) {
+                        KnowledgeExtractionCompletion.COMPLETE
+                    } else {
+                        KnowledgeExtractionCompletion.PARTIAL
+                    },
+                    issues = issues,
+                ),
+            ),
+            eventStates = if (eventsRequired) {
+                mapOf(plan.original.index to eventState)
+            } else {
+                emptyMap()
+            },
+        )
     }
 
     suspend fun confirmEventPresence(

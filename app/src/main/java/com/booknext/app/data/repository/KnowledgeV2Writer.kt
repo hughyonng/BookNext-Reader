@@ -97,6 +97,7 @@ class KnowledgeV2Writer @Inject constructor(
         val suspectedLinks = ArrayList<EntitySuspectedLinkEntity>()
         val suppressedFactIds = HashSet<String>()
         val suppressedEventIds = HashSet<String>()
+        val suppressedEventSignatures = ArrayList<Pair<String, String>>()
 
         for (chapterDraft in draft.chapters) {
             val chapter = identities.getValue(chapterDraft.chapterIndex)
@@ -105,9 +106,27 @@ class KnowledgeV2Writer @Inject constructor(
             suppressedFactIds += eventDao.factIdsForChapterWithType(
                 bookId, chapter.stableChapterId, KnowledgeType.CONTRADICTED.name,
             )
-            suppressedEventIds += eventDao.eventIdsForChapterWithType(
+            val contradictedEventIds = eventDao.eventIdsForChapterWithType(
                 bookId, chapter.stableChapterId, KnowledgeType.CONTRADICTED.name,
             )
+            suppressedEventIds += contradictedEventIds
+            if (contradictedEventIds.isNotEmpty()) {
+                val contradictedEvents = eventDao.eventsFor(contradictedEventIds).associateBy { it.eventId }
+                val contradictedSources = eventDao.sourcesFor(contradictedEventIds)
+                    .groupBy { it.eventId }
+                val evidenceById = entityDao.evidenceVisibleAt(bookId, chapter.chapterIndex)
+                    .associateBy { it.evidenceId }
+                contradictedEventIds.forEach { eventId ->
+                    val event = contradictedEvents[eventId] ?: return@forEach
+                    val quote = contradictedSources[eventId]
+                        .orEmpty()
+                        .firstNotNullOfOrNull { source -> evidenceById[source.evidenceId]?.quoteText }
+                        .orEmpty()
+                    suppressedEventSignatures +=
+                        ChapterIdentityPlanner.normalizeForIdentity(event.title) to
+                        ChapterIdentityPlanner.normalizeForIdentity(quote)
+                }
+            }
             eventDao.clearFactsForChapter(bookId, chapter.stableChapterId)
             val oldEventIds = eventDao.eventIdsForChapter(bookId, chapter.stableChapterId)
             if (oldEventIds.isNotEmpty()) {
@@ -175,13 +194,26 @@ class KnowledgeV2Writer @Inject constructor(
                     ChapterIdentityPlanner.normalizeForIdentity(event.text),
                     ChapterIdentityPlanner.normalizeForIdentity(event.quote),
                 )
+                val normalizedText = ChapterIdentityPlanner.normalizeForIdentity(event.text)
+                val normalizedQuote = ChapterIdentityPlanner.normalizeForIdentity(event.quote)
+                val correctedByContent = suppressedEventSignatures.any { (oldText, oldQuote) ->
+                    oldQuote == normalizedQuote && (
+                        oldText == normalizedText ||
+                            oldText.contains(normalizedText) ||
+                            normalizedText.contains(oldText)
+                        )
+                }
                 events += KnowledgeEventEntity(
                     eventId = eventId,
                     bookId = bookId,
                     eventType = "EVENT",
                     title = event.text,
                     description = event.text,
-                    knowledgeType = event.knowledgeType,
+                    knowledgeType = if (correctedByContent) {
+                        KnowledgeType.CONTRADICTED.name
+                    } else {
+                        event.knowledgeType
+                    },
                     confidence = event.confidence,
                     promptVersion = ChapterExtractor.PROMPT_VERSION,
                     schemaVersion = ChapterExtractor.SCHEMA_VERSION,

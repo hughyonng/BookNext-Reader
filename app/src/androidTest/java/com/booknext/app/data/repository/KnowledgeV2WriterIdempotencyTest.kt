@@ -10,6 +10,10 @@ import com.booknext.app.ai.KnowledgeEvidenceCandidate
 import com.booknext.app.ai.KnowledgeNamedDraft
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterIdentityEntity
+import com.booknext.app.data.local.db.EventSourceEntity
+import com.booknext.app.data.local.db.KnowledgeEventEntity
+import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
+import com.booknext.app.data.local.db.KnowledgeType
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -101,6 +105,73 @@ class KnowledgeV2WriterIdempotencyTest {
         val afterRebuild = database.knowledgeEventGraphDao().eventsVisibleAt(BOOK, 10)
             .first { it.eventId == suppressed.eventId }
         assertEquals("CONTRADICTED", afterRebuild.knowledgeType)
+    }
+
+    @Test
+    fun contradictedLegacyEventIdFollowsContentAcrossStableIdUpgrade() = runBlocking {
+        val writer = writer()
+        val identity = identity(0, "chapter-0")
+        database.knowledgeBuildStateDao().upsertIdentities(listOf(identity))
+        val evidenceId = "legacy-evidence"
+        database.knowledgeEntityGraphDao().upsertEvidence(
+            KnowledgeEvidenceEntity(
+                evidenceId = evidenceId,
+                bookId = BOOK,
+                stableChapterId = identity.stableChapterId,
+                chapterIndex = 0,
+                formatType = "EPUB",
+                locatorType = "chapter_quote",
+                locatorData = "chapter-0.xhtml",
+                quoteText = "林风拜入青云宗",
+                normalizedText = "林风拜入青云宗",
+            ),
+        )
+        database.knowledgeEventGraphDao().upsertEvent(
+            KnowledgeEventEntity(
+                eventId = "v2_legacy_index_event",
+                bookId = BOOK,
+                eventType = "EVENT",
+                title = "林风拜入青云宗",
+                description = "林风拜入青云宗",
+                knowledgeType = KnowledgeType.CONTRADICTED.name,
+                promptVersion = 1,
+                schemaVersion = 1,
+            ),
+        )
+        database.knowledgeEventGraphDao().insertSources(
+            listOf(
+                EventSourceEntity(
+                    eventId = "v2_legacy_index_event",
+                    bookId = BOOK,
+                    evidenceId = evidenceId,
+                    stableChapterId = identity.stableChapterId,
+                    chapterIndex = 0,
+                    sequence = 0,
+                ),
+            ),
+        )
+
+        val draft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(chapterDraft(0)),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to identity),
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+            ).ok,
+        )
+
+        val rebuilt = database.knowledgeEventGraphDao().eventsVisibleAt(BOOK, 0)
+            .single { it.title == "林风拜入青云宗" }
+        assertEquals(KnowledgeType.CONTRADICTED.name, rebuilt.knowledgeType)
+        assertTrue(rebuilt.eventId != "v2_legacy_index_event")
     }
 
     private fun writer(): KnowledgeV2Writer {

@@ -243,6 +243,9 @@ interface KnowledgeEventGraphDao {
     @Query("SELECT * FROM event_participants WHERE eventId IN (:eventIds)")
     suspend fun participantsFor(eventIds: List<String>): List<EventParticipantEntity>
 
+    @Query("SELECT * FROM knowledge_events WHERE eventId IN (:eventIds)")
+    suspend fun eventsFor(eventIds: List<String>): List<KnowledgeEventEntity>
+
     @Query("SELECT * FROM event_sources WHERE eventId IN (:eventIds) ORDER BY eventId, sequence")
     suspend fun sourcesFor(eventIds: List<String>): List<EventSourceEntity>
 

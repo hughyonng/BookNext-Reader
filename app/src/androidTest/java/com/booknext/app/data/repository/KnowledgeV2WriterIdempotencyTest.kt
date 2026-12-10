@@ -301,6 +301,126 @@ class KnowledgeV2WriterIdempotencyTest {
         assertEquals("1", attributes[EntityAttributeKey.SOURCE_CHAPTER])
     }
 
+    @Test
+    fun laterGenericOccurrenceDoesNotDowngradePreviouslyAcceptedItem() = runBlocking {
+        val writer = writer()
+        val identities = listOf(
+            identity(0, "chapter-0"),
+            identity(1, "chapter-1"),
+        ).associateBy { it.chapterIndex }
+        database.knowledgeBuildStateDao().upsertIdentities(identities.values.toList())
+        val generic = KnowledgeNamedDraft("布包", "普通包裹", "布包")
+        val acceptedDraft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                chapterDraft(0).copy(
+                    events = listOf(
+                        KnowledgeEvidenceCandidate(
+                            quote = "林风拿起布包离开",
+                            participants = listOf("林风"),
+                        ),
+                    ),
+                    items = listOf(generic),
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = identities,
+                draft = acceptedDraft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+            ).ok,
+        )
+        val filteredDraft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                chapterDraft(1).copy(
+                    events = emptyList(),
+                    items = listOf(generic),
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = identities,
+                draft = filteredDraft,
+                blockIndex = 1,
+                blockStart = 1,
+                blockEnd = 1,
+                blockSummary = null,
+            ).ok,
+        )
+
+        assertEquals(
+            0,
+            database.entityAttributeDao().countByValue(
+                BOOK,
+                EntityAttributeKey.QUALITY_STATUS,
+                EntityQualityStatus.FILTERED_QUALITY,
+            ),
+        )
+        val item = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 1)
+            .single { it.entityType == "ITEM" && it.canonicalName == "布包" }
+        val attributes = database.entityAttributeDao().forEntity(BOOK, item.entityId)
+            .associate { it.key to it.value }
+        assertEquals(EntityQualityStatus.ACCEPTED, attributes[EntityAttributeKey.QUALITY_STATUS])
+        assertEquals("KEY", attributes[EntityAttributeKey.IMPORTANCE])
+    }
+
+    @Test
+    fun aliasesAndChapterRoleRemainAuditableAfterWrite() = runBlocking {
+        val writer = writer()
+        val identity = identity(0, "chapter-0")
+        database.knowledgeBuildStateDao().upsertIdentities(listOf(identity))
+        val draft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                chapterDraft(0).copy(
+                    characters = listOf(
+                        KnowledgeNamedDraft(
+                            name = "韩立",
+                            note = "外门弟子",
+                            evidence = "韩立拜入青云宗",
+                            aliases = listOf("韩师弟", "立哥"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to identity),
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+            ).ok,
+        )
+
+        val person = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 0)
+            .single { it.entityType == "PERSON" && it.canonicalName == "韩立" }
+        val aliases = database.knowledgeEntityGraphDao().aliasesForEntity(BOOK, person.entityId)
+            .map { it.aliasText }
+        assertEquals(setOf("韩立", "韩师弟", "立哥"), aliases.toSet())
+        val mention = database.knowledgeEntityGraphDao().mentionsForEntity(BOOK, person.entityId)
+            .single()
+        assertEquals("外门弟子", mention.roleInChapter)
+        val roleFact = database.knowledgeEventGraphDao().factsVisibleAt(BOOK, 0)
+            .single { it.factType == "PERSON" && it.subjectEntityId == person.entityId }
+        assertEquals("mentioned", roleFact.predicate)
+        assertEquals("外门弟子", roleFact.objectText)
+    }
+
     private fun writer(): KnowledgeV2Writer {
         val legacy = ChapterKnowledgeRepository(
             database.chapterSummaryDao(),

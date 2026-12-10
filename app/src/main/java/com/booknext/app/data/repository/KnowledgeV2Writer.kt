@@ -627,6 +627,15 @@ class KnowledgeV2Writer @Inject constructor(
                     compareBy<ItemDecisionRecord> { it.chapter.chapterIndex }
                         .thenBy { it.decision.item.name },
                 ) ?: return@forEach
+                val existingEntityId = aliases["${KnowledgeEntityType.ITEM.name}:$normalized"]?.entityId
+                    ?: allEntities.values.firstOrNull {
+                        it.entityType == KnowledgeEntityType.ITEM.name &&
+                            ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName) == normalized
+                    }?.entityId
+                if (existingEntityId != null) {
+                    entityAttributeDao.deleteEntity(bookId, filteredId)
+                    return@forEach
+                }
                 attributes += itemAttributes(
                     bookId = bookId,
                     entityId = filteredId,

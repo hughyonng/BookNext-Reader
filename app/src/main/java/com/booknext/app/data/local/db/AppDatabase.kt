@@ -37,7 +37,7 @@ import androidx.room.RoomDatabase
         KnowledgeExtractionAttemptEntity::class,
         ChapterSourceMetaEntity::class,
     ],
-    version = 21,
+    version = 22,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -283,6 +283,16 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE `chapter_knowledge_status` " +
                         "ADD COLUMN `eventStatus` TEXT NOT NULL DEFAULT 'legacy_unknown'",
+                )
+            }
+        }
+
+        /** v22：把源文件缺章从模型失败中拆出来，避免误计入重试预算。 */
+        val MIGRATION_21_22 = object : androidx.room.migration.Migration(21, 22) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `book_knowledge_state` " +
+                        "ADD COLUMN `sourceMissingChapters` INTEGER NOT NULL DEFAULT 0",
                 )
             }
         }

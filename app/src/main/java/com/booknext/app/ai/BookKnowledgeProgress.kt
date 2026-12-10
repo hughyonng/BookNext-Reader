@@ -39,6 +39,8 @@ data class KnowledgeBuildProgress(
     /** 2026-12-05 A7 复核修复新增：这一轮里累计失败（但没有导致整体停摆）的章节数——单次失败不再
      * 整本书停摆，这个数字让用户/排障者能看到"有多少章还没整理好、可能需要手动重试" */
     val failedChapters: Int = 0,
+    /** 书籍源文件本身不存在的章节；不消耗模型重试次数。 */
+    val sourceMissingChapters: Int = 0,
     /** 当前建库模型和本轮使用的批次上限，用于 UI 解释“为什么完成数还没变”。 */
     val activeModel: String = "",
     val batchSize: Int = 0,
@@ -67,7 +69,14 @@ object KnowledgeBuildProgressText {
     fun describe(progress: KnowledgeBuildProgress): String = when (progress.phase) {
         KnowledgeBuildPhase.IDLE -> ""
         KnowledgeBuildPhase.DONE ->
-            if (progress.failedChapters > 0) "本轮完成，${progress.failedChapters} 章待重试" else "已整理完成"
+            when {
+                progress.sourceMissingChapters > 0 && progress.failedChapters > 0 ->
+                    "本轮完成，${progress.failedChapters} 章待重试，源文件缺 ${progress.sourceMissingChapters} 章"
+                progress.sourceMissingChapters > 0 ->
+                    "已整理可读取内容，源文件缺 ${progress.sourceMissingChapters} 章"
+                progress.failedChapters > 0 -> "本轮完成，${progress.failedChapters} 章待重试"
+                else -> "已整理完成"
+            }
         KnowledgeBuildPhase.FAILED -> "整理失败：${progress.errorMessage?.ifBlank { null } ?: "未知原因"}"
         KnowledgeBuildPhase.CHAPTERS ->
             if (progress.scale == BookScale.REGULAR) "正在整理，马上完成"
@@ -75,6 +84,7 @@ object KnowledgeBuildProgressText {
                 append("已整理 ${progress.doneChapters} 章（共${progress.totalChapters}章）")
                 if (progress.continuousCoverageEnd >= 0) append("，连续覆盖到第${progress.continuousCoverageEnd + 1}章")
                 if (progress.failedChapters > 0) append("，其中 ${progress.failedChapters} 章失败待重试")
+                if (progress.sourceMissingChapters > 0) append("，源文件缺 ${progress.sourceMissingChapters} 章")
             }
         KnowledgeBuildPhase.LAYERS ->
             if (progress.scale == BookScale.REGULAR) "正在整理，马上完成"

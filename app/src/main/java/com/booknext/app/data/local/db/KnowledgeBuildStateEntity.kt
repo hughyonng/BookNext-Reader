@@ -26,6 +26,7 @@ data class KnowledgeBuildStateEntity(
     val currentBlockEnd: Int = 0,
     val doneChapters: Int = 0,
     val failedChapters: Int = 0,
+    val sourceMissingChapters: Int = 0,
     val totalChapters: Int = 0,
     val l1DoneBlocks: Int = 0,
     val l1TotalBlocks: Int = 0,

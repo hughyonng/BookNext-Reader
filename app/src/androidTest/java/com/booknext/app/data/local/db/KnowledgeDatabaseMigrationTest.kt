@@ -245,6 +245,38 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate21To22SeparatesSourceMissingFromFailedChapters() {
+        helper.createDatabase(TEST_DB_21_22, 21).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_21_22,
+            22,
+            true,
+            AppDatabase.MIGRATION_21_22,
+        )
+        db.execSQL(
+            "INSERT INTO book_knowledge_state " +
+                "(bookId, status, phase, currentChapterIndex, currentBlockStart, currentBlockEnd, " +
+                "doneChapters, failedChapters, totalChapters, l1DoneBlocks, l1TotalBlocks, " +
+                "l2DoneChapters, l3GeneratedChapters, continuousCoverageEnd, activeModel, " +
+                "startedAt, updatedAt, completedAt, sourceMissingChapters) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1", "running", "l1", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, "model",
+                1L, 2L, 0L, 3,
+            ),
+        )
+        val sourceMissing = db.query(
+            "SELECT sourceMissingChapters FROM book_knowledge_state WHERE bookId=?",
+            arrayOf("book-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getInt(0)
+        }
+        assertEquals(3, sourceMissing)
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
@@ -252,5 +284,6 @@ class KnowledgeDatabaseMigrationTest {
         const val TEST_DB_18_19 = "knowledge-migration-test-18-19"
         const val TEST_DB_19_20 = "knowledge-migration-test-19-20"
         const val TEST_DB_20_21 = "knowledge-migration-test-20-21"
+        const val TEST_DB_21_22 = "knowledge-migration-test-21-22"
     }
 }

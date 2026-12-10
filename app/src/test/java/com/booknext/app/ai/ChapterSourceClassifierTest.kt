@@ -32,6 +32,7 @@ class ChapterSourceClassifierTest {
         assertEquals(KnowledgeChapterSourceKind.UNKNOWN, kind("无标题"))
         assertEquals(true, ChapterSourcePolicy.isKnowledgeIndexable(KnowledgeChapterSourceKind.UNKNOWN))
         assertEquals(false, ChapterSourcePolicy.isKnowledgeIndexable(KnowledgeChapterSourceKind.TOC))
+        assertEquals(false, ChapterSourcePolicy.isKnowledgeIndexable(KnowledgeChapterSourceKind.SOURCE_MISSING))
     }
 
     @Test

@@ -475,6 +475,7 @@ class BookKnowledgeScheduler @Inject constructor(
         } else {
             mutableSetOf()
         }
+        var sourceMissingCount = 0
         var failedCount = 0
         var lastErrorMessage: String? = null
         updateProgress(bookId) {
@@ -515,16 +516,28 @@ class BookKnowledgeScheduler @Inject constructor(
                             index !in excludedChapterIndices
                     }
                 for (idx in absent) {
-                    repository.recordChapterFailure(
-                        bookId,
-                        idx,
-                        chapterGenerator.label,
-                        "章节数据缺失，无法建立知识库",
+                    chapterSourceMetaDao?.upsertAll(
+                        listOf(
+                            ChapterSourceMetaEntity(
+                                bookId = bookId,
+                                stableChapterId = ChapterIdentityPlanner.sha256("$bookId\u0000missing\u0000$idx"),
+                                chapterIndex = idx,
+                                sourceKind = KnowledgeChapterSourceKind.SOURCE_MISSING.name,
+                                confidence = "high",
+                                reason = "源文件章节缺失，不是模型抽取失败",
+                            ),
+                        ),
                     )
                 }
                 if (absent.isNotEmpty()) {
-                    failedCount += absent.size
-                    lastErrorMessage = "缺少章节数据：${KnowledgeProgressFormat.formatRanges(absent)}"
+                    sourceMissingCount += absent.size
+                    lastErrorMessage = "源文件缺章：${KnowledgeProgressFormat.formatRanges(absent)}"
+                    updateProgress(bookId) {
+                        it.copy(
+                            sourceMissingChapters = sourceMissingCount,
+                            errorMessage = lastErrorMessage,
+                        )
+                    }
                 }
                 val pending = block.chapters.filter {
                     val needsEventConfirmation = it.index in zeroEventPending
@@ -639,6 +652,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     it.copy(
                         doneChapters = alreadyDone.size,
                         failedChapters = failedCount,
+                        sourceMissingChapters = sourceMissingCount,
                         continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
                         currentChapterIndex = pending.last().index,
                         errorMessage = lastErrorMessage,
@@ -691,6 +705,7 @@ class BookKnowledgeScheduler @Inject constructor(
             updateProgress(bookId) {
                 it.copy(
                     doneChapters = alreadyDone.size,
+                    sourceMissingChapters = sourceMissingCount,
                     continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
                     currentChapterIndex = chapter.index,
                 )
@@ -836,6 +851,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     currentBlockEnd = (blockStart + blockSize - 1).coerceAtMost(lastKnowledgeChapterIndex),
                     doneChapters = completedChapters,
                     failedChapters = previous?.failedChapters ?: 0,
+                    sourceMissingChapters = previous?.sourceMissingChapters ?: 0,
                     totalChapters = totalChapters,
                     activeModel = activeModel,
                     l1DoneBlocks = completedBlocks,
@@ -890,6 +906,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     currentBlockEnd = (blockStart + blockSize - 1).coerceAtMost((progress.totalChapters - 1).coerceAtLeast(0)),
                     doneChapters = completedChapters,
                     failedChapters = progress.failedChapters,
+                    sourceMissingChapters = progress.sourceMissingChapters,
                     totalChapters = progress.totalChapters,
                     activeModel = progress.activeModel,
                     l1DoneBlocks = completedBlocks,

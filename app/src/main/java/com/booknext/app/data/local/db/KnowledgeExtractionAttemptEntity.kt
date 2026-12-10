@@ -47,6 +47,7 @@ object KnowledgeExtractionAttemptMode {
     const val MULTI_PASS = "multi_pass"
     const val EVENT_PRESENCE = "event_presence"
     const val EVENT_FALLBACK = "event_fallback"
+    const val EVENT_REFINEMENT = "event_refinement"
 }
 
 object KnowledgeExtractionAttemptSchema {

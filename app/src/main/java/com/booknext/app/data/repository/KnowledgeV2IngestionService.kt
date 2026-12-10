@@ -11,8 +11,11 @@ import com.booknext.app.ai.KnowledgeChunkExtractor
 import com.booknext.app.ai.KnowledgeChunkPrompts
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeEventConfirmationPolicy
+import com.booknext.app.ai.KnowledgeEventDensityPolicy
+import com.booknext.app.ai.KnowledgeEventRefiner
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeCoverageTarget
+import com.booknext.app.ai.KnowledgeExtractionCompletion
 import com.booknext.app.ai.KnowledgeFailureAction
 import com.booknext.app.ai.KnowledgeLocalFallbackAdapter
 import com.booknext.app.ai.KnowledgeLocalPass
@@ -21,6 +24,7 @@ import com.booknext.app.ai.KnowledgeProgressFormat
 import com.booknext.app.ai.KnowledgeRetryPolicy
 import com.booknext.app.ai.TextGenerator
 import com.booknext.app.data.local.db.KnowledgeBlockKind
+import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.KnowledgeBlockEntity
@@ -215,6 +219,15 @@ class KnowledgeV2IngestionService @Inject constructor(
             promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
             schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
             startedAt = directStartedAt,
+            result = direct,
+        )
+        direct = refineOverdenseEvents(
+            bookId = bookId,
+            title = title,
+            block = block,
+            generator = generator,
+            identities = identities,
+            attempt = attempt,
             result = direct,
         )
         direct = confirmPendingEvents(
@@ -516,6 +529,94 @@ class KnowledgeV2IngestionService @Inject constructor(
             delay(KnowledgeRetryPolicy.retryDelayMs(attempt, result.failureType))
             attempt++
         }
+    }
+
+    private suspend fun refineOverdenseEvents(
+        bookId: String,
+        title: String,
+        block: KnowledgeBlockPlan,
+        generator: TextGenerator,
+        identities: Map<Int, ChapterIdentityEntity>,
+        attempt: Int,
+        result: KnowledgeChunkExtractor.Result,
+    ): KnowledgeChunkExtractor.Result {
+        val draft = result.draft ?: return result
+        val denseChapterIds = result.failedChapterIds.filter { chapterIndex ->
+            result.chapterStates[chapterIndex]?.issues.orEmpty()
+                .any { it.contains("密度上限") }
+        }.toSet()
+        if (denseChapterIds.isEmpty()) return result
+
+        val sourceByIndex = block.chapters.associateBy { it.index }
+        val chapters = draft.chapters.toMutableList()
+        val failed = result.failedChapterIds.toMutableSet()
+        val chapterStates = result.chapterStates.toMutableMap()
+        val eventStates = result.eventStates.toMutableMap()
+        val issues = draft.issues.toMutableList()
+        var removedEvents = 0
+
+        denseChapterIds.forEach { chapterIndex ->
+            val arrayIndex = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            val original = chapters.getOrNull(arrayIndex) ?: return@forEach
+            val source = sourceByIndex[chapterIndex] ?: return@forEach
+            val density = KnowledgeEventDensityPolicy.evaluate(source.text.length, original.events.size)
+            val startedAt = System.currentTimeMillis()
+            val refined = KnowledgeEventRefiner.refine(
+                generator = generator,
+                bookTitle = title,
+                chapter = source,
+                chapterSummary = original.summary,
+                candidates = original.events,
+                softMax = density.softMax,
+                attempt = attempt,
+            )
+            attemptRecorder.recordEventRefinement(
+                bookId = bookId,
+                chapter = source,
+                identity = identities[chapterIndex],
+                model = generator.label,
+                promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = startedAt,
+                refinement = refined,
+            )
+            if (refined.failed) {
+                issues += "章节 $chapterIndex 事件精炼失败：${refined.errorMessage.orEmpty()}"
+                return@forEach
+            }
+            val events = if (refined.confirmedEmpty) emptyList() else refined.events
+            chapters[arrayIndex] = original.copy(
+                events = events,
+                eventsConfirmedEmpty = refined.confirmedEmpty,
+            )
+            val completion = if (events.isNotEmpty()) {
+                KnowledgeExtractionCompletion.COMPLETE
+            } else {
+                KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            }
+            chapterStates[chapterIndex] = com.booknext.app.ai.KnowledgeChapterExtractionState(
+                status = completion,
+                issues = listOf("事件精炼 ${original.events.size}→${events.size}"),
+            )
+            eventStates[chapterIndex] = completion
+            failed -= chapterIndex
+            removedEvents += (original.events.size - events.size).coerceAtLeast(0)
+            issues += "章节 $chapterIndex 事件精炼：${original.events.size}→${events.size}"
+        }
+
+        val allResolved = failed.isEmpty()
+        return result.copy(
+            draft = draft.copy(chapters = chapters, issues = issues.distinct()),
+            failed = !allResolved || result.formatMismatch ||
+                result.finishReason.equals("length", ignoreCase = true),
+            errorMessage = if (allResolved) null else result.errorMessage,
+            resultCategory = if (allResolved) "success_with_refinement" else "event_overdense",
+            failureType = if (allResolved) KnowledgeCallFailure.NONE else KnowledgeCallFailure.EVENT_OVERDENSE,
+            failedChapterIds = failed,
+            droppedEvents = result.droppedEvents + removedEvents,
+            chapterStates = chapterStates,
+            eventStates = eventStates,
+        )
     }
 
     private suspend fun confirmPendingEvents(

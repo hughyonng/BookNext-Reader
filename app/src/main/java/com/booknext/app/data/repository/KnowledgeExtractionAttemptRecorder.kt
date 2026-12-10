@@ -4,6 +4,7 @@ import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeChapterExtractionState
 import com.booknext.app.ai.KnowledgeChunkExtractor
+import com.booknext.app.ai.KnowledgeEventRefiner
 import com.booknext.app.ai.KnowledgeExtractionCompletion
 import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.KnowledgeExtractionAttemptDao
@@ -172,6 +173,45 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
                     status = completion,
                     finishReason = fallback.finishReason,
                     errorCode = fallback.failureType.takeUnless {
+                        it == KnowledgeCallFailure.NONE
+                    }?.name,
+                    startedAt = startedAt,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            ),
+        )
+    }
+
+    suspend fun recordEventRefinement(
+        bookId: String,
+        chapter: BookChapter,
+        identity: ChapterIdentityEntity?,
+        model: String,
+        promptVersion: Int,
+        schemaVersion: Int,
+        startedAt: Long,
+        refinement: KnowledgeEventRefiner.Result,
+    ) {
+        if (bookId.isBlank()) return
+        val completion = when {
+            refinement.events.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
+            refinement.confirmedEmpty -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            else -> KnowledgeExtractionCompletion.INVALID
+        }
+        dao.insertAll(
+            listOf(
+                row(
+                    bookId = bookId,
+                    chapter = chapter,
+                    identity = identity,
+                    model = model,
+                    mode = com.booknext.app.data.local.db.KnowledgeExtractionAttemptMode.EVENT_REFINEMENT,
+                    passIndex = 0,
+                    promptVersion = promptVersion,
+                    schemaVersion = schemaVersion,
+                    status = completion,
+                    finishReason = refinement.finishReason,
+                    errorCode = refinement.failureType.takeUnless {
                         it == KnowledgeCallFailure.NONE
                     }?.name,
                     startedAt = startedAt,

@@ -18,7 +18,7 @@ enum class KnowledgeLocalPass(
     ;
 
     companion object {
-        const val PROMPT_VERSION = 2
+        const val PROMPT_VERSION = 3
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }
@@ -62,6 +62,14 @@ object KnowledgeLocalPassMerger {
                             ChapterIdentityPlanner.normalizeForIdentity(it) == normalized
                         } ?: normalized
                     },
+                actorMention = previous.actorMention.ifBlank { value.actorMention },
+                patientMention = previous.patientMention.ifBlank { value.patientMention },
+                eventType = if (previous.eventType == "ACTION") value.eventType else previous.eventType,
+                importance = when {
+                    previous.importance == "KEY" || value.importance == "KEY" -> "KEY"
+                    previous.importance == "NORMAL" || value.importance == "NORMAL" -> "NORMAL"
+                    else -> "MINOR"
+                },
             )
         }
         return seen.values.toList()

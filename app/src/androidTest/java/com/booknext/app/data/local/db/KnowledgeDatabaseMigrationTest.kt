@@ -5,6 +5,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -171,10 +172,45 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate19To20AddsParticipantResolutionFieldsAndUniqueIndex() {
+        helper.createDatabase(TEST_DB_19_20, 19).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_19_20,
+            20,
+            true,
+            AppDatabase.MIGRATION_19_20,
+        )
+        db.execSQL(
+            "INSERT INTO event_participants " +
+                "(eventId, entityId, role, evidenceId, confidence, resolutionMethod) " +
+                "VALUES (?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>("event-1", "person-1", "actor", "evidence-1", "HIGH", "evidence_name"),
+        )
+        val row = db.query(
+            "SELECT confidence, resolutionMethod FROM event_participants WHERE eventId=?",
+            arrayOf("event-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getString(0) to cursor.getString(1)
+        }
+        assertEquals("HIGH" to "evidence_name", row)
+        val unique = db.query(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
+            arrayOf("index_event_participants_eventId_entityId"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getString(0).contains("UNIQUE", ignoreCase = true)
+        }
+        assertTrue(unique)
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
         const val TEST_DB_17_18 = "knowledge-migration-test-17-18"
         const val TEST_DB_18_19 = "knowledge-migration-test-18-19"
+        const val TEST_DB_19_20 = "knowledge-migration-test-19-20"
     }
 }

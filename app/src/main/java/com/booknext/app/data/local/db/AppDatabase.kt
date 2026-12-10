@@ -37,7 +37,7 @@ import androidx.room.RoomDatabase
         KnowledgeExtractionAttemptEntity::class,
         ChapterSourceMetaEntity::class,
     ],
-    version = 19,
+    version = 20,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -253,6 +253,27 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(ChapterSourceMetaSchema.CREATE_TABLE)
                 ChapterSourceMetaSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v20：给事件参与者补置信度、解析方法和去重唯一索引。 */
+        val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `event_participants` ADD COLUMN `confidence` TEXT NOT NULL DEFAULT 'HIGH'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `event_participants` ADD COLUMN `resolutionMethod` TEXT NOT NULL DEFAULT 'legacy'",
+                )
+                db.execSQL(
+                    "DELETE FROM `event_participants` WHERE `id` NOT IN (" +
+                        "SELECT MIN(`id`) FROM `event_participants` GROUP BY `eventId`,`entityId`)",
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_event_participants_eventId_entityId`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_participants_eventId_entityId` " +
+                        "ON `event_participants` (`eventId`, `entityId`)",
+                )
             }
         }
     }

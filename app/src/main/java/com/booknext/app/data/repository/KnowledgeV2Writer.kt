@@ -3,6 +3,7 @@ package com.booknext.app.data.repository
 import com.booknext.app.ai.ChapterExtractor
 import com.booknext.app.ai.ChapterIdentityPlanner
 import com.booknext.app.ai.ExtractPrompts
+import com.booknext.app.ai.EventParticipantResolver
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeNamedDraft
@@ -146,10 +147,20 @@ class KnowledgeV2Writer @Inject constructor(
                 schemaVersion = ChapterExtractor.SCHEMA_VERSION,
             )
 
-            chapterDraft.events.forEachIndexed { eventIndex, event ->
+            val uniqueEvents = chapterDraft.events.distinctBy { event ->
+                ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
+                    ChapterIdentityPlanner.normalizeForIdentity(event.quote)
+            }
+            uniqueEvents.forEachIndexed { eventIndex, event ->
                 val ev = evidence(bookId, chapter, "event-$eventIndex", event.quote)
                 evidences[ev.evidenceId] = ev
-                val eventId = stableId("event", bookId, chapter.stableChapterId, eventIndex.toString())
+                val eventId = stableId(
+                    "event",
+                    bookId,
+                    chapter.stableChapterId,
+                    ChapterIdentityPlanner.normalizeForIdentity(event.text),
+                    ChapterIdentityPlanner.normalizeForIdentity(event.quote),
+                )
                 events += KnowledgeEventEntity(
                     eventId = eventId,
                     bookId = bookId,
@@ -161,7 +172,11 @@ class KnowledgeV2Writer @Inject constructor(
                     promptVersion = ChapterExtractor.PROMPT_VERSION,
                     schemaVersion = ChapterExtractor.SCHEMA_VERSION,
                 )
-                event.participants.mapNotNull { name ->
+                val participantResolution = EventParticipantResolver.resolve(
+                    event,
+                    chapterDraft.characters,
+                )
+                participantResolution.names.mapNotNull { name ->
                     resolveNamedEntityId(
                         name = name,
                         chapter = chapterDraft,
@@ -174,6 +189,8 @@ class KnowledgeV2Writer @Inject constructor(
                         eventId = eventId,
                         entityId = entityId,
                         evidenceId = ev.evidenceId,
+                        confidence = participantResolution.confidence,
+                        resolutionMethod = participantResolution.method,
                     )
                 }
                 eventSources += EventSourceEntity(

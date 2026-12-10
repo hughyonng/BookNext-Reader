@@ -158,6 +158,32 @@ class KnowledgeChunkExtractorTest {
         assertEquals(setOf(1), result.failedChapterIds)
     }
 
+    @Test
+    fun parsesParticipantHintsAndEventTypeWithoutChangingKnowledgeType() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="0">
+              <SUMMARY>林风拜入青云宗。</SUMMARY>
+              <EVENT evidence="林风拜入青云宗" participants="林风|苏晴" actor="林风" patient="苏晴"
+                     event_type="dialogue" type="inferred" confidence="medium">林风与苏晴交谈</EVENT>
+              <CHAR name="林风"/>
+              <CHAR name="苏晴"/>
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", "林风拜入青云宗，苏晴在旁。")),
+            includeBlockSummary = false,
+        )
+        val event = result.draft?.chapters?.single()?.events?.single()
+        assertEquals("林风", event?.actorMention)
+        assertEquals("苏晴", event?.patientMention)
+        assertEquals("DIALOGUE", event?.eventType)
+        assertEquals("INFERRED", event?.knowledgeType)
+        assertEquals("MEDIUM", event?.confidence)
+    }
+
     private class FakeGenerator(
         private val raw: String,
         private val finishReason: String? = null,

@@ -11,6 +11,10 @@ data class KnowledgeEvidenceCandidate(
     val participants: List<String> = emptyList(),
     val knowledgeType: String = KnowledgeType.EXPLICIT.name,
     val confidence: String = KnowledgeConfidence.HIGH.name,
+    val actorMention: String = "",
+    val patientMention: String = "",
+    val eventType: String = "ACTION",
+    val importance: String = "NORMAL",
     val charStart: Long = 0L,
     val charEnd: Long = 0L,
 )
@@ -48,8 +52,8 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 1
-    const val SCHEMA_VERSION = 1
+    const val PROMPT_VERSION = 2
+    const val SCHEMA_VERSION = 2
 
     private val chapterRegex = Regex(
         """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
@@ -71,8 +75,9 @@ object KnowledgeChunkPrompts {
             你是在给电子书建立可核对的结构化知识，不是在聊天。
             只允许使用用户给出的章节原文。不得补充书外知识，不得猜测，不得把一章的人物或事件写到另一章。
             ${if (includeEvents) """
-            每个事件必须提供一个 evidence 属性，值必须是所属章节原文中 6～40 字的连续短句，
+             每个事件必须提供一个 evidence 属性，值必须是所属章节原文中 6～40 字的连续短句，
             必须逐字复制，不得改写、拼接、概括或使用省略号；无法逐字复制时不要输出该事件。
+             actor/patient 填原文中出现的人物提及，event_type 填 action/dialogue/conflict/travel/discovery/state_change。
             """.trimIndent() else """
             本轮是本地基础知识首轮：不要输出 EVENT，等后续按需补齐事件。
             CHAR 只输出有具体姓名的单个人物，不输出“王子、王后、骑士、猎户、顾主、老汉、姑娘”等身份或泛称。
@@ -104,7 +109,7 @@ object KnowledgeChunkPrompts {
                 ${if (includeBlockSummary) "<BLOCK_SUMMARY>本块 10 章的阶段主线，不得跨出本块</BLOCK_SUMMARY>" else ""}
                 <CH id="对应 SOURCE 的 id（1、2、3…）">
                   <SUMMARY>本章 100~150 字摘要</SUMMARY>
-                  ${if (includeEvents) """<EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B" type="explicit" confidence="high">一个具体事件</EVENT>""" else ""}
+                  ${if (includeEvents) """<EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B" actor="人物A" patient="人物B" event_type="action" type="explicit" confidence="high">一个具体事件</EVENT>""" else ""}
                   <CHAR name="人物名" aliases="别名A|别名B" role="本章身份/关系" type="explicit" confidence="high"/>
                   <PLACE name="地点" type="explicit" confidence="high"/>
                   <FACTION name="势力" type="explicit" confidence="high"/>
@@ -148,6 +153,8 @@ object KnowledgeChunkPrompts {
                 本轮只提取至少两个有名人物参与的具体事件。
                 - 每个 EVENT 的 evidence 必须是本章原文中 6～40 字的连续短句，逐字复制。
                 - participants 只填写本章原文出现的有名人物，用 | 分隔。
+                - actor/patient 填写原文中出现的人物提及，不能猜代词指代。
+                - event_type 只能是 action/dialogue/conflict/travel/discovery/state_change。
                 - evidence 不得改写、拼接、概括或使用省略号；无法逐字复制就不要输出。
                 - 不输出 SUMMARY、CHAR、PLACE、FACTION 和 ITEM。
             """.trimIndent()
@@ -169,7 +176,7 @@ object KnowledgeChunkPrompts {
             """.trimIndent()
             KnowledgeLocalPass.EVENTS -> """
                 <CH id="1">
-                  <EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B">一个具体事件</EVENT>
+                  <EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B" actor="人物A" patient="人物B" event_type="action">一个具体事件</EVENT>
                 </CH>
             """.trimIndent()
         }
@@ -235,8 +242,13 @@ object KnowledgeChunkPrompts {
                         quote = quote,
                         text = text,
                         participants = splitMultiValue(attrs(m.value)["participants"].orEmpty()),
-                        knowledgeType = attrs(m.value)["type"].orEmpty().validType(),
+                        knowledgeType = (attrs(m.value)["knowledge_type"] ?: attrs(m.value)["type"])
+                            .orEmpty().validType(),
                         confidence = attrs(m.value)["confidence"].orEmpty().validConfidence(),
+                        actorMention = attrs(m.value)["actor"].orEmpty().trim(),
+                        patientMention = attrs(m.value)["patient"].orEmpty().trim(),
+                        eventType = attrs(m.value)["event_type"].orEmpty().validEventType(),
+                        importance = attrs(m.value)["importance"].orEmpty().validImportance(),
                     )
                 }
             }.toList()
@@ -292,6 +304,20 @@ object KnowledgeChunkPrompts {
         } else {
             KnowledgeConfidence.HIGH.name
         }
+    }
+
+    private fun String.validEventType(): String {
+        val value = uppercase()
+        return if (value in setOf("ACTION", "DIALOGUE", "CONFLICT", "TRAVEL", "DISCOVERY", "STATE_CHANGE")) {
+            value
+        } else {
+            "ACTION"
+        }
+    }
+
+    private fun String.validImportance(): String {
+        val value = uppercase()
+        return if (value in setOf("KEY", "NORMAL", "MINOR")) value else "NORMAL"
     }
 
     private fun attrs(tag: String): Map<String, String> =

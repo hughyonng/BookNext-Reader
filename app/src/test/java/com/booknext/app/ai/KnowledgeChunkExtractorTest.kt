@@ -438,6 +438,20 @@ class KnowledgeChunkExtractorTest {
         assertTrue(result.raw.contains("CHAPTER 2/2"))
     }
 
+    @Test
+    fun longChapterProducesDerivedBlockSummaryWhenRequested() = kotlinx.coroutines.runBlocking {
+        val source = (1..800).joinToString("") { "第${it}句用于组成超长章节。" }
+        val result = KnowledgeChunkExtractor.extract(
+            generator = SegmentFakeGenerator(),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(30, "超长章", source)),
+            includeBlockSummary = true,
+        )
+        assertFalse(result.failed)
+        assertEquals("分段摘要。", result.draft?.blockSummary)
+    }
+
     private class FakeGenerator(
         private val raw: String,
         private val finishReason: String? = null,

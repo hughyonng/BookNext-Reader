@@ -168,6 +168,66 @@ class KnowledgeV2WriterIdempotencyTest {
     }
 
     @Test
+    fun crossChapterAliasUpgradesShortCanonicalNameToFullName() = runBlocking {
+        val writer = writer()
+        val firstIdentity = identity(0, "chapter-0")
+        val secondIdentity = identity(1, "chapter-1")
+        database.knowledgeBuildStateDao().upsertIdentities(listOf(firstIdentity, secondIdentity))
+
+        fun draft(index: Int, character: KnowledgeNamedDraft) = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                KnowledgeChapterDraft(
+                    chapterIndex = index,
+                    summary = "章节摘要。",
+                    summaryEvidence = "",
+                    events = emptyList(),
+                    characters = listOf(character),
+                    places = emptyList(),
+                    factions = emptyList(),
+                    items = emptyList(),
+                    eventsConfirmedEmpty = true,
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to firstIdentity),
+                draft = draft(0, KnowledgeNamedDraft("小阳", "", "小阳")),
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+            ).ok,
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(1 to secondIdentity),
+                draft = draft(
+                    1,
+                    KnowledgeNamedDraft("洛小阳", "", "洛小阳", aliases = listOf("小阳")),
+                ),
+                blockIndex = 1,
+                blockStart = 1,
+                blockEnd = 1,
+                blockSummary = null,
+            ).ok,
+        )
+
+        val person = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 1)
+            .single { it.entityType == "PERSON" }
+        assertEquals("洛小阳", person.canonicalName)
+        assertTrue(
+            database.knowledgeEntityGraphDao().aliasesForEntity(BOOK, person.entityId)
+                .any { it.aliasText == "小阳" },
+        )
+    }
+
+    @Test
     fun contradictedLegacyEventIdFollowsContentAcrossStableIdUpgrade() = runBlocking {
         val writer = writer()
         val identity = identity(0, "chapter-0")

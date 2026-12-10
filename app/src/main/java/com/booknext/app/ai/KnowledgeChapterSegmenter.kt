@@ -117,26 +117,36 @@ object KnowledgeChapterSegmentMerger {
     private fun mergeNamed(values: List<KnowledgeNamedDraft>): List<KnowledgeNamedDraft> {
         val merged = ArrayList<KnowledgeNamedDraft>()
         values.forEach { value ->
-            val key = ChapterIdentityPlanner.normalizeForIdentity(value.name)
-            if (key.isBlank()) return@forEach
-            val index = merged.indexOfFirst {
-                ChapterIdentityPlanner.normalizeForIdentity(it.name) == key ||
-                    (it.aliases + value.aliases).any { alias ->
-                        ChapterIdentityPlanner.normalizeForIdentity(alias) == key
-                    }
+            val valueKeys = (value.aliases + value.name)
+                .map(ChapterIdentityPlanner::normalizeForIdentity)
+                .filter(String::isNotBlank)
+                .toSet()
+            if (valueKeys.isEmpty()) return@forEach
+            val index = merged.indexOfFirst { existing ->
+                val existingKeys = (existing.aliases + existing.name)
+                    .map(ChapterIdentityPlanner::normalizeForIdentity)
+                    .filter(String::isNotBlank)
+                    .toSet()
+                existingKeys.any { it in valueKeys }
             }
             if (index < 0) {
                 merged += value
             } else {
                 val existing = merged[index]
+                val canonicalName = if (value.name.length > existing.name.length) {
+                    value.name
+                } else {
+                    existing.name
+                }
                 merged[index] = existing.copy(
-                    aliases = (existing.aliases + value.aliases + value.name)
+                    name = canonicalName,
+                    aliases = (existing.aliases + value.aliases + existing.name + value.name)
                         .distinctBy(ChapterIdentityPlanner::normalizeForIdentity)
                         .filterNot {
                             ChapterIdentityPlanner.normalizeForIdentity(it) ==
-                                ChapterIdentityPlanner.normalizeForIdentity(existing.name)
+                                ChapterIdentityPlanner.normalizeForIdentity(canonicalName)
                         },
-                    note = existing.note.takeIf { it.isNotBlank() } ?: value.note,
+                    note = existing.note.takeIf { it.length >= value.note.length } ?: value.note,
                     evidence = existing.evidence.takeIf { it.isNotBlank() } ?: value.evidence,
                     charStart = existing.charStart.takeIf { it > 0 } ?: value.charStart,
                     charEnd = existing.charEnd.takeIf { it > 0 } ?: value.charEnd,

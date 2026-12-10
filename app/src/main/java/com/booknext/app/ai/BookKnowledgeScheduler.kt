@@ -564,6 +564,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     includeBlockSummary = false,
                     forceEvents = coverageTarget == KnowledgeCoverageTarget.FULL_V2,
                     multiPass = multiPassMode,
+                    narratorProbeChapters = chapters.sortedBy { it.index }.take(5),
                     onBatchStart = { batch ->
                         if (!isCurrent()) return@ingest
                         updateProgress(bookId) {

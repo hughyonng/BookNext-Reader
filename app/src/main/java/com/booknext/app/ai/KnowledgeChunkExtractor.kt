@@ -77,6 +77,7 @@ object KnowledgeChunkExtractor {
                     forceEvents = forceEvents,
                     localPass = localPass,
                     knownCharacters = knownCharacters,
+                    includeBlockSummary = includeBlockSummary,
                 )
             }
             return extractChapterwise(
@@ -117,6 +118,7 @@ object KnowledgeChunkExtractor {
                     forceEvents = forceEvents,
                     localPass = null,
                     knownCharacters = knownCharacters,
+                    includeBlockSummary = false,
                 )
             } else {
                 extractOnce(
@@ -134,17 +136,24 @@ object KnowledgeChunkExtractor {
         }
         val chapters = results.flatMap { it.draft?.chapters.orEmpty() }
             .sortedBy { it.chapterIndex }
-        val issues = buildList {
-            results.flatMap { it.draft?.issues.orEmpty() }.forEach(::add)
-            if (includeBlockSummary) add("长章逐章模式不生成 BLOCK_SUMMARY")
-        }.distinct()
+        val issues = results.flatMap { it.draft?.issues.orEmpty() }.distinct()
+        val blockSummary = if (includeBlockSummary) {
+            chapters.map { it.summary.trim() }
+                .filter(String::isNotBlank)
+                .distinct()
+                .joinToString("；")
+                .take(1_500)
+                .ifBlank { null }
+        } else {
+            null
+        }
         val failedResult = results.firstOrNull { it.failed }
         val completed = failedResult == null
         return Result(
             draft = if (chapters.isEmpty()) {
                 null
             } else {
-                KnowledgeChunkDraft(blockSummary = null, chapters = chapters, issues = issues)
+                KnowledgeChunkDraft(blockSummary = blockSummary, chapters = chapters, issues = issues)
             },
             failed = !completed,
             formatMismatch = results.any { it.formatMismatch },
@@ -375,6 +384,7 @@ object KnowledgeChunkExtractor {
         forceEvents: Boolean,
         localPass: KnowledgeLocalPass?,
         knownCharacters: List<String>,
+        includeBlockSummary: Boolean,
     ): Result {
         val segmentResults = plan.segments.map { segment ->
             val extracted = extractOnce(
@@ -466,7 +476,14 @@ object KnowledgeChunkExtractor {
                     eventState == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
                 )
         return Result(
-            draft = merged?.let { KnowledgeChunkDraft(null, listOf(it), issues) },
+            draft = merged?.let {
+                KnowledgeChunkDraft(
+                    blockSummary = it.summary.takeIf { summary -> includeBlockSummary && summary.isNotBlank() }
+                        ?.take(600),
+                    chapters = listOf(it),
+                    issues = issues,
+                )
+            },
             failed = !completed,
             formatMismatch = segmentResults.any { it.formatMismatch },
             errorMessage = issues.takeIf { it.isNotEmpty() }?.joinToString("；"),
@@ -516,7 +533,7 @@ object KnowledgeChunkExtractor {
         val eventPartial = result.eventStates[chapter.index] == KnowledgeExtractionCompletion.PARTIAL
         val chapterPartial = result.chapterStates[chapter.index]?.status == KnowledgeExtractionCompletion.PARTIAL
         if (!result.failed || !eventPartial || !chapterPartial) return result
-        val presence = runCatching {
+        val presenceAttempt = runCatching {
             confirmEventPresence(
                 generator = generator,
                 title = title,
@@ -524,12 +541,21 @@ object KnowledgeChunkExtractor {
                 chapter = chapter,
                 attempt = attempt,
             )
-        }.getOrNull() ?: return result
+        }
+        val presence = presenceAttempt.getOrNull()
+            ?: return result.withIssue(
+                "章节 ${chapter.index} 事件恢复失败：存在性复核异常 ${presenceAttempt.exceptionOrNull()?.message.orEmpty()}",
+            )
+        if (presence.failed) {
+            return result.withIssue(
+                "章节 ${chapter.index} 事件恢复失败：${presence.errorMessage ?: presence.failureType.name}",
+            )
+        }
         return when (presence.status) {
             EventPresence.NONE ->
                 KnowledgeEventConfirmationPolicy.applyNoEvents(result, chapter.index)
             EventPresence.PRESENT -> {
-                val candidates = runCatching {
+                val candidatesAttempt = runCatching {
                     extractEventCandidates(
                         generator = generator,
                         title = title,
@@ -537,7 +563,16 @@ object KnowledgeChunkExtractor {
                         chapter = chapter,
                         attempt = attempt,
                     )
-                }.getOrNull() ?: return result
+                }
+                val candidates = candidatesAttempt.getOrNull()
+                    ?: return result.withIssue(
+                        "章节 ${chapter.index} 事件恢复失败：原句补抽异常 ${candidatesAttempt.exceptionOrNull()?.message.orEmpty()}",
+                    )
+                if (candidates.failed) {
+                    return result.withIssue(
+                        "章节 ${chapter.index} 事件恢复失败：${candidates.errorMessage ?: candidates.failureType.name}",
+                    )
+                }
                 when {
                     candidates.events.isNotEmpty() ->
                         KnowledgeEventConfirmationPolicy.applyEvents(result, chapter.index, candidates.events)
@@ -548,6 +583,16 @@ object KnowledgeChunkExtractor {
             }
             EventPresence.UNKNOWN -> result
         }
+    }
+
+    private fun Result.withIssue(message: String): Result {
+        val issues = (draft?.issues.orEmpty() + message).distinct()
+        return copy(
+            draft = draft?.copy(issues = issues),
+            errorMessage = (listOfNotNull(errorMessage) + message)
+                .distinct()
+                .joinToString("；"),
+        )
     }
 
     suspend fun confirmEventPresence(

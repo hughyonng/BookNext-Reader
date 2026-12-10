@@ -82,6 +82,32 @@ class KnowledgeChapterSegmenterTest {
         assertEquals(3L, rebased.characters.single().charEnd)
     }
 
+    @Test
+    fun mergesAliasesSymmetricAndUpgradesToFullCanonicalName() {
+        val plan = KnowledgeChapterSegmentPlan(BookChapter(0, "章", "甲"), listOf(BookChapter(0, "章", "甲")))
+        val first = KnowledgeChapterDraft(
+            chapterIndex = 0,
+            summary = "",
+            summaryEvidence = "",
+            events = emptyList(),
+            characters = listOf(
+                KnowledgeNamedDraft("小阳", "", "小阳", aliases = listOf("阳哥")),
+            ),
+            places = emptyList(),
+            factions = emptyList(),
+            items = emptyList(),
+        )
+        val second = first.copy(
+            characters = listOf(
+                KnowledgeNamedDraft("洛小阳", "", "洛小阳", aliases = listOf("小阳")),
+            ),
+        )
+        val merged = KnowledgeChapterSegmentMerger.merge(plan, listOf(first, second))
+        val character = merged?.characters?.single()
+        assertEquals("洛小阳", character?.name)
+        assertTrue(character?.aliases?.containsAll(listOf("小阳", "阳哥")) == true)
+    }
+
     private class FakeGenerator(private val perChapterTokens: Int) : TextGenerator {
         override val label = "fake"
         override val cacheTag = "fake"

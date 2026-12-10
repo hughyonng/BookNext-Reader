@@ -125,13 +125,14 @@ class KnowledgeV2IngestionService @Inject constructor(
         attempt: Int = 1,
         forceEvents: Boolean = false,
         multiPass: Boolean = generator.isLocal && forceEvents,
+        narratorProbeChapters: List<BookChapter> = emptyList(),
     ): BlockResult {
         val narrator = if (forceEvents) {
             narratorFor(
                 bookId = bookId,
                 title = title,
                 author = author,
-                chapters = block.chapters,
+                chapters = narratorProbeChapters.ifEmpty { block.chapters },
                 generator = generator,
             )
         } else {
@@ -181,6 +182,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                         bookId, title, author, block.copy(chapters = part), generator,
                         includeBlockSummary = false, onBatchStart = onBatchStart, attempt = attempt,
                         forceEvents = forceEvents, multiPass = multiPass,
+                        narratorProbeChapters = narratorProbeChapters,
                     )
                 }
             } else coroutineScope {
@@ -193,6 +195,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                                 bookId, title, author, block.copy(chapters = part), generator,
                                 includeBlockSummary = false, onBatchStart = onBatchStart, attempt = attempt,
                                 forceEvents = forceEvents, multiPass = multiPass,
+                                narratorProbeChapters = narratorProbeChapters,
                             )
                         }
                     }
@@ -308,6 +311,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     bookId, title, author, block.copy(chapters = retryChapters), generator,
                     includeBlockSummary = false, onBatchStart = onBatchStart, attempt = attempt + 1,
                     forceEvents = forceEvents, multiPass = multiPass,
+                    narratorProbeChapters = narratorProbeChapters,
                 )
                 return BlockResult(
                     done = done + retried.done,
@@ -341,6 +345,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             return ingest(
                 bookId, title, author, block, generator, includeBlockSummary,
                 onBatchStart, attempt + 1, forceEvents, multiPass,
+                narratorProbeChapters,
             )
         }
         if (action == KnowledgeFailureAction.SPLIT_BATCH && block.chapters.size > 1) {
@@ -349,10 +354,12 @@ class KnowledgeV2IngestionService @Inject constructor(
                 ingest(
                     bookId, title, author, block.copy(chapters = block.chapters.take(mid)), generator,
                     false, onBatchStart, attempt + 1, forceEvents, multiPass,
+                    narratorProbeChapters,
                 ),
                 ingest(
                     bookId, title, author, block.copy(chapters = block.chapters.drop(mid)), generator,
                     false, onBatchStart, attempt + 1, forceEvents, multiPass,
+                    narratorProbeChapters,
                 ),
             ))
         }

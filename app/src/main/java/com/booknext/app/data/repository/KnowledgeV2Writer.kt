@@ -452,8 +452,7 @@ class KnowledgeV2Writer @Inject constructor(
             )).copy(
                 canonicalName = when {
                     existing != null &&
-                        value.knowledgeType == KnowledgeType.LOCAL_FALLBACK.name &&
-                        (localPrefixMatch != null || canonicalMatch != null) &&
+                        (existingAlias != null || localPrefixMatch != null || canonicalMatch != null) &&
                         value.name.length > existing.canonicalName.length -> value.name
                     else -> existing?.canonicalName ?: value.name
                 },

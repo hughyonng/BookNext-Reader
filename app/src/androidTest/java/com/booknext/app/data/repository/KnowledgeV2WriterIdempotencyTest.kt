@@ -11,6 +11,8 @@ import com.booknext.app.ai.KnowledgeNamedDraft
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.EventSourceEntity
+import com.booknext.app.data.local.db.EntityAttributeKey
+import com.booknext.app.data.local.db.EntityQualityStatus
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
 import com.booknext.app.data.local.db.KnowledgeType
@@ -174,6 +176,131 @@ class KnowledgeV2WriterIdempotencyTest {
         assertTrue(rebuilt.eventId != "v2_legacy_index_event")
     }
 
+    @Test
+    fun itemQualityIsPersistedWithoutExposingFilteredEntity() = runBlocking {
+        val writer = writer()
+        val identity = identity(0, "chapter-0")
+        database.knowledgeBuildStateDao().upsertIdentities(listOf(identity))
+        val draft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                chapterDraft(0).copy(
+                    items = listOf(
+                        KnowledgeNamedDraft("布包", "普通包裹", "布包"),
+                        KnowledgeNamedDraft("密信", "重要来信", "密信"),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to identity),
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+            ).ok,
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to identity),
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+            ).ok,
+        )
+        assertEquals(
+            1,
+            database.entityAttributeDao().countByValue(
+                BOOK,
+                EntityAttributeKey.QUALITY_STATUS,
+                EntityQualityStatus.FILTERED_QUALITY,
+            ),
+        )
+        val filteredStatus = database.entityAttributeDao().forBookKeyValue(
+            BOOK,
+            EntityAttributeKey.QUALITY_STATUS,
+            EntityQualityStatus.FILTERED_QUALITY,
+        ).single()
+        val filteredAttributes = database.entityAttributeDao()
+            .forEntity(BOOK, filteredStatus.entityId)
+            .associate { it.key to it.value }
+        assertEquals("布包", filteredAttributes[EntityAttributeKey.ITEM_NAME])
+        assertEquals("OTHER", filteredAttributes[EntityAttributeKey.ITEM_CLASS])
+        assertEquals("0", filteredAttributes[EntityAttributeKey.SOURCE_CHAPTER])
+        assertTrue(filteredAttributes.getValue(EntityAttributeKey.QUALITY_REASON).contains("普通生活物品"))
+        val visibleItems = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 0)
+            .filter { it.entityType == "ITEM" }
+        assertEquals(listOf("密信"), visibleItems.map { it.canonicalName })
+        val attributes = database.entityAttributeDao().forEntity(BOOK, visibleItems.single().entityId)
+            .associate { it.key to it.value }
+        assertEquals(EntityQualityStatus.ACCEPTED, attributes[EntityAttributeKey.QUALITY_STATUS])
+        assertEquals("DOCUMENT", attributes[EntityAttributeKey.ITEM_CLASS])
+    }
+
+    @Test
+    fun itemBoundByEventUpgradesSameGenericItemAcrossChapters() = runBlocking {
+        val writer = writer()
+        val identities = listOf(
+            identity(0, "chapter-0"),
+            identity(1, "chapter-1"),
+        ).associateBy { it.chapterIndex }
+        database.knowledgeBuildStateDao().upsertIdentities(identities.values.toList())
+        val generic = KnowledgeNamedDraft("布包", "普通包裹", "布包")
+        val boundEvent = KnowledgeEvidenceCandidate(
+            quote = "林风拿起布包离开",
+            participants = listOf("林风"),
+        )
+        val draft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                chapterDraft(0).copy(
+                    events = emptyList(),
+                    items = listOf(generic),
+                ),
+                chapterDraft(1).copy(
+                    events = listOf(boundEvent),
+                    items = listOf(generic),
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = identities,
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 1,
+                blockSummary = null,
+            ).ok,
+        )
+
+        assertEquals(
+            0,
+            database.entityAttributeDao().countByValue(
+                BOOK,
+                EntityAttributeKey.QUALITY_STATUS,
+                EntityQualityStatus.FILTERED_QUALITY,
+            ),
+        )
+        val item = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 1)
+            .single { it.entityType == "ITEM" && it.canonicalName == "布包" }
+        val attributes = database.entityAttributeDao().forEntity(BOOK, item.entityId)
+            .associate { it.key to it.value }
+        assertEquals(EntityQualityStatus.ACCEPTED, attributes[EntityAttributeKey.QUALITY_STATUS])
+        assertEquals("KEY", attributes[EntityAttributeKey.IMPORTANCE])
+        assertEquals("1", attributes[EntityAttributeKey.SOURCE_CHAPTER])
+    }
+
     private fun writer(): KnowledgeV2Writer {
         val legacy = ChapterKnowledgeRepository(
             database.chapterSummaryDao(),
@@ -189,6 +316,7 @@ class KnowledgeV2WriterIdempotencyTest {
             entityDao = database.knowledgeEntityGraphDao(),
             eventDao = database.knowledgeEventGraphDao(),
             dependencyDao = database.knowledgeDependencyDao(),
+            entityAttributeDao = database.entityAttributeDao(),
             searchIndexer = KnowledgeSearchIndexer(context),
             correction = KnowledgeCorrectionService(
                 database,

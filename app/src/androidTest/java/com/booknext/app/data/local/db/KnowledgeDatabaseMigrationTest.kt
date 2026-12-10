@@ -277,6 +277,38 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate22To23AddsEntityAttributesForItemQuality() {
+        helper.createDatabase(TEST_DB_22_23, 22).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_22_23,
+            23,
+            true,
+            AppDatabase.MIGRATION_22_23,
+        )
+        db.execSQL(
+            "INSERT INTO entity_attributes " +
+                "(bookId, entityId, key, value, confidence, evidenceId, updatedAt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1", "entity-1", EntityAttributeKey.QUALITY_STATUS,
+                EntityQualityStatus.FILTERED_QUALITY, "HIGH", "evidence-1", 1L,
+            ),
+        )
+        val row = db.query(
+            "SELECT key, value FROM entity_attributes WHERE bookId=?",
+            arrayOf("book-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getString(0) to cursor.getString(1)
+        }
+        assertEquals(
+            EntityAttributeKey.QUALITY_STATUS to EntityQualityStatus.FILTERED_QUALITY,
+            row,
+        )
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
@@ -285,5 +317,6 @@ class KnowledgeDatabaseMigrationTest {
         const val TEST_DB_19_20 = "knowledge-migration-test-19-20"
         const val TEST_DB_20_21 = "knowledge-migration-test-20-21"
         const val TEST_DB_21_22 = "knowledge-migration-test-21-22"
+        const val TEST_DB_22_23 = "knowledge-migration-test-22-23"
     }
 }

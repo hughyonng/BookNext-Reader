@@ -36,8 +36,9 @@ import androidx.room.RoomDatabase
         KnowledgeLocalPassEntity::class,
         KnowledgeExtractionAttemptEntity::class,
         ChapterSourceMetaEntity::class,
+        EntityAttributeEntity::class,
     ],
-    version = 22,
+    version = 23,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -61,6 +62,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeLocalPassDao(): KnowledgeLocalPassDao
     abstract fun knowledgeExtractionAttemptDao(): KnowledgeExtractionAttemptDao
     abstract fun chapterSourceMetaDao(): ChapterSourceMetaDao
+    abstract fun entityAttributeDao(): EntityAttributeDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -294,6 +296,14 @@ abstract class AppDatabase : RoomDatabase() {
                     "ALTER TABLE `book_knowledge_state` " +
                         "ADD COLUMN `sourceMissingChapters` INTEGER NOT NULL DEFAULT 0",
                 )
+            }
+        }
+
+        /** v23：持久化实体属性，先承载物品分类、质量和过滤原因。 */
+        val MIGRATION_22_23 = object : androidx.room.migration.Migration(22, 23) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(EntityAttributeSchema.CREATE_TABLE)
+                EntityAttributeSchema.CREATE_INDICES.forEach { db.execSQL(it) }
             }
         }
     }

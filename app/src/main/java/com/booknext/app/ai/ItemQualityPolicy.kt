@@ -3,6 +3,35 @@ package com.booknext.app.ai
 data class ItemQualityFilterResult(
     val kept: List<KnowledgeNamedDraft>,
     val filtered: List<KnowledgeNamedDraft>,
+    val decisions: List<ItemQualityDecision> = emptyList(),
+)
+
+enum class ItemClass {
+    KEY_OBJECT,
+    WEAPON,
+    DOCUMENT,
+    TOOL,
+    MEDICINE,
+    FOOD,
+    CLOTHING,
+    FURNITURE,
+    TRANSPORT,
+    OTHER,
+}
+
+enum class ItemImportance {
+    KEY,
+    NORMAL,
+    LOW,
+}
+
+data class ItemQualityDecision(
+    val item: KnowledgeNamedDraft,
+    val itemClass: ItemClass,
+    val importance: ItemImportance,
+    val accepted: Boolean,
+    val eventBound: Boolean,
+    val reason: String,
 )
 
 /**
@@ -36,6 +65,7 @@ object ItemQualityPolicy {
         }
         val kept = ArrayList<KnowledgeNamedDraft>()
         val filtered = ArrayList<KnowledgeNamedDraft>()
+        val decisions = ArrayList<ItemQualityDecision>()
         items.forEach { item ->
             val normalized = ChapterIdentityPlanner.normalizeForIdentity(item.name)
             val eventBound = normalized.isNotBlank() && eventText.contains(normalized)
@@ -51,11 +81,56 @@ object ItemQualityPolicy {
                 normalized.endsWithAny(*genericSuffixes.toTypedArray())
             if (generic && !eventBound && !properObject) {
                 filtered += item
+                decisions += ItemQualityDecision(
+                    item = item,
+                    itemClass = classify(item.name),
+                    importance = ItemImportance.LOW,
+                    accepted = false,
+                    eventBound = false,
+                    reason = "普通生活物品，且未被事件或证据绑定",
+                )
             } else {
                 kept += item
+                decisions += ItemQualityDecision(
+                    item = item,
+                    itemClass = classify(item.name),
+                    importance = if (eventBound || properObject) ItemImportance.KEY else ItemImportance.NORMAL,
+                    accepted = true,
+                    eventBound = eventBound,
+                    reason = when {
+                        eventBound -> "被事件或原文证据直接绑定"
+                        properObject -> "有专名、书名或剧情物件特征"
+                        else -> "未命中普通物品过滤规则"
+                    },
+                )
             }
         }
-        return ItemQualityFilterResult(kept, filtered)
+        return ItemQualityFilterResult(kept, filtered, decisions)
+    }
+
+    fun classify(name: String): ItemClass {
+        val normalized = ChapterIdentityPlanner.normalizeForIdentity(name)
+        val value = name.trim()
+        return when {
+            normalized.endsWithAny("剑", "刀", "枪", "弓", "杖", "令牌") -> ItemClass.WEAPON
+            value.contains("《") ||
+                value.contains("》") ||
+                normalized.endsWithAny("信", "日记本", "笔记", "地图", "申请书", "文件", "报纸") ->
+                ItemClass.DOCUMENT
+            normalized.endsWithAny("药", "片", "丸", "膏") -> ItemClass.MEDICINE
+            normalized.endsWithAny("车", "船", "轿") -> ItemClass.TRANSPORT
+            normalized.endsWithAny("衣服", "裤子", "鞋", "袄", "围巾", "帽子", "布") ->
+                ItemClass.CLOTHING
+            normalized.endsWithAny("饭", "汤", "肉", "糖", "面", "菜", "水", "酒") ->
+                ItemClass.FOOD
+            normalized.endsWithAny("锄头", "扁担", "斗笠", "背篼", "桶", "罐", "工具") ->
+                ItemClass.TOOL
+            normalized.endsWithAny("柜", "桌", "椅", "床") -> ItemClass.FURNITURE
+            value.contains("的") ||
+                normalized.endsWithAny("玉佩", "印章", "钥匙") ->
+                ItemClass.KEY_OBJECT
+            else -> ItemClass.OTHER
+        }
     }
 
     private fun String.endsWithAny(vararg suffixes: String): Boolean =

@@ -410,10 +410,19 @@ private fun CorrectionTab(
             QualityStat("势力", quality.factions, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QualityStat("物品", quality.items, Modifier.weight(1f))
+            QualityStat("保留物品", quality.items, Modifier.weight(1f))
+            QualityStat("过滤候选", quality.filteredItems, Modifier.weight(1f))
             QualityStat("事件", quality.events, Modifier.weight(1f))
-            QualityStat("疑似", quality.suspected, Modifier.weight(1f))
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("别名", quality.aliases, Modifier.weight(1f))
+            QualityStat("疑似", quality.suspected, Modifier.weight(2f))
+        }
+        Text(
+            "过滤候选只保留分类、原因和原文依据供审计，不进入书籍问答或默认知识列表。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Button(onClick = onOpenReview, modifier = Modifier.fillMaxWidth()) {
             Text("打开人物与知识纠错")
         }

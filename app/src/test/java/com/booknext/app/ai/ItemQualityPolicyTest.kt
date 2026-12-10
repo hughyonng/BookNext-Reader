@@ -1,6 +1,7 @@
 package com.booknext.app.ai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,6 +33,14 @@ class ItemQualityPolicyTest {
             setOf("布包", "煤油", "斗笠", "鞋底", "顶针", "小纸封", "红苕汤", "围红围巾"),
             result.filtered.map { it.name }.toSet(),
         )
+        val decisions = result.decisions.associateBy { it.item.name }
+        assertEquals(ItemClass.WEAPON, decisions.getValue("青灵剑").itemClass)
+        assertEquals(ItemClass.CLOTHING, decisions.getValue("围红围巾").itemClass)
+        assertEquals(ItemClass.FOOD, decisions.getValue("红苕汤").itemClass)
+        assertTrue(decisions.getValue("青灵剑").accepted)
+        assertFalse(decisions.getValue("布包").accepted)
+        assertEquals(ItemImportance.KEY, decisions.getValue("青灵剑").importance)
+        assertEquals(ItemImportance.LOW, decisions.getValue("布包").importance)
     }
 
     @Test
@@ -42,6 +51,7 @@ class ItemQualityPolicyTest {
         )
         assertEquals(listOf("布包"), result.kept.map { it.name })
         assertTrue(result.filtered.isEmpty())
+        assertTrue(result.decisions.single().eventBound)
     }
 
     @Test
@@ -54,5 +64,6 @@ class ItemQualityPolicyTest {
             listOf("《青春之歌》", "吴昌全的日记本", "黑铁钥匙"),
             result.kept.map { it.name },
         )
+        assertEquals(ItemClass.DOCUMENT, result.decisions.first().itemClass)
     }
 }

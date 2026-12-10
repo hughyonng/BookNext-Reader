@@ -5,6 +5,7 @@ import com.booknext.app.ai.ChapterIdentityPlanner
 import com.booknext.app.ai.ExtractPrompts
 import com.booknext.app.ai.EventParticipantResolver
 import com.booknext.app.ai.ItemQualityPolicy
+import com.booknext.app.ai.ItemQualityDecision
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeNamedDraft
@@ -14,7 +15,11 @@ import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterEntityMentionEntity
 import com.booknext.app.data.local.db.ChapterKnowledgeStatus
 import com.booknext.app.data.local.db.EntityAliasEntity
+import com.booknext.app.data.local.db.EntityAttributeDao
+import com.booknext.app.data.local.db.EntityAttributeEntity
+import com.booknext.app.data.local.db.EntityAttributeKey
 import com.booknext.app.data.local.db.EntityMentionStatus
+import com.booknext.app.data.local.db.EntityQualityStatus
 import com.booknext.app.data.local.db.EntitySuspectedLinkEntity
 import com.booknext.app.data.local.db.EventParticipantEntity
 import com.booknext.app.data.local.db.EventSourceEntity
@@ -49,12 +54,20 @@ class KnowledgeV2Writer @Inject constructor(
     private val entityDao: KnowledgeEntityGraphDao,
     private val eventDao: KnowledgeEventGraphDao,
     private val dependencyDao: KnowledgeDependencyDao,
+    private val entityAttributeDao: EntityAttributeDao,
     private val searchIndexer: KnowledgeSearchIndexer,
     private val correction: KnowledgeCorrectionService,
 ) {
     private val writeMutex = Mutex()
 
     data class Result(val ok: Boolean, val message: String = "")
+
+    private data class ItemDecisionRecord(
+        val decision: ItemQualityDecision,
+        val chapterDraft: KnowledgeChapterDraft,
+        val chapter: ChapterIdentityEntity,
+        val evidenceId: String,
+    )
 
     suspend fun writeBlock(
         bookId: String,
@@ -98,6 +111,7 @@ class KnowledgeV2Writer @Inject constructor(
         val suppressedFactIds = HashSet<String>()
         val suppressedEventIds = HashSet<String>()
         val suppressedEventSignatures = ArrayList<Pair<String, String>>()
+        val itemDecisionRecords = ArrayList<ItemDecisionRecord>()
 
         for (chapterDraft in draft.chapters) {
             val chapter = identities.getValue(chapterDraft.chapterIndex)
@@ -142,7 +156,8 @@ class KnowledgeV2Writer @Inject constructor(
                 ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
                     ChapterIdentityPlanner.normalizeForIdentity(event.quote)
             }
-            val qualityItems = ItemQualityPolicy.filter(chapterDraft.items, uniqueEvents).kept
+            val itemQuality = ItemQualityPolicy.filter(chapterDraft.items, uniqueEvents)
+            val qualityItems = itemQuality.kept
 
             val oldExtraction = ExtractPrompts.ChapterExtraction(
                 summary = chapterDraft.summary,
@@ -264,12 +279,31 @@ class KnowledgeV2Writer @Inject constructor(
                 bookId, chapter, KnowledgeEntityType.ITEM, qualityItems,
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
+            itemQuality.decisions.forEach { decision ->
+                val normalized = ChapterIdentityPlanner.normalizeForIdentity(decision.item.name)
+                if (normalized.isBlank()) return@forEach
+                val evidenceEntity = evidence(bookId, chapter, "ITEM-${decision.item.name}", decision.item.evidence)
+                evidences[evidenceEntity.evidenceId] = evidenceEntity
+                itemDecisionRecords += ItemDecisionRecord(
+                    decision = decision,
+                    chapterDraft = chapterDraft,
+                    chapter = chapter,
+                    evidenceId = evidenceEntity.evidenceId,
+                )
+            }
         }
 
+        val entityAttributes = collectItemQualityAttributes(
+            bookId = bookId,
+            records = itemDecisionRecords,
+            allEntities = allEntities,
+            aliases = aliases,
+        )
         entityDao.upsertEntities(entitiesToWrite.values.toList())
         aliasesToWrite.values.forEach { entityDao.upsertAlias(it) }
         mentions.forEach { entityDao.insertMention(it) }
         entityDao.upsertEvidenceAll(evidences.values.toList())
+        entityAttributeDao.upsertAll(entityAttributes)
         suspectedLinks.distinctBy {
             listOf(it.bookId, it.normalizedAlias, it.candidateEntityId.orEmpty(), it.suggestedCanonicalEntityId.orEmpty())
         }.forEach { entityDao.insertSuspectedLink(it) }
@@ -507,6 +541,126 @@ class KnowledgeV2Writer @Inject constructor(
         normalizedText = ChapterIdentityPlanner.normalizeForIdentity(quote),
         contentHash = ChapterIdentityPlanner.sha256(quote),
     )
+
+    private fun itemAttributes(
+        bookId: String,
+        entityId: String,
+        decision: ItemQualityDecision,
+        chapterIndex: Int,
+        evidenceId: String,
+        accepted: Boolean,
+    ): List<EntityAttributeEntity> = listOf(
+        EntityAttributeEntity(
+            bookId = bookId,
+            entityId = entityId,
+            key = EntityAttributeKey.ITEM_NAME,
+            value = decision.item.name,
+            confidence = decision.item.confidence,
+            evidenceId = evidenceId,
+        ),
+        EntityAttributeEntity(
+            bookId = bookId,
+            entityId = entityId,
+            key = EntityAttributeKey.ITEM_CLASS,
+            value = decision.itemClass.name,
+            confidence = decision.item.confidence,
+            evidenceId = evidenceId,
+        ),
+        EntityAttributeEntity(
+            bookId = bookId,
+            entityId = entityId,
+            key = EntityAttributeKey.IMPORTANCE,
+            value = decision.importance.name,
+            confidence = decision.item.confidence,
+            evidenceId = evidenceId,
+        ),
+        EntityAttributeEntity(
+            bookId = bookId,
+            entityId = entityId,
+            key = EntityAttributeKey.QUALITY_STATUS,
+            value = if (accepted) {
+                EntityQualityStatus.ACCEPTED
+            } else {
+                EntityQualityStatus.FILTERED_QUALITY
+            },
+            confidence = decision.item.confidence,
+            evidenceId = evidenceId,
+        ),
+        EntityAttributeEntity(
+            bookId = bookId,
+            entityId = entityId,
+            key = EntityAttributeKey.QUALITY_REASON,
+            value = decision.reason,
+            confidence = decision.item.confidence,
+            evidenceId = evidenceId,
+        ),
+        EntityAttributeEntity(
+            bookId = bookId,
+            entityId = entityId,
+            key = EntityAttributeKey.SOURCE_CHAPTER,
+            value = chapterIndex.toString(),
+            confidence = decision.item.confidence,
+            evidenceId = evidenceId,
+        ),
+    )
+
+    /**
+     * 同一批内同名物品只形成一个质量结论：任一章有事件或专名依据就整项保留。
+     * 这样质量统计按“物品”计数，不按章节重复计数，也避免保留和过滤状态同时出现。
+     */
+    private suspend fun collectItemQualityAttributes(
+        bookId: String,
+        records: List<ItemDecisionRecord>,
+        allEntities: Map<String, CanonicalEntityEntity>,
+        aliases: Map<String, EntityAliasEntity>,
+    ): List<EntityAttributeEntity> {
+        if (records.isEmpty()) return emptyList()
+        val attributes = ArrayList<EntityAttributeEntity>()
+        records.groupBy {
+            ChapterIdentityPlanner.normalizeForIdentity(it.decision.item.name)
+        }.forEach { (normalized, candidates) ->
+            if (normalized.isBlank()) return@forEach
+            val accepted = candidates.filter { it.decision.accepted }
+            val filteredId = stableId("filtered-item", bookId, normalized)
+            if (accepted.isEmpty()) {
+                val chosen = candidates.minWithOrNull(
+                    compareBy<ItemDecisionRecord> { it.chapter.chapterIndex }
+                        .thenBy { it.decision.item.name },
+                ) ?: return@forEach
+                attributes += itemAttributes(
+                    bookId = bookId,
+                    entityId = filteredId,
+                    decision = chosen.decision,
+                    chapterIndex = chosen.chapter.chapterIndex,
+                    evidenceId = chosen.evidenceId,
+                    accepted = false,
+                )
+                return@forEach
+            }
+            val chosen = accepted.minWithOrNull(
+                compareBy<ItemDecisionRecord> { it.decision.importance.ordinal }
+                    .thenBy { it.chapter.chapterIndex }
+                    .thenBy { it.decision.item.name },
+            ) ?: return@forEach
+            val entityId = resolveNamedEntityId(
+                name = chosen.decision.item.name,
+                chapter = chosen.chapterDraft,
+                bookId = bookId,
+                allEntities = allEntities,
+                aliases = aliases,
+            ) ?: return@forEach
+            entityAttributeDao.deleteEntity(bookId, filteredId)
+            attributes += itemAttributes(
+                bookId = bookId,
+                entityId = entityId,
+                decision = chosen.decision,
+                chapterIndex = chosen.chapter.chapterIndex,
+                evidenceId = chosen.evidenceId,
+                accepted = true,
+            )
+        }
+        return attributes
+    }
 
     private fun resolveNamedEntityId(
         name: String,

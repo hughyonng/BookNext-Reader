@@ -4,6 +4,7 @@ import com.booknext.app.ai.ChapterExtractor
 import com.booknext.app.ai.ChapterIdentityPlanner
 import com.booknext.app.ai.ExtractPrompts
 import com.booknext.app.ai.EventParticipantResolver
+import com.booknext.app.ai.ItemQualityPolicy
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeNamedDraft
@@ -118,6 +119,11 @@ class KnowledgeV2Writer @Inject constructor(
                 .takeIf { it.isNotBlank() }
                 ?.let { evidence(bookId, chapter, "summary", it) }
                 ?.also { evidences[it.evidenceId] = it }
+            val uniqueEvents = chapterDraft.events.distinctBy { event ->
+                ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
+                    ChapterIdentityPlanner.normalizeForIdentity(event.quote)
+            }
+            val qualityItems = ItemQualityPolicy.filter(chapterDraft.items, uniqueEvents).kept
 
             val oldExtraction = ExtractPrompts.ChapterExtraction(
                 summary = chapterDraft.summary,
@@ -125,7 +131,7 @@ class KnowledgeV2Writer @Inject constructor(
                 characters = chapterDraft.characters.map { ExtractPrompts.NamedNote(it.name, it.note) },
                 places = chapterDraft.places.map { it.name },
                 factions = chapterDraft.factions.map { it.name },
-                items = chapterDraft.items.map { ExtractPrompts.NamedNote(it.name, it.note) },
+                items = qualityItems.map { ExtractPrompts.NamedNote(it.name, it.note) },
             )
             val eventStatus = when {
                 chapterDraft.events.isNotEmpty() -> ChapterKnowledgeStatus.DONE
@@ -159,10 +165,6 @@ class KnowledgeV2Writer @Inject constructor(
                 schemaVersion = ChapterExtractor.SCHEMA_VERSION,
             )
 
-            val uniqueEvents = chapterDraft.events.distinctBy { event ->
-                ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
-                    ChapterIdentityPlanner.normalizeForIdentity(event.quote)
-            }
             uniqueEvents.forEachIndexed { eventIndex, event ->
                 val ev = evidence(bookId, chapter, "event-$eventIndex", event.quote)
                 evidences[ev.evidenceId] = ev
@@ -227,7 +229,7 @@ class KnowledgeV2Writer @Inject constructor(
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
             addNamed(
-                bookId, chapter, KnowledgeEntityType.ITEM, chapterDraft.items,
+                bookId, chapter, KnowledgeEntityType.ITEM, qualityItems,
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
         }

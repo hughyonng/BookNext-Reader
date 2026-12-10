@@ -635,7 +635,6 @@ object KnowledgeChunkExtractor {
         val parsedIds = draft.chapters.map { it.chapterIndex }.toSet()
         val invalidChapterIds = LinkedHashSet<Int>()
         if (formatMismatch) invalidChapterIds += chapters.map { it.index }
-        if (truncated) invalidChapterIds += chapters.map { it.index }
         invalidChapterIds += chapters.map { it.index }.toSet() - parsedIds
         invalidChapterIds += summaryFailures
         draft.issues.filter { it.contains("重复输出") }.forEach { issue ->
@@ -648,6 +647,19 @@ object KnowledgeChunkExtractor {
         if (missingIds.isNotEmpty()) blockingIssues += "缺少章节：${KnowledgeProgressFormat.formatRanges(missingIds)}"
         blockingIssues += summaryFailures.map { "章节 $it 的 SUMMARY 为空" }
         if (truncated) blockingIssues += "模型输出被 max_tokens 截断"
+        val coverageFailures = if (truncated && localPass == null) {
+            sanitizedChapters.mapNotNull { chapter ->
+                val source = chapters.firstOrNull { it.index == chapter.chapterIndex }?.text.orEmpty()
+                val covered = KnowledgeChapterCoveragePolicy.isCoveredToEnd(source, chapter.endAnchor)
+                chapter.chapterIndex.takeUnless { covered }
+            }.toSet()
+        } else {
+            emptySet()
+        }
+        invalidChapterIds += coverageFailures
+        blockingIssues += coverageFailures.map {
+            "章节 $it 被截断且无法证明已读到正文末尾"
+        }
         val eventPendingChapterIds = if (eventsRequired) {
             sanitizedChapters
                 .filter { it.events.isEmpty() && !it.eventsConfirmedEmpty }
@@ -717,7 +729,7 @@ object KnowledgeChunkExtractor {
         }
         return Result(
             draft = draft.copy(chapters = sanitizedChapters, issues = allIssues),
-            failed = failedChapterIds.isNotEmpty() || formatMismatch,
+            failed = failedChapterIds.isNotEmpty() || formatMismatch || truncated,
             formatMismatch = formatMismatch,
             errorMessage = allIssues.takeIf { it.isNotEmpty() }?.distinct()?.joinToString("；"),
             raw = raw,

@@ -81,6 +81,18 @@ class KnowledgeChunkPromptsTest {
     }
 
     @Test
+    fun parsesEndAnchorFromChapterTag() {
+        val raw = """
+            <CH id="1" end_anchor="本章最后一句原文">
+              <SUMMARY>摘要</SUMMARY>
+              <NO_EVENTS/>
+            </CH>
+        """.trimIndent()
+        val parsed = KnowledgeChunkPrompts.parse(raw, listOf(0))
+        assertEquals("本章最后一句原文", parsed.chapters.single().endAnchor)
+    }
+
+    @Test
     fun promptOnlyRequiresEvidenceForEvents() {
         val prompt = KnowledgeChunkPrompts.messages(
             title = "测试书",
@@ -99,6 +111,7 @@ class KnowledgeChunkPromptsTest {
         assertTrue(prompt.contains("普通衣服、食物、餐具、家具、农具、牲畜"))
         assertTrue(prompt.contains("过渡分节可以只有 0～2 个"))
         assertTrue(prompt.contains("不要求为了凑数输出事件"))
+        assertTrue(prompt.contains("end_anchor=\"本章末尾6～30字的连续原文\""))
         assertTrue(prompt.contains("不要把一个场景拆成走路、坐下、看人"))
     }
 

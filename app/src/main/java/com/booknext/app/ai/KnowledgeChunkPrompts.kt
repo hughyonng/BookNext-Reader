@@ -29,6 +29,7 @@ data class KnowledgeChapterDraft(
     val factions: List<KnowledgeNamedDraft>,
     val items: List<KnowledgeNamedDraft>,
     val eventsConfirmedEmpty: Boolean = false,
+    val endAnchor: String = "",
 )
 
 data class KnowledgeNamedDraft(
@@ -118,7 +119,7 @@ object KnowledgeChunkPrompts {
                 """
                 请输出：
                 ${if (includeBlockSummary) "<BLOCK_SUMMARY>本块 10 章的阶段主线，不得跨出本块</BLOCK_SUMMARY>" else ""}
-                <CH id="对应 SOURCE 的 id（1、2、3…）">
+                <CH id="对应 SOURCE 的 id（1、2、3…）" end_anchor="本章末尾6～30字的连续原文">
                   <SUMMARY>本章 100~150 字摘要</SUMMARY>
                   ${if (includeEvents) """<EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B" actor="人物A" patient="人物B" event_type="action" type="explicit" confidence="high">一个具体事件</EVENT>""" else ""}
                   <CHAR name="人物名" aliases="别名A|别名B" role="本章身份/关系" type="explicit" confidence="high"/>
@@ -296,6 +297,8 @@ object KnowledgeChunkPrompts {
         chapterRegex.findAll(raw).forEach { match ->
             val rawId = match.groupValues[1].toIntOrNull()
             val body = match.groupValues[2]
+            val endAnchor = attrs(match.groupValues[0].substringBefore('>'))
+                .get("end_anchor").orEmpty().trim()
             // 新协议使用批内 1..N；兼容旧协议偶尔返回的真实章节下标。
             val id = rawId?.let { raw ->
                 val local = idToChapter[raw]
@@ -369,6 +372,7 @@ object KnowledgeChunkPrompts {
                 factions = named.filter { it.first == "FACTION" }.map { it.second },
                 items = named.filter { it.first == "ITEM" }.map { it.second },
                 eventsConfirmedEmpty = eventsConfirmedEmpty,
+                endAnchor = endAnchor,
             )
         }
         val actual = parsed.keys.sorted()

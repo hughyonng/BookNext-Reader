@@ -164,6 +164,34 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
+    fun lengthKeepsClosedChapterOnlyWhenEndAnchorProvesCoverage() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="1" end_anchor="第一章完整原文">
+              <SUMMARY>第一章已经完整闭合。</SUMMARY>
+              <NO_EVENTS/>
+            </CH>
+            <CH id="2">
+              <SUMMARY>第二章输出在边界处截断。</SUMMARY>
+              <NO_EVENTS/>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw, finishReason = "length"),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(
+                BookChapter(0, "第一章", "第一章完整原文。"),
+                BookChapter(1, "第二章", "第二章完整原文。"),
+            ),
+            includeBlockSummary = false,
+        )
+        assertEquals(KnowledgeExtractionCompletion.COMPLETE, result.chapterStates[0]?.status)
+        assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[1]?.status)
+        assertEquals(setOf(0), result.completeChapterIds)
+        assertEquals(setOf(1), result.failedChapterIds)
+        assertTrue(result.failed)
+    }
+
+    @Test
     fun eventDensityHardLimitRejectsChapterForRetry() = kotlinx.coroutines.runBlocking {
         val quotes = (0 until 17).map { "第${it}项重要变化发生" }
         val source = quotes.joinToString("。") + "。"

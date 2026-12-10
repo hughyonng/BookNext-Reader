@@ -33,11 +33,7 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
         val truncated = result.finishReason.equals("length", ignoreCase = true)
         val rows = chapters.map { chapter ->
             val state = result.chapterStates[chapter.index] ?: fallbackState(result)
-            val status = if (truncated) {
-                KnowledgeExtractionCompletion.INVALID
-            } else {
-                result.eventStates[chapter.index] ?: state.status
-            }
+            val status = result.eventStates[chapter.index] ?: state.status
             val countsAsComplete = status == KnowledgeExtractionCompletion.COMPLETE ||
                 status == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
             row(
@@ -52,14 +48,17 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
                 status = status,
                 finishReason = result.finishReason,
                 errorCode = if (countsAsComplete) {
-                    null
-                } else if (truncated) {
-                    KnowledgeCallFailure.OUTPUT_TRUNCATED.name
+                    if (truncated) KnowledgeCallFailure.OUTPUT_TRUNCATED.name else null
                 } else {
                     result.failureType.takeUnless { it == KnowledgeCallFailure.NONE }?.name
                 },
                 startedAt = startedAt,
                 updatedAt = updatedAt,
+                validationStateOverride = if (truncated && countsAsComplete) {
+                    "closed_before_truncation"
+                } else {
+                    null
+                },
             )
         }
         dao.insertAll(rows)
@@ -206,6 +205,7 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
         errorCode: String?,
         startedAt: Long,
         updatedAt: Long,
+        validationStateOverride: String? = null,
     ) = KnowledgeExtractionAttemptEntity(
         bookId = bookId,
         stableChapterId = identity?.stableChapterId ?: "unresolved-${chapter.index}",
@@ -214,7 +214,7 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
         passIndex = passIndex,
         status = status.name,
         finishReason = finishReason,
-        validationState = when (status) {
+        validationState = validationStateOverride ?: when (status) {
             KnowledgeExtractionCompletion.COMPLETE -> "valid"
             KnowledgeExtractionCompletion.PARTIAL -> "partial"
             KnowledgeExtractionCompletion.EMPTY_CONFIRMED -> "empty_confirmed"

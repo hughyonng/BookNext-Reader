@@ -656,8 +656,20 @@ object KnowledgeChunkExtractor {
         } else {
             emptySet()
         }
+        val overdenseChapterIds = if (eventsRequired) {
+            sanitizedChapters.mapNotNull { chapter ->
+                val sourceLength = chapters.firstOrNull { it.index == chapter.chapterIndex }?.text?.length ?: 0
+                val density = KnowledgeEventDensityPolicy.evaluate(sourceLength, chapter.events.size)
+                chapter.chapterIndex.takeIf { density.overdense }
+            }.toSet()
+        } else {
+            emptySet()
+        }
         blockingIssues += eventPendingChapterIds.map {
             "章节 $it 未输出 EVENT 或 NO_EVENTS"
+        }
+        blockingIssues += overdenseChapterIds.map {
+            "章节 $it 事件候选超过密度上限 16"
         }
         val nonBlockingIssues = (draft.issues + droppedIssues)
             .filterNot { it.contains("章节集合不一致") || it.contains("重复输出") }
@@ -672,11 +684,13 @@ object KnowledgeChunkExtractor {
             missingIds.isNotEmpty() -> "chapter_set_mismatch"
             summaryFailures.isNotEmpty() -> "parse_error"
             eventPendingChapterIds.isNotEmpty() -> "parse_error"
+            overdenseChapterIds.isNotEmpty() -> "event_overdense"
             nonBlockingIssues.isNotEmpty() -> "success_with_drops"
             else -> "success"
         }
         val allIssues = blockingIssues + nonBlockingIssues
         val failedChapterIds = LinkedHashSet(invalidChapterIds)
+        failedChapterIds += overdenseChapterIds.filterNot { it in invalidChapterIds }
         failedChapterIds += eventPendingChapterIds.filterNot { it in invalidChapterIds }
         val chapterStates = chapters.associate { chapter ->
             val status = when {

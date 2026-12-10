@@ -12,6 +12,7 @@ import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.EventSourceEntity
 import com.booknext.app.data.local.db.EntityAttributeKey
+import com.booknext.app.data.local.db.EntityMentionStatus
 import com.booknext.app.data.local.db.EntityQualityStatus
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
@@ -81,6 +82,7 @@ class KnowledgeV2WriterIdempotencyTest {
 
         val events = database.knowledgeEventGraphDao().eventsVisibleAt(BOOK, 10)
         assertEquals(2, events.size)
+        assertTrue(events.all { it.eventType == "ACTION" })
         val sources = database.knowledgeEventGraphDao().sourcesFor(events.map { it.eventId })
         assertEquals(2, sources.size)
         val participants = database.knowledgeEventGraphDao().participantsFor(events.map { it.eventId })
@@ -236,6 +238,11 @@ class KnowledgeV2WriterIdempotencyTest {
         assertEquals("OTHER", filteredAttributes[EntityAttributeKey.ITEM_CLASS])
         assertEquals("0", filteredAttributes[EntityAttributeKey.SOURCE_CHAPTER])
         assertTrue(filteredAttributes.getValue(EntityAttributeKey.QUALITY_REASON).contains("普通生活物品"))
+        val filteredMention = database.knowledgeEntityGraphDao()
+            .mentionsForEntity(BOOK, filteredStatus.entityId)
+            .single()
+        assertEquals(EntityMentionStatus.FILTERED_QUALITY.name, filteredMention.status)
+        assertEquals("布包", filteredMention.rawNameInChapter)
         val visibleItems = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 0)
             .filter { it.entityType == "ITEM" }
         assertEquals(listOf("密信"), visibleItems.map { it.canonicalName })

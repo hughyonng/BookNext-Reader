@@ -164,6 +164,31 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
+    fun eventDensityHardLimitRejectsChapterForRetry() = kotlinx.coroutines.runBlocking {
+        val quotes = (0 until 17).map { "第${it}项重要变化发生" }
+        val source = quotes.joinToString("。") + "。"
+        val events = quotes.mapIndexed { index, quote ->
+            """<EVENT evidence="$quote" participants="林风">第${index}个事件</EVENT>"""
+        }.joinToString("\n")
+        val raw = """
+            <CH id="0">
+              <SUMMARY>本章事件密度过高。</SUMMARY>
+              $events
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", source)),
+            includeBlockSummary = false,
+        )
+        assertEquals("event_overdense", result.resultCategory)
+        assertEquals(KnowledgeCallFailure.EVENT_OVERDENSE, result.failureType)
+        assertEquals(setOf(0), result.failedChapterIds)
+    }
+
+    @Test
     fun parsesParticipantHintsAndEventTypeWithoutChangingKnowledgeType() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="0">

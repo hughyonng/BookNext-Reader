@@ -21,7 +21,7 @@ enum class KnowledgeType {
     LEGACY_UNVERIFIED,
 }
 
-enum class EntityMentionStatus { PENDING, RESOLVED, SUSPECTED, FAILED }
+enum class EntityMentionStatus { PENDING, RESOLVED, SUSPECTED, FAILED, FILTERED_QUALITY }
 
 @Entity(
     tableName = "canonical_entities",
@@ -254,6 +254,9 @@ interface KnowledgeEntityGraphDao {
 
     @Query("DELETE FROM chapter_entity_mentions WHERE bookId=:bookId AND stableChapterId=:stableChapterId")
     suspend fun clearMentionsForChapter(bookId: String, stableChapterId: String)
+
+    @Query("DELETE FROM chapter_entity_mentions WHERE bookId=:bookId AND entityId=:entityId")
+    suspend fun clearMentionsForEntity(bookId: String, entityId: String)
 
     @Query("DELETE FROM entity_aliases WHERE bookId=:bookId")
     suspend fun clearAliases(bookId: String)

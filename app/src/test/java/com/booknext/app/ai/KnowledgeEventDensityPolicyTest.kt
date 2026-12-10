@@ -1,0 +1,23 @@
+package com.booknext.app.ai
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KnowledgeEventDensityPolicyTest {
+    @Test
+    fun scalesSoftTargetWithSectionLengthWithoutSettingAMinimumEventCount() {
+        assertEquals(3, KnowledgeEventDensityPolicy.evaluate(1_500, 0).softMax)
+        assertEquals(5, KnowledgeEventDensityPolicy.evaluate(3_500, 0).softMax)
+        assertEquals(8, KnowledgeEventDensityPolicy.evaluate(5_600, 0).softMax)
+        assertEquals(12, KnowledgeEventDensityPolicy.evaluate(20_000, 0).softMax)
+        assertFalse(KnowledgeEventDensityPolicy.evaluate(1_500, 0).overdense)
+    }
+
+    @Test
+    fun hardLimitTriggersRetryInsteadOfSilentTruncation() {
+        assertFalse(KnowledgeEventDensityPolicy.evaluate(3_500, 16).overdense)
+        assertTrue(KnowledgeEventDensityPolicy.evaluate(3_500, 17).overdense)
+    }
+}

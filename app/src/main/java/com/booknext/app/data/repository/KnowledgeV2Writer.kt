@@ -221,7 +221,7 @@ class KnowledgeV2Writer @Inject constructor(
                 events += KnowledgeEventEntity(
                     eventId = eventId,
                     bookId = bookId,
-                    eventType = "EVENT",
+                    eventType = event.eventType.uppercase().ifBlank { "EVENT" },
                     title = event.text,
                     description = event.text,
                     knowledgeType = if (correctedByContent) {
@@ -298,6 +298,7 @@ class KnowledgeV2Writer @Inject constructor(
             records = itemDecisionRecords,
             allEntities = allEntities,
             aliases = aliases,
+            mentions = mentions,
         )
         entityDao.upsertEntities(entitiesToWrite.values.toList())
         aliasesToWrite.values.forEach { entityDao.upsertAlias(it) }
@@ -613,6 +614,7 @@ class KnowledgeV2Writer @Inject constructor(
         records: List<ItemDecisionRecord>,
         allEntities: Map<String, CanonicalEntityEntity>,
         aliases: Map<String, EntityAliasEntity>,
+        mentions: MutableList<ChapterEntityMentionEntity>,
     ): List<EntityAttributeEntity> {
         if (records.isEmpty()) return emptyList()
         val attributes = ArrayList<EntityAttributeEntity>()
@@ -634,6 +636,7 @@ class KnowledgeV2Writer @Inject constructor(
                     }?.entityId
                 if (existingEntityId != null) {
                     entityAttributeDao.deleteEntity(bookId, filteredId)
+                    entityDao.clearMentionsForEntity(bookId, filteredId)
                     return@forEach
                 }
                 attributes += itemAttributes(
@@ -643,6 +646,20 @@ class KnowledgeV2Writer @Inject constructor(
                     chapterIndex = chosen.chapter.chapterIndex,
                     evidenceId = chosen.evidenceId,
                     accepted = false,
+                )
+                mentions += ChapterEntityMentionEntity(
+                    bookId = bookId,
+                    stableChapterId = chosen.chapter.stableChapterId,
+                    chapterIndex = chosen.chapter.chapterIndex,
+                    entityId = filteredId,
+                    rawNameInChapter = chosen.decision.item.name,
+                    normalizedAlias = normalized,
+                    roleInChapter = chosen.decision.item.note,
+                    charStart = chosen.decision.item.charStart,
+                    charEnd = chosen.decision.item.charEnd,
+                    evidenceId = chosen.evidenceId,
+                    status = EntityMentionStatus.FILTERED_QUALITY.name,
+                    confidence = chosen.decision.item.confidence,
                 )
                 return@forEach
             }
@@ -659,6 +676,7 @@ class KnowledgeV2Writer @Inject constructor(
                 aliases = aliases,
             ) ?: return@forEach
             entityAttributeDao.deleteEntity(bookId, filteredId)
+            entityDao.clearMentionsForEntity(bookId, filteredId)
             attributes += itemAttributes(
                 bookId = bookId,
                 entityId = entityId,

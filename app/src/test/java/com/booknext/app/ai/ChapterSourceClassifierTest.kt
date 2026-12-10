@@ -47,4 +47,35 @@ class ChapterSourceClassifierTest {
         assertEquals(listOf(1, 2), selected.indexableChapters.map { it.index })
         assertEquals(setOf(0, 3), selected.excludedChapterIndices)
     }
+
+    @Test
+    fun frontMatterBeforeFirstBodySectionIsNotReportedAsMissing() {
+        val chapters = listOf(
+            BookChapter(0, "封面", ""),
+            BookChapter(1, "前折页", ""),
+            BookChapter(2, "书名页", ""),
+            BookChapter(3, "版权页", "ISBN 出版社"),
+            BookChapter(4, "第一章 开始", "正文"),
+            BookChapter(5, "二", "正文续篇"),
+        )
+        val selected = ChapterSourcePolicy.select(chapters)
+        assertEquals(
+            emptySet<Int>(),
+            ChapterSourcePolicy.missingChapterIndices(
+                selected.indexableChapters.map { it.index },
+                selected.excludedChapterIndices,
+            ),
+        )
+    }
+
+    @Test
+    fun internalGapBetweenIndexableSectionsIsReportedAsMissing() {
+        assertEquals(
+            setOf(20),
+            ChapterSourcePolicy.missingChapterIndices(
+                indexableChapterIndices = listOf(18, 19, 21, 22),
+                excludedChapterIndices = emptySet(),
+            ),
+        )
+    }
 }

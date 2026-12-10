@@ -21,4 +21,23 @@ object ChapterSourcePolicy {
             excludedChapterIndices = chapters.filterNot { it.index in indexableIndices }.map { it.index }.toSet(),
         )
     }
+
+    /**
+     * 源文件缺章只指两个可入库章节之间的内部缺口。
+     * 首个可入库章节之前、以及末章之后的前后置页属于主动排除，不算缺章。
+     */
+    fun missingChapterIndices(
+        indexableChapterIndices: Collection<Int>,
+        excludedChapterIndices: Set<Int>,
+    ): Set<Int> {
+        if (indexableChapterIndices.isEmpty()) return emptySet()
+        val present = indexableChapterIndices.toSet() + excludedChapterIndices
+        var first = Int.MAX_VALUE
+        var last = Int.MIN_VALUE
+        indexableChapterIndices.forEach {
+            first = minOf(first, it)
+            last = maxOf(last, it)
+        }
+        return (first..last).filterTo(linkedSetOf()) { it !in present }
+    }
 }

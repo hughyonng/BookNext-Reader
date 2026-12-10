@@ -54,51 +54,96 @@ object ItemQualityPolicy {
         "汤", "水", "饭", "肉", "糖", "面", "桶", "罐", "包",
         "筐", "背篼", "斗笠", "锄头", "扁担", "纸封",
     )
+    private val nonItemExact = setOf(
+        "母鸡", "公鸡", "鸡婆", "黄牛", "水牛", "猪", "狗", "猫",
+        "破屋", "灶头", "天地", "金沙江",
+    )
+    private val nonItemSuffixes = listOf(
+        "江", "河", "湖", "海", "山", "岭", "沟", "坝", "村", "镇",
+        "县", "市", "街", "路", "巷", "屋", "房", "院", "场", "店", "楼",
+    )
+    private val plotActionVerbs = listOf(
+        "交给", "交出", "送给", "赠给", "递给", "传给", "抢", "夺", "偷",
+        "藏", "埋", "烧", "撕", "砸", "毁", "丢失", "遗失", "捡到", "拾到",
+        "买", "卖", "抵押", "交换", "换取", "作为", "当作", "证明", "记录",
+        "写下", "签下", "打开", "锁上", "藏有", "藏进", "带走", "留下",
+    )
+    private val keyRoleSignals = listOf(
+        "关键", "重要", "证据", "线索", "信物", "遗物", "定情", "婚约", "遗嘱",
+        "凶器", "赃物", "密信", "秘密", "奖品", "纪念", "传家", "祖传", "唯一",
+        "藏有", "记录着", "证明", "罪证", "线索物",
+    )
 
     fun filter(
         items: List<KnowledgeNamedDraft>,
         events: List<KnowledgeEvidenceCandidate>,
     ): ItemQualityFilterResult {
-        val eventText = events.joinToString("\u0000") { event ->
-            ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
-                ChapterIdentityPlanner.normalizeForIdentity(event.quote)
-        }
         val kept = ArrayList<KnowledgeNamedDraft>()
         val filtered = ArrayList<KnowledgeNamedDraft>()
         val decisions = ArrayList<ItemQualityDecision>()
         items.forEach { item ->
             val normalized = ChapterIdentityPlanner.normalizeForIdentity(item.name)
-            val eventBound = normalized.isNotBlank() && eventText.contains(normalized)
+            val itemClass = classify(item.name)
+            val eventBound = normalized.isNotBlank() &&
+                events.any { event ->
+                    val eventSource = ChapterIdentityPlanner.normalizeForIdentity(
+                        event.text + "\u0000" + event.quote,
+                    )
+                    val index = eventSource.indexOf(normalized)
+                    index >= 0 && plotActionVerbs.any { verb ->
+                        val start = (index - 12).coerceAtLeast(0)
+                        val end = (index + normalized.length + 18).coerceAtMost(eventSource.length)
+                        eventSource.substring(start, end).contains(verb)
+                    }
+                }
+            val keyRole = keyRoleSignals.any {
+                item.note.contains(it) || item.evidence.contains(it)
+            }
             val properObject = item.name.contains("《") ||
                 item.name.contains("》") ||
                 item.name.contains("的") ||
                 normalized.endsWithAny(
                     "剑", "刀", "枪", "弓", "杖", "令牌", "玉佩", "印章",
-                    "日记本", "笔记", "地图", "药", "钥匙",
+                    "日记本", "笔记本", "笔记", "地图", "药", "丹", "钥匙",
+                    "信", "密信", "遗书", "情书", "离婚书", "证据", "账本", "账册",
                 )
             val generic = normalized in genericItems ||
                 item.name.trim() in genericItems ||
                 normalized.endsWithAny(*genericSuffixes.toTypedArray())
-            if (generic && !eventBound && !properObject) {
+            val ordinaryClass = itemClass in setOf(
+                ItemClass.FOOD,
+                ItemClass.CLOTHING,
+                ItemClass.FURNITURE,
+                ItemClass.TOOL,
+                ItemClass.TRANSPORT,
+            )
+            val notAnItem = normalized in nonItemExact ||
+                normalized.endsWithAny(*nonItemSuffixes.toTypedArray())
+            if (notAnItem || (!eventBound && !keyRole && !properObject)) {
                 filtered += item
                 decisions += ItemQualityDecision(
                     item = item,
-                    itemClass = classify(item.name),
+                    itemClass = itemClass,
                     importance = ItemImportance.LOW,
                     accepted = false,
-                    eventBound = false,
-                    reason = "普通生活物品，且未被事件或证据绑定",
+                    eventBound = eventBound,
+                    reason = when {
+                        notAnItem -> "地点、动物或建筑被误分类为物品"
+                        generic || ordinaryClass -> "普通生活物品，缺少专名或关键剧情作用"
+                        else -> "缺少专名、关键作用或剧情动作依据"
+                    },
                 )
             } else {
                 kept += item
                 decisions += ItemQualityDecision(
                     item = item,
-                    itemClass = classify(item.name),
+                    itemClass = itemClass,
                     importance = if (eventBound || properObject) ItemImportance.KEY else ItemImportance.NORMAL,
                     accepted = true,
                     eventBound = eventBound,
                     reason = when {
-                        eventBound -> "被事件或原文证据直接绑定"
+                        eventBound -> "被关键剧情动作直接绑定"
+                        keyRole -> "名称或说明包含关键作用特征"
                         properObject -> "有专名、书名或剧情物件特征"
                         else -> "未命中普通物品过滤规则"
                     },
@@ -113,13 +158,18 @@ object ItemQualityPolicy {
         val value = name.trim()
         return when {
             normalized.endsWithAny("剑", "刀", "枪", "弓", "杖", "令牌") -> ItemClass.WEAPON
+            value.contains("相片") || value.contains("照片") ->
+                if (value.contains("的")) ItemClass.KEY_OBJECT else ItemClass.OTHER
             value.contains("《") ||
                 value.contains("》") ||
-                normalized.endsWithAny("信", "日记本", "笔记", "地图", "申请书", "文件", "报纸") ->
+                normalized.endsWithAny(
+                    "信", "日记本", "笔记本", "笔记", "地图", "申请书", "文件",
+                    "报纸", "表", "草稿", "遗书", "情书", "离婚书", "账本", "账册",
+                ) ->
                 ItemClass.DOCUMENT
             normalized.endsWithAny("药", "片", "丸", "膏") -> ItemClass.MEDICINE
             normalized.endsWithAny("车", "船", "轿") -> ItemClass.TRANSPORT
-            normalized.endsWithAny("衣服", "裤子", "鞋", "袄", "围巾", "帽子", "布") ->
+            normalized.endsWithAny("衣服", "裤子", "鞋", "袄", "围巾", "帽子", "布", "哔叽") ->
                 ItemClass.CLOTHING
             normalized.endsWithAny("饭", "汤", "肉", "糖", "面", "菜", "水", "酒") ->
                 ItemClass.FOOD

@@ -95,6 +95,10 @@ class KnowledgeChunkPromptsTest {
         assertTrue(prompt.contains("<EVENT evidence="))
         assertTrue(prompt.contains("单一专名"))
         assertTrue(prompt.contains("逐字复制"))
+        assertTrue(prompt.contains("ITEM 只输出真正影响剧情的关键物品"))
+        assertTrue(prompt.contains("普通衣服、食物、餐具、家具、农具、牲畜"))
+        assertTrue(prompt.contains("每章通常保留 3～12 个重要事件"))
+        assertTrue(prompt.contains("不要把一个场景拆成走路、坐下、看人"))
     }
 
     @Test

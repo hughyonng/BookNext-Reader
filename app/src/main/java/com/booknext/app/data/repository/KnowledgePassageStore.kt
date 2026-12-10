@@ -136,15 +136,17 @@ class KnowledgePassageStore @Inject constructor(
                     "charStart,charEnd,(-bm25(`${KnowledgeSearchSchema.PASSAGE_TABLE}`)) AS score " +
                     "FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` " +
                     "WHERE `${KnowledgeSearchSchema.PASSAGE_TABLE}` MATCH ? " +
+                    "AND bookId=? " +
                     "AND CAST(chapterIndex AS INTEGER)<=? " +
                     "AND sourceKind IN (?,?) " +
                     "ORDER BY bm25(`${KnowledgeSearchSchema.PASSAGE_TABLE}`) LIMIT ?",
             ).use { statement ->
                 statement.bindText(1, match)
-                statement.bindLong(2, maxVisibleChapterIndex.toLong())
-                statement.bindText(3, KnowledgeChapterSourceKind.BODY.name)
-                statement.bindText(4, KnowledgeChapterSourceKind.UNKNOWN.name)
-                statement.bindLong(5, limit.toLong())
+                statement.bindText(2, bookId)
+                statement.bindLong(3, maxVisibleChapterIndex.toLong())
+                statement.bindText(4, KnowledgeChapterSourceKind.BODY.name)
+                statement.bindText(5, KnowledgeChapterSourceKind.UNKNOWN.name)
+                statement.bindLong(6, limit.toLong())
                 buildList {
                     while (statement.step()) {
                         val kind = runCatching {

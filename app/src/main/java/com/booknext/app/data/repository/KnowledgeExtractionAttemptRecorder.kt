@@ -30,9 +30,14 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
     ) {
         if (bookId.isBlank() || chapters.isEmpty()) return
         val updatedAt = System.currentTimeMillis()
+        val truncated = result.finishReason.equals("length", ignoreCase = true)
         val rows = chapters.map { chapter ->
             val state = result.chapterStates[chapter.index] ?: fallbackState(result)
-            val status = result.eventStates[chapter.index] ?: state.status
+            val status = if (truncated) {
+                KnowledgeExtractionCompletion.INVALID
+            } else {
+                result.eventStates[chapter.index] ?: state.status
+            }
             val countsAsComplete = status == KnowledgeExtractionCompletion.COMPLETE ||
                 status == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
             row(
@@ -48,6 +53,8 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
                 finishReason = result.finishReason,
                 errorCode = if (countsAsComplete) {
                     null
+                } else if (truncated) {
+                    KnowledgeCallFailure.OUTPUT_TRUNCATED.name
                 } else {
                     result.failureType.takeUnless { it == KnowledgeCallFailure.NONE }?.name
                 },

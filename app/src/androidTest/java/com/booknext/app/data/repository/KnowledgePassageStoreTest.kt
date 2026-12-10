@@ -55,10 +55,34 @@ class KnowledgePassageStoreTest {
         }
         assertEquals(0, rebuilt)
 
+        val decoyBookId = "passage-store-decoy"
+        val decoyChapters = listOf(
+            BookChapter(10, "第十章", "四姑娘在另一本书里讨论婚事。".repeat(120), "c10.xhtml"),
+        )
+        val decoyIdentities = decoyChapters.map { chapter ->
+            ChapterIdentityEntity(
+                bookId = decoyBookId,
+                stableChapterId = "decoy-stable-${chapter.index}",
+                chapterIndex = chapter.index,
+                title = chapter.title,
+                normalizedContentHash = "decoy-hash-${chapter.index}",
+                normalizedCharCount = chapter.text.length,
+                sourceHref = chapter.href,
+                charStart = 0,
+                charEnd = chapter.text.length.toLong(),
+            )
+        }
         val deleted = kotlinx.coroutines.runBlocking {
+            store.deleteBook(decoyBookId)
+            store.indexBook(decoyBookId, decoyChapters, decoyIdentities)
             store.deleteBook(bookId)
             store.search(bookId, "四姑娘", maxVisibleChapterIndex = 10, limit = 5)
         }
         assertTrue(deleted.isEmpty())
+        val decoy = kotlinx.coroutines.runBlocking {
+            store.search(decoyBookId, "四姑娘", maxVisibleChapterIndex = 10, limit = 5)
+        }
+        assertTrue(decoy.isNotEmpty())
+        kotlinx.coroutines.runBlocking { store.deleteBook(decoyBookId) }
     }
 }

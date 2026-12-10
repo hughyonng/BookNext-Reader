@@ -465,6 +465,10 @@ class BookKnowledgeScheduler @Inject constructor(
 
         // 已经真正完成的章节跳过——换引擎重跑、或者上次跑到一半被取消/失败后再次开工，都不用从头来
         val knowledgeChapterIndices = chapters.map { it.index }.toSet()
+        val sourceMissingIndices = ChapterSourcePolicy.missingChapterIndices(
+            indexableChapterIndices = knowledgeChapterIndices,
+            excludedChapterIndices = excludedChapterIndices,
+        )
         val alreadyDone = (
             ingestion?.coveredChapterIndices(bookId, coverageTarget)
                 ?: repository.completedChapterIndices(bookId)
@@ -509,12 +513,9 @@ class BookKnowledgeScheduler @Inject constructor(
                     )
                     if (!staleError.isNullOrBlank()) lastErrorMessage = staleError
                 }
-                val absent = (block.startChapterIndex..block.endChapterIndex)
-                    .filter { index ->
-                        block.chapters.none { it.index == index } &&
-                            index !in alreadyDone &&
-                            index !in excludedChapterIndices
-                    }
+                val absent = sourceMissingIndices.filter {
+                    it in block.startChapterIndex..block.endChapterIndex
+                }
                 for (idx in absent) {
                     chapterSourceMetaDao?.upsertAll(
                         listOf(

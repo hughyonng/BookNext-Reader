@@ -53,7 +53,6 @@ object KnowledgeChunkExtractor {
     }
 
     private val chTag = Regex("""(?i)<CH\s+[^>]*?\bid\s*=""")
-    private val closeChapterTag = Regex("""(?i)</CH\s*>""")
 
     suspend fun extract(
         generator: TextGenerator,
@@ -636,6 +635,7 @@ object KnowledgeChunkExtractor {
         val parsedIds = draft.chapters.map { it.chapterIndex }.toSet()
         val invalidChapterIds = LinkedHashSet<Int>()
         if (formatMismatch) invalidChapterIds += chapters.map { it.index }
+        if (truncated) invalidChapterIds += chapters.map { it.index }
         invalidChapterIds += chapters.map { it.index }.toSet() - parsedIds
         invalidChapterIds += summaryFailures
         draft.issues.filter { it.contains("重复输出") }.forEach { issue ->
@@ -647,12 +647,6 @@ object KnowledgeChunkExtractor {
         val missingIds = chapters.map { it.index }.toSet() - parsedIds
         if (missingIds.isNotEmpty()) blockingIssues += "缺少章节：${KnowledgeProgressFormat.formatRanges(missingIds)}"
         blockingIssues += summaryFailures.map { "章节 $it 的 SUMMARY 为空" }
-        val hasUnclosedChapter = chTag.findAll(raw).count() > closeChapterTag.findAll(raw).count()
-        val truncatedTailChapter = if (truncated && hasUnclosedChapter) {
-            draft.chapters.maxOfOrNull { it.chapterIndex }
-        } else {
-            null
-        }
         if (truncated) blockingIssues += "模型输出被 max_tokens 截断"
         val eventPendingChapterIds = if (eventsRequired) {
             sanitizedChapters
@@ -673,8 +667,8 @@ object KnowledgeChunkExtractor {
                     it.contains("缺少 SUMMARY")
             }
         val resultCategory = when {
-            formatMismatch -> "no_ch"
             truncated -> "output_truncated"
+            formatMismatch -> "no_ch"
             missingIds.isNotEmpty() -> "chapter_set_mismatch"
             summaryFailures.isNotEmpty() -> "parse_error"
             eventPendingChapterIds.isNotEmpty() -> "parse_error"
@@ -683,13 +677,6 @@ object KnowledgeChunkExtractor {
         }
         val allIssues = blockingIssues + nonBlockingIssues
         val failedChapterIds = LinkedHashSet(invalidChapterIds)
-        if (
-            truncatedTailChapter != null &&
-            truncatedTailChapter in parsedIds &&
-            truncatedTailChapter !in invalidChapterIds
-        ) {
-            failedChapterIds += truncatedTailChapter
-        }
         failedChapterIds += eventPendingChapterIds.filterNot { it in invalidChapterIds }
         val chapterStates = chapters.associate { chapter ->
             val status = when {
@@ -707,6 +694,7 @@ object KnowledgeChunkExtractor {
         } else {
             sanitizedChapters.associate { chapter ->
                 chapter.chapterIndex to when {
+                    chapter.chapterIndex in invalidChapterIds -> KnowledgeExtractionCompletion.INVALID
                     chapter.events.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
                     chapter.eventsConfirmedEmpty -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
                     else -> KnowledgeExtractionCompletion.PARTIAL

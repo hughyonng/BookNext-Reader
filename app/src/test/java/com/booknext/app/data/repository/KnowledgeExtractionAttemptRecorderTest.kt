@@ -48,10 +48,10 @@ class KnowledgeExtractionAttemptRecorderTest {
             ),
         )
 
-        assertEquals(listOf("COMPLETE", "PARTIAL"), dao.rows.map { it.status })
+        assertEquals(listOf("INVALID", "INVALID"), dao.rows.map { it.status })
         assertEquals(listOf("length", "length"), dao.rows.map { it.finishReason })
         assertEquals(listOf("stable-0", "stable-1"), dao.rows.map { it.stableChapterId })
-        assertEquals(listOf(null, "OUTPUT_TRUNCATED"), dao.rows.map { it.errorCode })
+        assertEquals(listOf("OUTPUT_TRUNCATED", "OUTPUT_TRUNCATED"), dao.rows.map { it.errorCode })
     }
 
     private fun identity(chapter: BookChapter) = ChapterIdentityEntity(

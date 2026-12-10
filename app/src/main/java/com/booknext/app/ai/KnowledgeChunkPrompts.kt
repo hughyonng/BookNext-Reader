@@ -53,7 +53,7 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 6
+    const val PROMPT_VERSION = 7
     const val SCHEMA_VERSION = 6
 
     private val chapterRegex = Regex(
@@ -80,6 +80,9 @@ object KnowledgeChunkPrompts {
              每个事件必须提供一个 evidence 属性，值必须是所属章节原文中 6～40 字的连续短句，
             必须逐字复制，不得改写、拼接、概括或使用省略号；无法逐字复制时不要输出该事件。
              actor/patient 填原文中出现的人物提及，event_type 填 action/dialogue/conflict/travel/discovery/state_change。
+            事件按改变情节、人物关系、目标、处境或认知的完整场景合并，不要把一个场景拆成走路、坐下、看人、
+            穿衣、吃饭、问好、开门等连续微动作。每章通常保留 3～12 个重要事件；只有信息确实高度密集时才增加，
+            最多不超过 16 个。删去重复敲门、寒暄、日常起居和没有后续影响的动作。
             如果本章确实没有具体事件，必须在对应 CH 内输出 <NO_EVENTS/>；有有效 EVENT 时不要输出该标记。
             """.trimIndent() else """
             本轮是本地基础知识首轮：不要输出 EVENT，等后续按需补齐事件。
@@ -92,6 +95,11 @@ object KnowledgeChunkPrompts {
             也不要把“某某的队伍”“某某的势力”“某某的旗帜”这类描述性短语当成专名。
             如果模型只记得别名或概括名，但原文没有完全相同写法，就不要输出该实体。
             participants 只能使用本章原文出现的 CHAR 名称。
+            ITEM 只输出真正影响剧情的关键物品：有专名的武器、信物、密信、文书、契约、账本或证据，
+            或者在本章被争夺、赠送、购买、隐藏、毁坏、作为罪证/线索使用的物件。
+            普通衣服、食物、餐具、家具、农具、牲畜、农作物、泛称纸笔和普通生活用品不要输出；
+            如果普通物件确实影响剧情，必须使用原文中的具体名称，并在 note 明确写出剧情作用。
+            地点、人物、动物、植物、抽象概念和机构不能放进 ITEM。
             SUMMARY、人物、地点、势力、物品不要输出 evidence，也不要重复粘贴原文供核对。
             knowledge_type 只能是 explicit / inferred / uncertain；confidence 只能是 high / medium / low。
             只输出指定 XML，不输出其他说明。
@@ -116,7 +124,7 @@ object KnowledgeChunkPrompts {
                   <CHAR name="人物名" aliases="别名A|别名B" role="本章身份/关系" type="explicit" confidence="high"/>
                   <PLACE name="地点" type="explicit" confidence="high"/>
                   <FACTION name="势力" type="explicit" confidence="high"/>
-                  <ITEM name="物品" note="作用" type="explicit" confidence="high"/>
+                  <ITEM name="关键物品或专名" note="对剧情的具体作用" type="explicit" confidence="high"/>
                 </CH>
                 每个 SOURCE id 必须且只能输出一个 CH；不得缺章、不得重复、不得改变 id 顺序。
                 没有某类内容就不输出该类标签。${if (includeEvents) "事件确实为零时必须输出 <NO_EVENTS/>；只有 EVENT 需要原创文证据；" else ""}不要输出“原文短句”、省略号或跨章引用。

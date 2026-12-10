@@ -255,7 +255,7 @@ class KnowledgeV2WriterIdempotencyTest {
         database.knowledgeBuildStateDao().upsertIdentities(identities.values.toList())
         val generic = KnowledgeNamedDraft("布包", "普通包裹", "布包")
         val boundEvent = KnowledgeEvidenceCandidate(
-            quote = "林风拿起布包离开",
+            quote = "林风把布包交给许茂",
             participants = listOf("林风"),
         )
         val draft = KnowledgeChunkDraft(
@@ -316,7 +316,7 @@ class KnowledgeV2WriterIdempotencyTest {
                 chapterDraft(0).copy(
                     events = listOf(
                         KnowledgeEvidenceCandidate(
-                            quote = "林风拿起布包离开",
+                            quote = "林风把布包交给许茂",
                             participants = listOf("林风"),
                         ),
                     ),

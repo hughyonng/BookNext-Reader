@@ -110,7 +110,7 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
-    fun lengthFinishReasonMarksTruncatedTailPartialEvenWhenXmlParsed() = kotlinx.coroutines.runBlocking {
+    fun lengthFinishReasonRejectsWholeBatchEvenWhenXmlParsed() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="1">
               <SUMMARY>第一章摘要完整。</SUMMARY>
@@ -132,15 +132,15 @@ class KnowledgeChunkExtractorTest {
         )
         assertEquals("output_truncated", result.resultCategory)
         assertTrue(result.failed)
-        assertEquals(KnowledgeExtractionCompletion.COMPLETE, result.chapterStates[0]?.status)
-        assertEquals(KnowledgeExtractionCompletion.PARTIAL, result.chapterStates[1]?.status)
-        assertEquals(setOf(0), result.completeChapterIds)
-        assertEquals(setOf(1), result.failedChapterIds)
+        assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[0]?.status)
+        assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[1]?.status)
+        assertEquals(emptySet<Int>(), result.completeChapterIds)
+        assertEquals(setOf(0, 1), result.failedChapterIds)
         assertEquals("length", result.finishReason)
     }
 
     @Test
-    fun lengthAfterClosedChapterDoesNotDowngradeThatChapter() = kotlinx.coroutines.runBlocking {
+    fun lengthAfterClosedChapterStillRejectsWholeBatch() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="1">
               <SUMMARY>第一章已经完整闭合。</SUMMARY>
@@ -157,10 +157,10 @@ class KnowledgeChunkExtractorTest {
             ),
             includeBlockSummary = false,
         )
-        assertEquals(KnowledgeExtractionCompletion.COMPLETE, result.chapterStates[0]?.status)
+        assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[0]?.status)
         assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[1]?.status)
-        assertEquals(setOf(0), result.completeChapterIds)
-        assertEquals(setOf(1), result.failedChapterIds)
+        assertEquals(emptySet<Int>(), result.completeChapterIds)
+        assertEquals(setOf(0, 1), result.failedChapterIds)
     }
 
     @Test

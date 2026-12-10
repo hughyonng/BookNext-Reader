@@ -125,12 +125,24 @@ class ChapterKnowledgeRepository @Inject constructor(
         eventStatus: String = ChapterKnowledgeStatus.LEGACY_UNKNOWN,
     ) {
         if (bookId.isBlank()) return
-        val prevAttempts = statusDao.forChapter(bookId, chapterIndex)?.attemptCount ?: 0
+        val previous = statusDao.forChapter(bookId, chapterIndex)
+        val prevAttempts = previous?.attemptCount ?: 0
+        val preservedSummary = previous?.summaryStatus?.takeIf {
+            it == ChapterKnowledgeStatus.DONE || it == ChapterKnowledgeStatus.EMPTY_CONFIRMED
+        } ?: ChapterKnowledgeStatus.FAILED
+        val preservedCharacters = previous?.characterStatus?.takeIf {
+            it == ChapterKnowledgeStatus.DONE || it == ChapterKnowledgeStatus.EMPTY_CONFIRMED
+        } ?: ChapterKnowledgeStatus.FAILED
+        val preservedEvent = if (eventStatus == ChapterKnowledgeStatus.LEGACY_UNKNOWN) {
+            previous?.eventStatus ?: eventStatus
+        } else {
+            eventStatus
+        }
         statusDao.upsertAll(listOf(ChapterKnowledgeStatusEntity(
             bookId = bookId, chapterIndex = chapterIndex, promptVersion = promptVersion, schemaVersion = schemaVersion,
-            model = model, summaryStatus = ChapterKnowledgeStatus.FAILED, characterStatus = ChapterKnowledgeStatus.FAILED,
+            model = model, summaryStatus = preservedSummary, characterStatus = preservedCharacters,
             attemptCount = prevAttempts + 1, lastError = errorMessage, updatedAt = System.currentTimeMillis(),
-            eventStatus = eventStatus,
+            eventStatus = preservedEvent,
         )))
     }
 

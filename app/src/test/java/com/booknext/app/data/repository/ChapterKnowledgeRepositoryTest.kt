@@ -309,6 +309,22 @@ class ChapterKnowledgeRepositoryTest {
         )
     }
 
+    @Test fun failedZeroEventBackfillPreservesKnownSummaryStatus() = runBlocking {
+        val (repo, _, statusDao) = newRepo()
+        repo.saveExtraction(
+            "book1",
+            0,
+            ExtractPrompts.parse("SUMMARY: 已有摘要\nCHARS: 无"),
+            "m",
+        )
+        repo.recordChapterFailure("book1", 0, "m", "事件补抽超时")
+        val status = statusDao.forChapter("book1", 0)!!
+        assertEquals(ChapterKnowledgeStatus.DONE, status.summaryStatus)
+        assertEquals(ChapterKnowledgeStatus.EMPTY_CONFIRMED, status.characterStatus)
+        assertEquals(ChapterKnowledgeStatus.LEGACY_UNKNOWN, status.eventStatus)
+        assertEquals(2, status.attemptCount)
+    }
+
     // ── completedChapterIndices（P1 调度器重写用的批量查询） ──
 
     @Test fun completedChapterIndicesOnlyIncludesFullyCompleteChapters() = runBlocking {

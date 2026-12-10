@@ -288,6 +288,18 @@ object KnowledgeChunkExtractor {
                         droppedEntityCount++
                         droppedIssues += "章节 ${chapter.chapterIndex} 的实体「${it.name}」不在原文"
                         null
+                    } else if (
+                        type == "PERSON" &&
+                        KnowledgeEntityContextPolicy.rejectPersonMention(
+                            canonicalName,
+                            source,
+                            hit.start,
+                            hit.end,
+                        )
+                    ) {
+                        droppedEntityCount++
+                        droppedIssues += "章节 ${chapter.chapterIndex} 的实体「${it.name}」是奖项或出版机构上下文"
+                        null
                     } else {
                         it.copy(
                             name = canonicalName,

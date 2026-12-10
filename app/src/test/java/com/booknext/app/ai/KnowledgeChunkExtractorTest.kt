@@ -228,6 +228,27 @@ class KnowledgeChunkExtractorTest {
         assertFalse(result.failed)
     }
 
+    @Test
+    fun awardNameIsNotAcceptedAsPerson() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="0">
+              <SUMMARY>作品获得奖项。</SUMMARY>
+              <CHAR name="茅盾"/>
+              <NO_EVENTS/>
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "版权页", "本书获得茅盾文学奖。")),
+            includeBlockSummary = false,
+        )
+        assertTrue(result.draft?.chapters?.single()?.characters.isNullOrEmpty())
+        assertEquals("success_with_drops", result.resultCategory)
+        assertTrue(result.errorMessage.orEmpty().contains("奖项或出版机构"))
+    }
+
     private class FakeGenerator(
         private val raw: String,
         private val finishReason: String? = null,

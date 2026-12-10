@@ -20,6 +20,8 @@ import com.booknext.app.ai.KnowledgeFailureAction
 import com.booknext.app.ai.KnowledgeLocalFallbackAdapter
 import com.booknext.app.ai.KnowledgeLocalPass
 import com.booknext.app.ai.KnowledgeLocalPassMerger
+import com.booknext.app.ai.KnowledgeNarratorIdentity
+import com.booknext.app.ai.KnowledgeNarratorProbe
 import com.booknext.app.ai.KnowledgeProgressFormat
 import com.booknext.app.ai.KnowledgeRetryPolicy
 import com.booknext.app.ai.TextGenerator
@@ -45,6 +47,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.util.concurrent.ConcurrentHashMap
 
 @Singleton
 class KnowledgeV2IngestionService @Inject constructor(
@@ -56,6 +59,9 @@ class KnowledgeV2IngestionService @Inject constructor(
     private val localPassDao: KnowledgeLocalPassDao,
     private val attemptRecorder: KnowledgeExtractionAttemptRecorder,
 ) {
+    private data class NarratorCacheEntry(val narrator: KnowledgeNarratorIdentity?)
+    private val narratorCache = ConcurrentHashMap<String, NarratorCacheEntry>()
+
     data class BlockResult(
         val done: Set<Int>,
         val failed: Set<Int>,
@@ -117,6 +123,17 @@ class KnowledgeV2IngestionService @Inject constructor(
         forceEvents: Boolean = false,
         multiPass: Boolean = generator.isLocal && forceEvents,
     ): BlockResult {
+        val narrator = if (forceEvents) {
+            narratorFor(
+                bookId = bookId,
+                title = title,
+                author = author,
+                chapters = block.chapters,
+                generator = generator,
+            )
+        } else {
+            null
+        }
         if (forceEvents && multiPass) {
             val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
             suspend fun chapterResult(chapter: BookChapter): BlockResult = ingestMultiPassChapter(
@@ -127,6 +144,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                 chapter = chapter,
                 identity = identities[chapter.index],
                 generator = generator,
+                narrator = narrator,
                 onBatchStart = onBatchStart,
             )
             val concurrency = if (generator.isLocal) {
@@ -268,6 +286,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     blockEnd = block.endChapterIndex,
                     blockSummary = writableSummary,
                     blockKind = KnowledgeBlockKind.DIRECT.name,
+                    narrator = narrator,
                     summaryKnowledgeType = if (generator.isLocal && !forceEvents) {
                         KnowledgeType.LOCAL_FALLBACK.name
                     } else {
@@ -342,6 +361,26 @@ class KnowledgeV2IngestionService @Inject constructor(
         )
     }
 
+    private suspend fun narratorFor(
+        bookId: String,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+        generator: TextGenerator,
+    ): KnowledgeNarratorIdentity? {
+        narratorCache[bookId]?.let { return it.narrator }
+        val detected = runCatching {
+            KnowledgeNarratorProbe.detect(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = chapters.take(3),
+            )
+        }.getOrNull()
+        narratorCache[bookId] = NarratorCacheEntry(detected)
+        return detected
+    }
+
     /**
      * 速度模式（本机模型和在线小模型共用）固定一章三遍：
      * 1. 摘要 + 主要人物；2. 地点、势力、物品、别名和漏人物；3. 带原文锚点的事件。
@@ -356,6 +395,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         chapter: BookChapter,
         identity: com.booknext.app.data.local.db.ChapterIdentityEntity?,
         generator: TextGenerator,
+        narrator: KnowledgeNarratorIdentity?,
         onBatchStart: suspend (List<BookChapter>) -> Unit,
     ): BlockResult {
         val chapterIdentity = identity ?: return BlockResult(
@@ -443,6 +483,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = block.startChapterIndex,
             blockEnd = block.endChapterIndex,
             blockSummary = null,
+            narrator = narrator,
             summaryKnowledgeType = KnowledgeType.EXPLICIT.name,
         )
         if (!written.ok) {

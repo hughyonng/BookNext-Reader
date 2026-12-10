@@ -8,6 +8,7 @@ import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeEvidenceCandidate
 import com.booknext.app.ai.KnowledgeNamedDraft
+import com.booknext.app.ai.KnowledgeNarratorIdentity
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.EventSourceEntity
@@ -109,6 +110,61 @@ class KnowledgeV2WriterIdempotencyTest {
         val afterRebuild = database.knowledgeEventGraphDao().eventsVisibleAt(BOOK, 10)
             .first { it.eventId == suppressed.eventId }
         assertEquals("CONTRADICTED", afterRebuild.knowledgeType)
+    }
+
+    @Test
+    fun bookNarratorAliasMapsFirstPersonEventParticipant() = runBlocking {
+        val writer = writer()
+        val identity = identity(0, "chapter-0")
+        database.knowledgeBuildStateDao().upsertIdentities(listOf(identity))
+        val draft = KnowledgeChunkDraft(
+            blockSummary = "林风进入山门。",
+            chapters = listOf(
+                KnowledgeChapterDraft(
+                    chapterIndex = 0,
+                    summary = "我看见林风进入山门。",
+                    summaryEvidence = "",
+                    events = listOf(
+                        KnowledgeEvidenceCandidate(
+                            quote = "我看见林风进入山门",
+                            text = "我看见林风进入山门",
+                            participants = listOf("我"),
+                        ),
+                    ),
+                    characters = emptyList(),
+                    places = emptyList(),
+                    factions = emptyList(),
+                    items = emptyList(),
+                ),
+            ),
+        )
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to identity),
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+                narrator = KnowledgeNarratorIdentity(
+                    name = "林风",
+                    chapterIndex = 0,
+                    evidence = "林风进入山门",
+                ),
+            ).ok,
+        )
+
+        val narratorEntity = database.knowledgeEntityGraphDao().entitiesVisibleAt(BOOK, 0)
+            .single { it.entityType == "PERSON" && it.canonicalName == "林风" }
+        assertTrue(
+            database.knowledgeEntityGraphDao().aliasesForEntity(BOOK, narratorEntity.entityId)
+                .any { it.aliasText == "我" },
+        )
+        val event = database.knowledgeEventGraphDao().eventsVisibleAt(BOOK, 0).single()
+        val participants = database.knowledgeEventGraphDao().participantsFor(listOf(event.eventId))
+        assertEquals(listOf(narratorEntity.entityId), participants.map { it.entityId })
     }
 
     @Test

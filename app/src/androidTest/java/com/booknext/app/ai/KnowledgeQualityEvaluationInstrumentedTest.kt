@@ -81,6 +81,14 @@ class KnowledgeQualityEvaluationInstrumentedTest {
             ?.takeIf(String::isNotBlank)
             ?.let(KnowledgeBuildMode::parse)
             ?: entry.settings().knowledgeBuildMode()
+        val narrator = runCatching {
+            KnowledgeNarratorProbe.detect(
+                generator = generator,
+                title = book.title,
+                author = book.author,
+                chapters = requested.take(3).map(chapters::getValue),
+            )
+        }.getOrNull()
         val outputDir = File(context.getExternalFilesDir(null), "knowledge-eval").apply { mkdirs() }
         val output = File(
             outputDir,
@@ -99,6 +107,15 @@ class KnowledgeQualityEvaluationInstrumentedTest {
             .put("goldenAsset", goldenAsset)
             .put("providerOverride", providerOverride)
             .put("buildMode", buildMode.key)
+            .put(
+                "narrator",
+                narrator?.let {
+                    JSONObject()
+                        .put("name", it.name)
+                        .put("chapterIndex", it.chapterIndex)
+                        .put("evidence", it.evidence)
+                },
+            )
         val results = JSONArray()
         root.put("chapters", results)
         val evaluated = LinkedHashMap<Int, KnowledgeGoldenEvaluation.ExtractedChapter>()
@@ -131,7 +148,11 @@ class KnowledgeQualityEvaluationInstrumentedTest {
                 val failureType = value.failureType
                 val refinementInfo = value.refinement
                 val resolvedParticipants = finalEvents.map { event ->
-                    EventParticipantResolver.resolve(event, draft?.characters.orEmpty()).names
+                    EventParticipantResolver.resolve(
+                        event = event,
+                        characters = draft?.characters.orEmpty(),
+                        narrator = narrator,
+                    ).names
                 }
                 val events = JSONArray()
                 finalEvents.forEachIndexed { eventIndex, event ->
@@ -183,6 +204,14 @@ class KnowledgeQualityEvaluationInstrumentedTest {
                             .put("name", character.name)
                             .put("aliases", JSONArray(character.aliases))
                             .put("note", character.note),
+                    )
+                }
+                narrator?.let {
+                    characters.put(
+                        JSONObject()
+                            .put("name", it.name)
+                            .put("aliases", JSONArray(listOf("我", "俺", "咱")))
+                            .put("note", "全书第一人称叙述者探测"),
                     )
                 }
                 val extractedChapter = KnowledgeGoldenEvaluation.ExtractedChapter(

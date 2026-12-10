@@ -5,6 +5,7 @@ import com.booknext.app.ai.ChapterIdentityPlanner
 import com.booknext.app.ai.ExtractPrompts
 import com.booknext.app.ai.EventParticipantResolver
 import com.booknext.app.ai.ItemQualityPolicy
+import com.booknext.app.ai.KnowledgeNarratorIdentity
 import com.booknext.app.ai.ItemQualityDecision
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
@@ -79,6 +80,7 @@ class KnowledgeV2Writer @Inject constructor(
         blockEnd: Int,
         blockSummary: String?,
         blockKind: String = KnowledgeBlockKind.DIRECT.name,
+        narrator: KnowledgeNarratorIdentity? = null,
         summaryKnowledgeType: String = KnowledgeType.EXPLICIT.name,
     ): Result {
         if (bookId.isBlank()) return Result(false, "bookId 为空")
@@ -112,6 +114,24 @@ class KnowledgeV2Writer @Inject constructor(
         val suppressedEventIds = HashSet<String>()
         val suppressedEventSignatures = ArrayList<Pair<String, String>>()
         val itemDecisionRecords = ArrayList<ItemDecisionRecord>()
+        val narratorDraft = narrator?.toDraft()
+        val narratorChapter = narrator?.let { identities[it.chapterIndex] }
+        if (narratorDraft != null && narratorChapter != null) {
+            addNamed(
+                bookId = bookId,
+                chapter = narratorChapter,
+                type = KnowledgeEntityType.PERSON,
+                values = listOf(narratorDraft),
+                allEntities = allEntities,
+                aliases = aliases,
+                entitiesToWrite = entitiesToWrite,
+                aliasesToWrite = aliasesToWrite,
+                mentions = mentions,
+                facts = facts,
+                evidences = evidences,
+                suspectedLinks = suspectedLinks,
+            )
+        }
 
         for (chapterDraft in draft.chapters) {
             val chapter = identities.getValue(chapterDraft.chapterIndex)
@@ -158,6 +178,14 @@ class KnowledgeV2Writer @Inject constructor(
             }
             val itemQuality = ItemQualityPolicy.filter(chapterDraft.items, uniqueEvents)
             val qualityItems = itemQuality.kept
+            val participantCharacters = if (narratorDraft == null) {
+                chapterDraft.characters
+            } else {
+                (chapterDraft.characters + narratorDraft).distinctBy {
+                    ChapterIdentityPlanner.normalizeForIdentity(it.name)
+                }
+            }
+            val participantChapter = chapterDraft.copy(characters = participantCharacters)
 
             val oldExtraction = ExtractPrompts.ChapterExtraction(
                 summary = chapterDraft.summary,
@@ -235,12 +263,13 @@ class KnowledgeV2Writer @Inject constructor(
                 )
                 val participantResolution = EventParticipantResolver.resolve(
                     event,
-                    chapterDraft.characters,
+                    participantCharacters,
+                    narrator,
                 )
                 participantResolution.names.mapNotNull { name ->
                     resolveNamedEntityId(
                         name = name,
-                        chapter = chapterDraft,
+                        chapter = participantChapter,
                         bookId = bookId,
                         allEntities = allEntities,
                         aliases = aliases,
@@ -719,4 +748,13 @@ class KnowledgeV2Writer @Inject constructor(
 
     private fun stableId(vararg parts: String): String =
         "v2_" + ChapterIdentityPlanner.sha256(parts.joinToString("\u0000")).take(28)
+
+    private fun KnowledgeNarratorIdentity.toDraft(): KnowledgeNamedDraft =
+        KnowledgeNamedDraft(
+            name = name,
+            note = "全书第一人称叙述者",
+            evidence = evidence,
+            aliases = listOf("我", "俺", "咱"),
+            confidence = confidence,
+        )
 }

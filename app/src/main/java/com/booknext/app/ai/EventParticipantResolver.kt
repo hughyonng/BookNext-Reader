@@ -19,8 +19,19 @@ object EventParticipantResolver {
     fun resolve(
         event: KnowledgeEvidenceCandidate,
         characters: List<KnowledgeNamedDraft>,
+        narrator: KnowledgeNarratorIdentity? = null,
     ): EventParticipantResolution {
-        val known = characters.flatMap { person ->
+        val participantCharacters = if (narrator == null) {
+            characters
+        } else {
+            characters + KnowledgeNamedDraft(
+                name = narrator.name,
+                note = "第一人称叙述者",
+                evidence = narrator.evidence,
+                aliases = FIRST_PERSON_MENTIONS.toList(),
+            )
+        }
+        val known = participantCharacters.flatMap { person ->
             (listOf(person.name) + person.aliases)
                 .filter { usable(it) }
                 .map { mention -> mention to person.name }

@@ -136,4 +136,24 @@ class EventParticipantResolverTest {
         assertEquals(KnowledgeConfidence.MEDIUM.name, resolution.confidence)
         assertEquals("evidence_and_text_hint", resolution.method)
     }
+
+    @Test
+    fun bookLevelNarratorMapsFirstPersonWhenChapterCharactersOmitNarrator() {
+        val narrator = KnowledgeNarratorIdentity(
+            name = "洛小阳",
+            chapterIndex = 5,
+            evidence = "难道小阳就不怕咯",
+        )
+        val resolution = EventParticipantResolver.resolve(
+            event = KnowledgeEvidenceCandidate(
+                quote = "我看见红衣男孩挂在树上。",
+                text = "我看见红衣男孩",
+                participants = listOf("我"),
+            ),
+            characters = emptyList(),
+            narrator = narrator,
+        )
+        assertEquals(listOf("洛小阳"), resolution.names)
+        assertEquals(KnowledgeConfidence.HIGH.name, resolution.confidence)
+    }
 }

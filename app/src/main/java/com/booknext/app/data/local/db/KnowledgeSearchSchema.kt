@@ -8,6 +8,7 @@ object KnowledgeSearchSchema {
     const val TABLE = "knowledge_search_fts"
     const val PASSAGE_TABLE = "knowledge_passages"
     const val PASSAGE_BOOKS = "knowledge_passage_books"
+    const val PASSAGE_CHAPTERS = "knowledge_passage_chapters"
     const val PASSAGE_SCHEMA_VERSION = 1
     const val PASSAGE_CHUNKER_VERSION = 1
 
@@ -35,6 +36,16 @@ object KnowledgeSearchSchema {
             "`bookId` TEXT NOT NULL PRIMARY KEY, `signature` TEXT NOT NULL, " +
             "`chunkerVersion` INTEGER NOT NULL, `passageCount` INTEGER NOT NULL, " +
             "`updatedAt` INTEGER NOT NULL)"
+
+    const val CREATE_PASSAGE_CHAPTERS =
+        "CREATE TABLE IF NOT EXISTS `$PASSAGE_CHAPTERS` (" +
+            "`bookId` TEXT NOT NULL, `stableChapterId` TEXT NOT NULL, `chapterIndex` INTEGER NOT NULL, " +
+            "`signature` TEXT NOT NULL, `passageCount` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`bookId`,`stableChapterId`))"
+
+    const val CREATE_PASSAGE_CHAPTERS_INDEX =
+        "CREATE INDEX IF NOT EXISTS `index_knowledge_passage_chapters_book_chapter` " +
+            "ON `$PASSAGE_CHAPTERS` (`bookId`,`chapterIndex`)"
 
     const val DROP = "DROP TABLE IF EXISTS `$TABLE`"
 

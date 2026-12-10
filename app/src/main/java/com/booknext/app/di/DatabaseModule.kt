@@ -30,6 +30,8 @@ import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
+import com.booknext.app.data.repository.KnowledgePassageStore
+import com.booknext.app.data.repository.KnowledgeSearchIndexer
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
@@ -118,7 +120,16 @@ object DatabaseModule {
         bookFileService: BookFileService,
         coverService: CoverService,
         @ApplicationContext ctx: Context,
-    ): BookRepository = BookRepository(bookDao, bookFileService, coverService, ctx)
+        knowledgePassageStore: KnowledgePassageStore,
+        knowledgeSearchIndexer: KnowledgeSearchIndexer,
+    ): BookRepository = BookRepository(
+        bookDao,
+        bookFileService,
+        coverService,
+        ctx,
+        knowledgePassageStore,
+        knowledgeSearchIndexer,
+    )
 
     @Provides @Singleton
     fun provideAnnotationRepository(dao: AnnotationDao): AnnotationRepository =

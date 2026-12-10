@@ -163,6 +163,22 @@ class KnowledgeSearchIndexer @Inject constructor(
         }
     }
 
+    suspend fun deleteBook(bookId: String) = withContext(Dispatchers.IO) {
+        if (bookId.isBlank()) return@withContext
+        try {
+            withConnection { c ->
+                c.prepare("DELETE FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use {
+                    it.bindText(1, bookId)
+                    it.step()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w("BookNext", "知识 FTS 索引清理失败", e)
+        }
+    }
+
     private suspend fun replaceAll(documents: List<Document>): Unit =
         replaceDocuments(documents, deleteBookId = null)
 

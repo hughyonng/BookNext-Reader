@@ -1,5 +1,6 @@
 package com.booknext.app.data.repository
 
+import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.KnowledgePassageHit
 import com.booknext.app.ai.KnowledgePassageSearchResult
 import com.booknext.app.ai.KnowledgeRetrievalTrace
@@ -17,10 +18,11 @@ class KnowledgePassageSearchService @Inject constructor(
         query: String,
         maxVisibleChapterIndex: Int,
         limit: Int = 8,
+        chapters: List<BookChapter>? = null,
     ): KnowledgePassageSearchResult {
         val started = System.nanoTime()
         if (query.isBlank()) {
-            return result(emptyList(), started, 0, maxVisibleChapterIndex)
+            return result(emptyList(), started, 0, maxVisibleChapterIndex, limit)
         }
         val stored = try {
             store.search(bookId, query, maxVisibleChapterIndex, limit)
@@ -29,24 +31,25 @@ class KnowledgePassageSearchService @Inject constructor(
         } catch (e: Throwable) {
             return KnowledgePassageSearchResult(
                 emptyList(),
-                trace(started, 0, 0, maxVisibleChapterIndex, degraded = true, reason = e.message),
+                trace(started, 0, 0, maxVisibleChapterIndex, limit, degraded = true, reason = e.message),
             )
         }
-        if (stored.isEmpty()) return result(emptyList(), started, 0, maxVisibleChapterIndex)
-        val chapters = try {
-            contentLoader.load(bookId).associateBy { it.index }
+        if (stored.isEmpty()) return result(emptyList(), started, 0, maxVisibleChapterIndex, limit)
+        val chapterMap = try {
+            chapters?.takeIf { it.isNotEmpty() }?.associateBy { it.index }
+                ?: contentLoader.load(bookId).associateBy { it.index }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             return KnowledgePassageSearchResult(
                 emptyList(),
-                trace(started, stored.size, 0, maxVisibleChapterIndex, degraded = true, reason = e.message),
+                trace(started, stored.size, 0, maxVisibleChapterIndex, limit, degraded = true, reason = e.message),
             )
         }
-        val hits = stored.mapNotNull { passage ->
-            val chapter = chapters[passage.chapterIndex] ?: return@mapNotNull null
+        val hits = stored.mapIndexedNotNull { index, passage ->
+            val chapter = chapterMap[passage.chapterIndex] ?: return@mapIndexedNotNull null
             if (passage.charStart < 0 || passage.charEnd > chapter.text.length || passage.charEnd <= passage.charStart) {
-                return@mapNotNull null
+                return@mapIndexedNotNull null
             }
             KnowledgePassageHit(
                 passageId = passage.passageId,
@@ -60,9 +63,19 @@ class KnowledgePassageSearchService @Inject constructor(
                 charEnd = passage.charEnd,
                 quote = chapter.text.substring(passage.charStart, passage.charEnd),
                 score = passage.score,
+                rank = index + 1,
             )
         }
-        return result(hits, started, stored.size, maxVisibleChapterIndex)
+        val dropped = stored.size - hits.size
+        return result(
+            hits = hits,
+            started = started,
+            candidates = stored.size,
+            maxVisibleChapterIndex = maxVisibleChapterIndex,
+            limit = limit,
+            degraded = dropped > 0,
+            reason = if (dropped > 0) "段落索引位置与当前正文不一致，已丢弃 $dropped 条候选" else null,
+        )
     }
 
     private fun result(
@@ -70,9 +83,12 @@ class KnowledgePassageSearchService @Inject constructor(
         started: Long,
         candidates: Int,
         maxVisibleChapterIndex: Int,
+        limit: Int,
+        degraded: Boolean = false,
+        reason: String? = null,
     ) = KnowledgePassageSearchResult(
         hits = hits,
-        trace = trace(started, candidates, hits.size, maxVisibleChapterIndex),
+        trace = trace(started, candidates, hits.size, maxVisibleChapterIndex, limit, degraded, reason),
     )
 
     private fun trace(
@@ -80,6 +96,7 @@ class KnowledgePassageSearchService @Inject constructor(
         candidates: Int,
         returned: Int,
         maxVisibleChapterIndex: Int,
+        limit: Int,
         degraded: Boolean = false,
         reason: String? = null,
     ) = KnowledgeRetrievalTrace(
@@ -90,5 +107,7 @@ class KnowledgePassageSearchService @Inject constructor(
         maxVisibleChapterIndex = maxVisibleChapterIndex,
         degraded = degraded,
         degradedReason = reason,
+        candidateDepth = limit,
+        itemsTruncated = candidates >= limit,
     )
 }

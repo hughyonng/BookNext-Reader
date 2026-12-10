@@ -1,5 +1,6 @@
 package com.booknext.app.data.repository
 
+import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.KnowledgeCite
 import com.booknext.app.ai.KnowledgeNamePolicy
 import com.booknext.app.ai.KnowledgePassageSearchResult
@@ -50,6 +51,7 @@ class KnowledgeSearchService @Inject constructor(
         snapshot: KnowledgeSnapshot,
         query: String,
         limit: Int = 8,
+        chapters: List<BookChapter>? = null,
     ): KnowledgePassageSearchResult = passageSearch?.search(
         bookId = snapshot.scope.bookId,
         query = query,
@@ -59,6 +61,7 @@ class KnowledgeSearchService @Inject constructor(
             Int.MAX_VALUE
         },
         limit = limit,
+        chapters = chapters,
     ) ?: KnowledgePassageSearchResult(
         hits = emptyList(),
         trace = com.booknext.app.ai.KnowledgeRetrievalTrace(
@@ -69,6 +72,7 @@ class KnowledgeSearchService @Inject constructor(
             maxVisibleChapterIndex = snapshot.scope.maxVisibleChapterIndex,
             degraded = true,
             degradedReason = "段落检索服务未接入",
+            candidateDepth = limit,
         ),
     )
 

@@ -27,6 +27,7 @@ data class KnowledgePassageHit(
     val charEnd: Int,
     val quote: String,
     val score: Double,
+    val rank: Int,
 )
 
 data class KnowledgeRetrievalTrace(
@@ -37,6 +38,8 @@ data class KnowledgeRetrievalTrace(
     val maxVisibleChapterIndex: Int,
     val degraded: Boolean = false,
     val degradedReason: String? = null,
+    val candidateDepth: Int = 0,
+    val itemsTruncated: Boolean = false,
 )
 
 data class KnowledgePassageSearchResult(

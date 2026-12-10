@@ -34,10 +34,22 @@ data class KnowledgePassageStoredHit(
     val score: Double,
 )
 
+private data class PlannedPassageChapter(
+    val identity: ChapterIdentityEntity,
+    val signature: String,
+    val passages: List<KnowledgePassage>,
+)
+
+private data class StoredPassageChapter(
+    val signature: String,
+    val passageCount: Int,
+)
+
 /**
  * 独立 knowledge_search.db 中的 passage 索引。
  *
- * 原文不存进 FTS 表；检索命中后用 chapterIndex + charStart/charEnd 从书籍源回读。
+ * FTS 表保存规范化检索副本；检索命中后用 chapterIndex + charStart/charEnd 从书籍源回读，
+ * 因此引用始终指向当前正文，而不是索引里可能过期的副本。
  */
 @Singleton
 class KnowledgePassageStore @Inject constructor(
@@ -54,47 +66,96 @@ class KnowledgePassageStore @Inject constructor(
     ): Int = withContext(Dispatchers.IO) {
         if (bookId.isBlank() || chapters.isEmpty()) return@withContext 0
         val identityByIndex = identities.associateBy { it.chapterIndex }
-        val passages = ArrayList<KnowledgePassage>()
-        val signatureParts = ArrayList<String>()
-        chapters.sortedBy { it.index }.forEach { chapter ->
-            val identity = identityByIndex[chapter.index] ?: return@forEach
+        val planned = chapters.sortedBy { it.index }.mapNotNull { chapter ->
+            val identity = identityByIndex[chapter.index] ?: return@mapNotNull null
             val source = ChapterSourceClassifier.classify(chapter)
-            signatureParts += "${identity.stableChapterId}:${identity.normalizedContentHash}:${source.kind.name}"
-            passages += KnowledgePassageChunker.split(chapter, identity, source.kind)
+            if (source.kind != KnowledgeChapterSourceKind.BODY &&
+                source.kind != KnowledgeChapterSourceKind.UNKNOWN
+            ) {
+                return@mapNotNull null
+            }
+            val signature = chapterSignature(identity, chapter, source.kind)
+            PlannedPassageChapter(
+                identity = identity,
+                signature = signature,
+                passages = KnowledgePassageChunker.split(chapter, identity, source.kind),
+            )
         }
-        val signature = KnowledgePassageChunker.sha256(signatureParts.joinToString("\u0000"))
+        if (planned.isEmpty()) return@withContext 0
+        val signature = KnowledgePassageChunker.sha256(
+            planned.joinToString("\u0000") { chapter ->
+                "${chapter.identity.stableChapterId}:${chapter.identity.chapterIndex}:${chapter.signature}"
+            },
+        )
+        val expectedCount = planned.sumOf { it.passages.size }
         try {
             return@withContext withConnection { c ->
-                if (isCurrent(c, bookId, signature, passages.size)) return@withConnection 0
+                val existing = loadChapterStates(c, bookId)
+                val actualCount = countPassages(c, bookId)
+                val allCurrent = bookSignature(c, bookId) == signature &&
+                    existing.size == planned.size &&
+                    actualCount == expectedCount &&
+                    planned.all { chapter ->
+                        existing[chapter.identity.stableChapterId]?.let { state ->
+                            state.signature == chapter.signature && state.passageCount == chapter.passages.size
+                        } == true
+                    }
+                if (allCurrent) return@withConnection 0
+
+                val metadataCount = existing.values.sumOf { it.passageCount }
+                val canIncrement = bookSignature(c, bookId) != null &&
+                    existing.isNotEmpty() &&
+                    actualCount == metadataCount
+                val fullRebuild = !canIncrement
+                val wantedIds = planned.map { it.identity.stableChapterId }.toSet()
+                val changed = planned.filter { chapter ->
+                    existing[chapter.identity.stableChapterId]?.let { state ->
+                        state.signature != chapter.signature || state.passageCount != chapter.passages.size
+                    } ?: true
+                }
+                val toInsert = if (fullRebuild) planned else changed
+                val toDelete = if (fullRebuild) {
+                    emptyList()
+                } else {
+                    (existing.keys - wantedIds) + changed.map { it.identity.stableChapterId }
+                }.distinct()
                 c.prepare("BEGIN IMMEDIATE").use { it.step() }
                 try {
-                    c.prepare("DELETE FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` WHERE bookId=?").use {
-                        it.bindText(1, bookId)
-                        it.step()
+                    if (fullRebuild) {
+                        deleteBookPassages(c, bookId)
+                        c.prepare(
+                            "DELETE FROM `${KnowledgeSearchSchema.PASSAGE_CHAPTERS}` WHERE bookId=?",
+                        ).use {
+                            it.bindText(1, bookId)
+                            it.step()
+                        }
+                    } else {
+                        toDelete.forEach { stableChapterId ->
+                            deleteChapterPassages(c, bookId, stableChapterId)
+                            c.prepare(
+                                "DELETE FROM `${KnowledgeSearchSchema.PASSAGE_CHAPTERS}` " +
+                                    "WHERE bookId=? AND stableChapterId=?",
+                            ).use {
+                                it.bindText(1, bookId)
+                                it.bindText(2, stableChapterId)
+                                it.step()
+                            }
+                        }
                     }
-                    c.prepare(
-                        "INSERT INTO `${KnowledgeSearchSchema.PASSAGE_TABLE}` (" +
-                            "passageId,bookId,stableChapterId,chapterIndex,chapterTitle,sourceKind,sourceHref," +
-                            "passageIndex,charStart,charEnd,contentHash,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    ).use { insert ->
-                        passages.forEach { passage ->
-                            insert.bindText(1, passage.passageId)
-                            insert.bindText(2, passage.bookId)
-                            insert.bindText(3, passage.stableChapterId)
-                            insert.bindLong(4, passage.chapterIndex.toLong())
-                            insert.bindText(5, passage.chapterTitle)
-                            insert.bindText(6, passage.sourceKind.name)
-                            insert.bindText(7, passage.sourceHref)
-                            insert.bindLong(8, passage.passageIndex.toLong())
-                            insert.bindLong(9, passage.charStart.toLong())
-                            insert.bindLong(10, passage.charEnd.toLong())
-                            insert.bindText(11, passage.contentHash)
-                            insert.bindText(
-                                12,
-                                KnowledgeSearchSchema.pretokenize(passage.chapterTitle + " " + passage.text),
-                            )
-                            insert.step()
-                            insert.reset()
+                    toInsert.forEach { chapter ->
+                        insertPassages(c, chapter.passages)
+                        c.prepare(
+                            "INSERT OR REPLACE INTO `${KnowledgeSearchSchema.PASSAGE_CHAPTERS}` " +
+                                "(bookId,stableChapterId,chapterIndex,signature,passageCount,updatedAt) " +
+                                "VALUES(?,?,?,?,?,?)",
+                        ).use {
+                            it.bindText(1, bookId)
+                            it.bindText(2, chapter.identity.stableChapterId)
+                            it.bindLong(3, chapter.identity.chapterIndex.toLong())
+                            it.bindText(4, chapter.signature)
+                            it.bindLong(5, chapter.passages.size.toLong())
+                            it.bindLong(6, System.currentTimeMillis())
+                            it.step()
                         }
                     }
                     c.prepare(
@@ -104,7 +165,7 @@ class KnowledgePassageStore @Inject constructor(
                         it.bindText(1, bookId)
                         it.bindText(2, signature)
                         it.bindLong(3, KnowledgeSearchSchema.PASSAGE_CHUNKER_VERSION.toLong())
-                        it.bindLong(4, passages.size.toLong())
+                        it.bindLong(4, expectedCount.toLong())
                         it.bindLong(5, System.currentTimeMillis())
                         it.step()
                     }
@@ -113,7 +174,7 @@ class KnowledgePassageStore @Inject constructor(
                     runCatching { c.prepare("ROLLBACK").use { it.step() } }
                     throw t
                 }
-                passages.size
+                toInsert.sumOf { it.passages.size }
             }
         } catch (e: CancellationException) {
             throw e
@@ -176,11 +237,12 @@ class KnowledgePassageStore @Inject constructor(
         withConnection { c ->
             c.prepare("BEGIN IMMEDIATE").use { it.step() }
             try {
-                c.prepare("DELETE FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` WHERE bookId=?").use {
+                deleteBookPassages(c, bookId)
+                c.prepare("DELETE FROM `${KnowledgeSearchSchema.PASSAGE_BOOKS}` WHERE bookId=?").use {
                     it.bindText(1, bookId)
                     it.step()
                 }
-                c.prepare("DELETE FROM `${KnowledgeSearchSchema.PASSAGE_BOOKS}` WHERE bookId=?").use {
+                c.prepare("DELETE FROM `${KnowledgeSearchSchema.PASSAGE_CHAPTERS}` WHERE bookId=?").use {
                     it.bindText(1, bookId)
                     it.step()
                 }
@@ -192,19 +254,103 @@ class KnowledgePassageStore @Inject constructor(
         }
     }
 
-    private fun isCurrent(
+    private fun chapterSignature(
+        identity: ChapterIdentityEntity,
+        chapter: BookChapter,
+        sourceKind: KnowledgeChapterSourceKind,
+    ): String = KnowledgePassageChunker.sha256(
+        listOf(
+            identity.stableChapterId,
+            identity.chapterIndex.toString(),
+            identity.title,
+            identity.normalizedContentHash,
+            chapter.title,
+            chapter.href,
+            sourceKind.name,
+            KnowledgeSearchSchema.PASSAGE_CHUNKER_VERSION.toString(),
+        ).joinToString("\u0000"),
+    )
+
+    private fun bookSignature(
         c: SQLiteConnection,
         bookId: String,
-        signature: String,
-        passageCount: Int,
-    ): Boolean = c.prepare(
-        "SELECT signature,chunkerVersion,passageCount FROM `${KnowledgeSearchSchema.PASSAGE_BOOKS}` WHERE bookId=?",
+    ): String? = c.prepare(
+        "SELECT signature FROM `${KnowledgeSearchSchema.PASSAGE_BOOKS}` " +
+            "WHERE bookId=? AND chunkerVersion=? LIMIT 1",
     ).use { statement ->
         statement.bindText(1, bookId)
-        statement.step() &&
-            statement.getText(0) == signature &&
-            statement.getInt(1) == KnowledgeSearchSchema.PASSAGE_CHUNKER_VERSION &&
-            statement.getInt(2) == passageCount
+        statement.bindLong(2, KnowledgeSearchSchema.PASSAGE_CHUNKER_VERSION.toLong())
+        if (statement.step()) statement.getText(0) else null
+    }
+
+    private fun loadChapterStates(
+        c: SQLiteConnection,
+        bookId: String,
+    ): Map<String, StoredPassageChapter> = c.prepare(
+        "SELECT stableChapterId,signature,passageCount FROM `${KnowledgeSearchSchema.PASSAGE_CHAPTERS}` WHERE bookId=?",
+    ).use { statement ->
+        statement.bindText(1, bookId)
+        buildMap {
+            while (statement.step()) {
+                put(
+                    statement.getText(0),
+                    StoredPassageChapter(statement.getText(1), statement.getInt(2)),
+                )
+            }
+        }
+    }
+
+    private fun countPassages(c: SQLiteConnection, bookId: String): Int = c.prepare(
+        "SELECT COUNT(*) FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` WHERE bookId=?",
+    ).use { statement ->
+        statement.bindText(1, bookId)
+        if (statement.step()) statement.getInt(0) else 0
+    }
+
+    private fun deleteBookPassages(c: SQLiteConnection, bookId: String) {
+        c.prepare("DELETE FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` WHERE bookId=?").use {
+            it.bindText(1, bookId)
+            it.step()
+        }
+    }
+
+    private fun deleteChapterPassages(c: SQLiteConnection, bookId: String, stableChapterId: String) {
+        c.prepare(
+            "DELETE FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` " +
+                "WHERE bookId=? AND stableChapterId=?",
+        ).use {
+            it.bindText(1, bookId)
+            it.bindText(2, stableChapterId)
+            it.step()
+        }
+    }
+
+    private fun insertPassages(c: SQLiteConnection, passages: List<KnowledgePassage>) {
+        c.prepare(
+            "INSERT INTO `${KnowledgeSearchSchema.PASSAGE_TABLE}` (" +
+                "passageId,bookId,stableChapterId,chapterIndex,chapterTitle,sourceKind,sourceHref," +
+                "passageIndex,charStart,charEnd,contentHash,body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ).use { insert ->
+            passages.forEach { passage ->
+                insert.bindText(1, passage.passageId)
+                insert.bindText(2, passage.bookId)
+                insert.bindText(3, passage.stableChapterId)
+                insert.bindLong(4, passage.chapterIndex.toLong())
+                insert.bindText(5, passage.chapterTitle)
+                insert.bindText(6, passage.sourceKind.name)
+                insert.bindText(7, passage.sourceHref)
+                insert.bindLong(8, passage.passageIndex.toLong())
+                insert.bindLong(9, passage.charStart.toLong())
+                insert.bindLong(10, passage.charEnd.toLong())
+                insert.bindText(11, passage.contentHash)
+                insert.bindText(
+                    12,
+                    KnowledgeSearchSchema.pretokenize(passage.chapterTitle + " " + passage.text),
+                )
+                insert.step()
+                insert.reset()
+            }
+        }
     }
 
     private suspend fun <T> withConnection(block: (SQLiteConnection) -> T): T = mutex.withLock {
@@ -231,5 +377,7 @@ class KnowledgePassageStore @Inject constructor(
     private fun ensureSchema(c: SQLiteConnection) {
         c.prepare(KnowledgeSearchSchema.CREATE_PASSAGES).use { it.step() }
         c.prepare(KnowledgeSearchSchema.CREATE_PASSAGE_BOOKS).use { it.step() }
+        c.prepare(KnowledgeSearchSchema.CREATE_PASSAGE_CHAPTERS).use { it.step() }
+        c.prepare(KnowledgeSearchSchema.CREATE_PASSAGE_CHAPTERS_INDEX).use { it.step() }
     }
 }

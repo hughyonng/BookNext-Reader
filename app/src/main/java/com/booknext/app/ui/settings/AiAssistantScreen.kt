@@ -44,6 +44,11 @@ import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSurface
 import com.booknext.app.ai.AiThinkingMode
 import com.booknext.app.ai.BookKnowledgeScheduler
+import com.booknext.app.ai.VectorModelOption
+import com.booknext.app.ai.VectorModelState
+import com.booknext.app.ai.VectorModelStore
+import com.booknext.app.ai.VectorModels
+import com.booknext.app.ai.VectorSettings
 import com.booknext.app.ui.ai.AiModelSelector
 import com.booknext.app.ui.ai.KnowledgeBuildModeSelector
 import com.booknext.app.ui.common.AppUi
@@ -61,6 +66,8 @@ class AiAssistantViewModel @Inject constructor(
     private val cache: AiCache,
     private val instructionStore: AiInstructionStore,
     private val knowledge: BookKnowledgeScheduler,
+    private val vectorSettings: VectorSettings,
+    private val vectorStore: VectorModelStore,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     /** 解读面板里的指令（内置 + 自建） */
@@ -92,6 +99,11 @@ class AiAssistantViewModel @Inject constructor(
     val knowledgeSelection: StateFlow<AiModelSelection> = _knowledgeSelection
     private val _knowledgeBuildMode = MutableStateFlow(settings.knowledgeBuildMode())
     val knowledgeBuildMode: StateFlow<KnowledgeBuildMode> = _knowledgeBuildMode
+    val vectorEnabled: StateFlow<Boolean> = vectorSettings.enabled
+    val vectorAutoIndex: StateFlow<Boolean> = vectorSettings.autoIndex
+    val vectorModelId: StateFlow<String> = vectorSettings.modelId
+    val vectorStates: StateFlow<Map<String, VectorModelState>> = vectorStore.state
+    val vectorModels: List<VectorModelOption> = VectorModels.ALL
 
     fun keyOf(p: AiProvider): String = settings.key(p.id)
 
@@ -128,6 +140,12 @@ class AiAssistantViewModel @Inject constructor(
         settings.setKnowledgeBuildMode(value)
         _knowledgeBuildMode.value = value
     }
+    fun setVectorEnabled(value: Boolean) = vectorSettings.setEnabled(value)
+    fun setVectorAutoIndex(value: Boolean) = vectorSettings.setAutoIndex(value)
+    fun selectVectorModel(value: VectorModelOption) = vectorSettings.selectModel(value)
+    fun startVectorDownload(value: VectorModelOption) = vectorStore.start(value)
+    fun pauseVectorDownload(value: VectorModelOption) = vectorStore.pause(value)
+    fun deleteVectorModel(value: VectorModelOption) = vectorStore.delete(value)
     fun onlineOptions() = settings.onlineModelOptions()
     fun localOptions() = settings.localModelOptions()
 
@@ -169,6 +187,7 @@ private enum class AiSettingsTab(val label: String) {
     ONLINE("在线 AI"),
     LOCAL("本机模型"),
     KNOWLEDGE("知识库"),
+    VECTOR("向量"),
     TRANSLATE("翻译"),
     INSTRUCTIONS("解读指令"),
 }
@@ -178,6 +197,8 @@ private enum class AiSettingsTab(val label: String) {
 @Composable
 fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewModel()) {
     var tab by rememberSaveable { mutableStateOf(AiSettingsTab.ONLINE) }
+    val pageScroll = rememberScrollState()
+    LaunchedEffect(tab) { pageScroll.scrollTo(0) }
     val cfg by vm.config.collectAsState()
     val status by vm.status.collectAsState()
     val testing by vm.testing.collectAsState()
@@ -215,7 +236,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
             AiSettingsTabs(tab) { tab = it }
             when (tab) {
                 AiSettingsTab.ONLINE -> Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).verticalScroll(pageScroll)
                         .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -423,7 +444,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 }
 
                 AiSettingsTab.INSTRUCTIONS -> Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).verticalScroll(pageScroll)
                         .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -450,7 +471,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 }
 
                 AiSettingsTab.LOCAL -> Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).verticalScroll(pageScroll)
                         .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -459,7 +480,7 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                 }
 
                 AiSettingsTab.KNOWLEDGE -> Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).verticalScroll(pageScroll)
                         .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -500,8 +521,17 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     Spacer(Modifier.height(24.dp))
                 }
 
+                AiSettingsTab.VECTOR -> Column(
+                    Modifier.weight(1f).verticalScroll(pageScroll)
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    VectorModelSection(vm)
+                    Spacer(Modifier.height(24.dp))
+                }
+
                 AiSettingsTab.TRANSLATE -> Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState())
+                    Modifier.weight(1f).verticalScroll(pageScroll)
                         .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {

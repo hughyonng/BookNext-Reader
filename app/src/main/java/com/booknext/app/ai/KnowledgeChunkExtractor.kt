@@ -304,7 +304,7 @@ object KnowledgeChunkExtractor {
         val drafts = segmentResults.mapNotNull { result ->
             result.draft?.chapters?.firstOrNull()?.copy(chapterIndex = plan.original.index)
         }
-        val merged = KnowledgeChapterSegmentMerger.merge(plan, drafts)
+        var merged = KnowledgeChapterSegmentMerger.merge(plan, drafts)
         val failedResult = segmentResults.firstOrNull { it.failed }
         val issues = buildList {
             addAll(segmentResults.flatMap { it.draft?.issues.orEmpty() })
@@ -314,14 +314,54 @@ object KnowledgeChunkExtractor {
         }.distinct()
         val eventsRequired = localPass == KnowledgeLocalPass.EVENTS ||
             (localPass == null && !(generator.isLocal && !forceEvents))
+        var refinementFailure: KnowledgeCallFailure? = null
+        var refinementCategory: String? = null
+        if (eventsRequired && merged != null) {
+            val density = KnowledgeEventDensityPolicy.evaluate(
+                plan.original.text.length,
+                merged.events.size,
+            )
+            if (density.overdense) {
+                val refined = KnowledgeEventRefiner.refine(
+                    generator = generator,
+                    bookTitle = title,
+                    chapter = plan.original,
+                    chapterSummary = merged.summary,
+                    candidates = merged.events,
+                    softMax = density.softMax,
+                    attempt = attempt,
+                )
+                if (refined.failed) {
+                    refinementFailure = refined.failureType
+                    refinementCategory = KnowledgeRetryPolicy.category(refined.failureType)
+                } else {
+                    merged = merged.copy(
+                        events = if (refined.confirmedEmpty) emptyList() else refined.events,
+                        eventsConfirmedEmpty = refined.confirmedEmpty,
+                    )
+                }
+            }
+        }
+        val stillOverdense = if (eventsRequired && merged != null) {
+            KnowledgeEventDensityPolicy.evaluate(
+                plan.original.text.length,
+                merged.events.size,
+            ).overdense
+        } else {
+            false
+        }
+        if (stillOverdense) {
+            refinementFailure = KnowledgeCallFailure.EVENT_OVERDENSE
+            refinementCategory = "event_overdense"
+        }
         val mergedEvents = merged?.events.orEmpty()
         val eventState = when {
-            failedResult != null -> KnowledgeExtractionCompletion.PARTIAL
+            failedResult != null || refinementFailure != null -> KnowledgeExtractionCompletion.PARTIAL
             mergedEvents.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
             merged?.eventsConfirmedEmpty == true -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
             else -> KnowledgeExtractionCompletion.PARTIAL
         }
-        val completed = failedResult == null && merged != null &&
+        val completed = failedResult == null && refinementFailure == null && merged != null &&
             (
                 !eventsRequired ||
                     eventState == KnowledgeExtractionCompletion.COMPLETE ||
@@ -337,12 +377,12 @@ object KnowledgeChunkExtractor {
             }.joinToString("\n"),
             resultCategory = when {
                 completed -> "success_chunked_long_chapter"
-                else -> failedResult?.resultCategory ?: "parse_error"
+                else -> failedResult?.resultCategory ?: refinementCategory ?: "parse_error"
             },
             failureType = if (completed) {
                 KnowledgeCallFailure.NONE
             } else {
-                failedResult?.failureType ?: KnowledgeCallFailure.PARSE_ERROR
+                failedResult?.failureType ?: refinementFailure ?: KnowledgeCallFailure.PARSE_ERROR
             },
             failedChapterIds = if (completed) emptySet() else setOf(plan.original.index),
             droppedEvents = segmentResults.sumOf { it.droppedEvents },

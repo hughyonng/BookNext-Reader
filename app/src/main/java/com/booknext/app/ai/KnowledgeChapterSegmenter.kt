@@ -30,7 +30,7 @@ object KnowledgeChapterSegmenter {
     }
 
     fun segmentChars(generator: TextGenerator): Int {
-        val outputDriven = generator.knowledgeOutputTokensPerChapter.coerceAtLeast(600) * 3
+        val outputDriven = generator.knowledgeOutputTokensPerChapter.coerceAtLeast(600) * 2
         val inputDriven = (generator.inputCharLimit - 2_000).coerceAtLeast(2_400)
         return minOf(outputDriven, inputDriven).coerceIn(2_400, 6_000)
     }

@@ -52,7 +52,8 @@ object KnowledgeEventRefiner {
             同一场景内连续发生的微动作必须合并到真正改变状态的事件中；纯过场直接删除。
             但不要把多个不同的状态变化压成一个：例如“分配财物”“提出婚事”“答应婚事”“会议结束”
             是不同事件，应分别保留。不要输出“感到难以置信、神情恍惚、心里难过”等没有触发行动或决定的纯情绪。
-            过渡章节可以输出 0 个事件。普通章节软目标最多 $softMax 个，绝对不得超过 16 个。
+            过渡章节可以输出 0 个事件。本章软目标最多 $softMax 个，
+            绝对不得超过 ${KnowledgeEventDensityPolicy.hardMaxFor(softMax)} 个。
             被合并事件的 evidence 必须从给定候选中原样选择，不得改写或拼接。
 
             只输出以下 XML，不输出解释：
@@ -86,6 +87,7 @@ object KnowledgeEventRefiner {
         raw: String,
         source: String,
         candidates: List<KnowledgeEvidenceCandidate>,
+        hardMax: Int = 16,
     ): Result {
         val candidateEvidence = candidates.map {
             ChapterIdentityPlanner.normalizeForIdentity(it.quote)
@@ -131,7 +133,7 @@ object KnowledgeEventRefiner {
                 ChapterIdentityPlanner.normalizeForIdentity(it.quote)
         }.toList()
         val confirmedEmpty = noEventsRegex.containsMatchIn(raw)
-        val overdense = events.size > 16
+        val overdense = events.size > hardMax
         return when {
             events.isEmpty() && !confirmedEmpty -> Result(
                 failed = true,
@@ -151,7 +153,7 @@ object KnowledgeEventRefiner {
                 failed = true,
                 raw = raw,
                 failureType = KnowledgeCallFailure.EVENT_OVERDENSE,
-                errorMessage = "事件精炼后仍超过 16 个",
+                errorMessage = "事件精炼后仍超过 $hardMax 个",
             )
             else -> Result(
                 events = events,
@@ -244,7 +246,7 @@ object KnowledgeEventRefiner {
         Triple(event, index, score)
     }.filter { it.third > 0 }
         .sortedWith(compareByDescending<Triple<KnowledgeEvidenceCandidate, Int, Int>> { it.third }.thenBy { it.second })
-        .take(softMax.coerceIn(1, 16))
+        .take(softMax.coerceIn(1, 36))
         .sortedBy { it.second }
         .map { it.first }
 
@@ -327,7 +329,11 @@ object KnowledgeEventRefiner {
                     errorMessage = error,
                 )
             }
-            val parsed = parse(raw, chapter.text, candidates)
+            val hardMax = KnowledgeEventDensityPolicy.evaluate(
+                chapter.text.length,
+                candidates.size,
+            ).hardMax
+            val parsed = parse(raw, chapter.text, candidates, hardMax)
             category = if (parsed.failed) {
                 KnowledgeRetryPolicy.category(parsed.failureType)
             } else {

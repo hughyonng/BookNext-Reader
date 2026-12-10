@@ -54,6 +54,29 @@ class KnowledgeEventRefinerTest {
     }
 
     @Test
+    fun longChapterCanRetainMoreThanSixteenImportantEvents() {
+        val many = (1..24).map {
+            KnowledgeEvidenceCandidate(
+                quote = "第${it}项重要状态变化发生",
+                text = "第${it}项重要状态变化",
+            )
+        }
+        val source = many.joinToString("。") { it.quote } + "。"
+        val raw = buildString {
+            appendLine("<EVENT_LIST>")
+            many.forEach {
+                appendLine(
+                    """<EVENT evidence="${it.quote}" participants="甲">${it.text}</EVENT>""",
+                )
+            }
+            appendLine("</EVENT_LIST>")
+        }
+        val result = KnowledgeEventRefiner.parse(raw, source, many, hardMax = 36)
+        assertFalse(result.failed)
+        assertEquals(24, result.events.size)
+    }
+
+    @Test
     fun parsesSingleCandidateSelectionForRecallRepair() {
         val many = (1..8).map {
             KnowledgeEvidenceCandidate("第${it}项变化发生", "第${it}项变化发生")

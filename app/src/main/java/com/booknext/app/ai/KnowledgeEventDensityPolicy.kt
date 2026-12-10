@@ -19,13 +19,24 @@ object KnowledgeEventDensityPolicy {
     }
 
     fun evaluate(textLength: Int, eventCount: Int): Decision {
-        val softMax = (textLength / 700).coerceIn(3, 12)
+        val softMax = when {
+            textLength <= 8_000 -> (textLength / 700).coerceIn(3, 12)
+            else -> (textLength / 700).coerceIn(12, 36)
+        }
+        val hardMax = hardMaxFor(softMax, textLength > 8_000)
         return Decision(
             textLength = textLength,
             softMax = softMax,
-            hardMax = 16,
+            hardMax = hardMax,
             eventCount = eventCount,
-            overdense = eventCount > 16,
+            overdense = eventCount > hardMax,
         )
     }
+
+    fun hardMaxFor(softMax: Int, longChapter: Boolean = softMax > 8): Int =
+        if (!longChapter) {
+            16
+        } else {
+            (softMax + maxOf(8, softMax / 2)).coerceIn(24, 48)
+        }
 }

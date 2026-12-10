@@ -55,6 +55,33 @@ class KnowledgeChapterSegmenterTest {
         assertNull(KnowledgeChapterSegmentMerger.merge(plan, emptyList()))
     }
 
+    @Test
+    fun rebasesEntityOffsetsToOriginalChapterCoordinates() {
+        val original = BookChapter(7, "长章", "甲。乙。")
+        val plan = KnowledgeChapterSegmentPlan(
+            original = original,
+            segments = listOf(original.copy(index = 0, text = "甲。"), original.copy(index = 1, text = "乙。")),
+            segmentStarts = listOf(0, 2),
+        )
+        val rebased = plan.rebaseDraft(
+            KnowledgeChapterDraft(
+                chapterIndex = 1,
+                summary = "乙",
+                summaryEvidence = "",
+                events = emptyList(),
+                characters = listOf(
+                    KnowledgeNamedDraft("乙", "", "乙", charStart = 0, charEnd = 1),
+                ),
+                places = emptyList(),
+                factions = emptyList(),
+                items = emptyList(),
+            ),
+            segmentIndex = 1,
+        )
+        assertEquals(2L, rebased.characters.single().charStart)
+        assertEquals(3L, rebased.characters.single().charEnd)
+    }
+
     private class FakeGenerator(private val perChapterTokens: Int) : TextGenerator {
         override val label = "fake"
         override val cacheTag = "fake"

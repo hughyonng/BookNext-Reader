@@ -1,6 +1,7 @@
 package com.booknext.app.ai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,5 +53,16 @@ class KnowledgeNarratorProbeTest {
         ).joinToString("\n") { it.content }
         assertTrue(prompt.contains("必须返回该姓名或小名"))
         assertTrue(prompt.contains("找不到任何指向叙述者的姓名"))
+    }
+
+    @Test
+    fun cacheFingerprintChangesWithModelOrContent() {
+        val sameModel = KnowledgeNarratorProbe.fingerprint("model-a", listOf(chapter))
+        assertEquals(sameModel, KnowledgeNarratorProbe.fingerprint("model-a", listOf(chapter)))
+        assertNotEquals(sameModel, KnowledgeNarratorProbe.fingerprint("model-b", listOf(chapter)))
+        assertNotEquals(
+            sameModel,
+            KnowledgeNarratorProbe.fingerprint("model-a", listOf(chapter.copy(text = "我换了正文。"))),
+        )
     }
 }

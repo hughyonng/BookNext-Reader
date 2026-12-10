@@ -65,24 +65,112 @@ object KnowledgeChunkExtractor {
         localPass: KnowledgeLocalPass? = null,
         knownCharacters: List<String> = emptyList(),
     ): Result {
-        if (chapters.size == 1) {
-            val plan = KnowledgeChapterSegmenter.plan(chapters.single(), generator)
-            if (plan.requiresSplit) {
+        val plans = chapters.map { KnowledgeChapterSegmenter.plan(it, generator) }
+        if (plans.any { it.requiresSplit }) {
+            if (plans.size == 1) {
                 return extractSplit(
                     generator = generator,
                     title = title,
                     author = author,
-                    plan = plan,
+                    plan = plans.single(),
                     attempt = attempt,
                     forceEvents = forceEvents,
                     localPass = localPass,
                     knownCharacters = knownCharacters,
                 )
             }
+            return extractChapterwise(
+                generator = generator,
+                title = title,
+                author = author,
+                plans = plans,
+                includeBlockSummary = includeBlockSummary,
+                attempt = attempt,
+                forceEvents = forceEvents,
+                knownCharacters = knownCharacters,
+            )
         }
         return extractOnce(
             generator, title, author, chapters, includeBlockSummary,
             attempt, forceEvents, localPass, knownCharacters,
+        )
+    }
+
+    private suspend fun extractChapterwise(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        plans: List<KnowledgeChapterSegmentPlan>,
+        includeBlockSummary: Boolean,
+        attempt: Int,
+        forceEvents: Boolean,
+        knownCharacters: List<String>,
+    ): Result {
+        val results = plans.map { plan ->
+            if (plan.requiresSplit) {
+                extractSplit(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    plan = plan,
+                    attempt = attempt,
+                    forceEvents = forceEvents,
+                    localPass = null,
+                    knownCharacters = knownCharacters,
+                )
+            } else {
+                extractOnce(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    chapters = listOf(plan.original),
+                    includeBlockSummary = false,
+                    attempt = attempt,
+                    forceEvents = forceEvents,
+                    localPass = null,
+                    knownCharacters = knownCharacters,
+                )
+            }
+        }
+        val chapters = results.flatMap { it.draft?.chapters.orEmpty() }
+            .sortedBy { it.chapterIndex }
+        val issues = buildList {
+            results.flatMap { it.draft?.issues.orEmpty() }.forEach(::add)
+            if (includeBlockSummary) add("长章逐章模式不生成 BLOCK_SUMMARY")
+        }.distinct()
+        val failedResult = results.firstOrNull { it.failed }
+        val completed = failedResult == null
+        return Result(
+            draft = if (chapters.isEmpty()) {
+                null
+            } else {
+                KnowledgeChunkDraft(blockSummary = null, chapters = chapters, issues = issues)
+            },
+            failed = !completed,
+            formatMismatch = results.any { it.formatMismatch },
+            errorMessage = issues.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            raw = results.mapIndexed { index, result ->
+                "<!-- CHAPTER ${index + 1}/${results.size} -->\n${result.raw}"
+            }.joinToString("\n"),
+            resultCategory = if (completed) {
+                "success_chapterwise_long_batch"
+            } else {
+                failedResult?.resultCategory ?: "parse_error"
+            },
+            failureType = if (completed) {
+                KnowledgeCallFailure.NONE
+            } else {
+                failedResult?.failureType ?: KnowledgeCallFailure.PARSE_ERROR
+            },
+            failedChapterIds = results.flatMap { it.failedChapterIds }.toSet(),
+            droppedEvents = results.sumOf { it.droppedEvents },
+            droppedEntities = results.sumOf { it.droppedEntities },
+            finishReason = failedResult?.finishReason
+                ?: results.firstNotNullOfOrNull { it.finishReason },
+            chapterStates = results.flatMap { it.chapterStates.entries }
+                .associate { it.key to it.value },
+            eventStates = results.flatMap { it.eventStates.entries }
+                .associate { it.key to it.value },
         )
     }
 
@@ -309,8 +397,10 @@ object KnowledgeChunkExtractor {
                 result = extracted,
             )
         }
-        val drafts = segmentResults.mapNotNull { result ->
-            result.draft?.chapters?.firstOrNull()?.copy(chapterIndex = plan.original.index)
+        val drafts = segmentResults.mapIndexedNotNull { index, result ->
+            result.draft?.chapters
+                ?.firstOrNull()
+                ?.let { plan.rebaseDraft(it, index) }
         }
         var merged = KnowledgeChapterSegmentMerger.merge(plan, drafts)
         val failedResult = segmentResults.firstOrNull { it.failed }

@@ -418,6 +418,26 @@ class KnowledgeChunkExtractorTest {
         assertEquals(KnowledgeExtractionCompletion.EMPTY_CONFIRMED, result.eventStates[17])
     }
 
+    @Test
+    fun oversizedChapterIsSplitEvenWhenBatchedWithShortChapter() = kotlinx.coroutines.runBlocking {
+        val longSource = (1..800).joinToString("") { "第${it}句用于组成超长章节。" }
+        val result = KnowledgeChunkExtractor.extract(
+            generator = SegmentFakeGenerator(),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(
+                BookChapter(20, "超长章", longSource),
+                BookChapter(21, "短章", "短章只有一句话。"),
+            ),
+            includeBlockSummary = false,
+        )
+        assertFalse(result.failed)
+        assertEquals("success_chapterwise_long_batch", result.resultCategory)
+        assertEquals(listOf(20, 21), result.draft?.chapters?.map { it.chapterIndex })
+        assertTrue(result.raw.contains("SEGMENT"))
+        assertTrue(result.raw.contains("CHAPTER 2/2"))
+    }
+
     private class FakeGenerator(
         private val raw: String,
         private val finishReason: String? = null,

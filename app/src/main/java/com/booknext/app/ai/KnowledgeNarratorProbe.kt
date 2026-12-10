@@ -12,6 +12,11 @@ data class KnowledgeNarratorIdentity(
     val confidence: String = KnowledgeConfidence.MEDIUM.name,
 )
 
+data class KnowledgeNarratorProbeOutcome(
+    val narrator: KnowledgeNarratorIdentity?,
+    val definitive: Boolean,
+)
+
 /**
  * 全书级第一人称叙述者探测。只在原文有具体人物名和证据时接受，
  * 第三人称、多人叙述或无法确认时返回 null，不根据出现频率猜主角。
@@ -64,8 +69,15 @@ object KnowledgeNarratorProbe {
         title: String,
         author: String,
         chapters: List<BookChapter>,
-    ): KnowledgeNarratorIdentity? {
-        if (chapters.isEmpty()) return null
+    ): KnowledgeNarratorIdentity? = detectOutcome(generator, title, author, chapters).narrator
+
+    suspend fun detectOutcome(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+    ): KnowledgeNarratorProbeOutcome {
+        if (chapters.isEmpty()) return KnowledgeNarratorProbeOutcome(null, definitive = false)
         val messages = messages(title, author, chapters)
         val maxTokens = minOf(300, generator.outputTokenLimit).coerceAtLeast(120)
         val trace = KnowledgeCallLogger.start(
@@ -90,7 +102,7 @@ object KnowledgeNarratorProbe {
                 complete.getOrElse { failure ->
                     category = "http_or_transport_error"
                     error = failure.message ?: "叙述者探测失败"
-                    return null
+                    return KnowledgeNarratorProbeOutcome(null, definitive = false)
                 }
             } else {
                 val text = StringBuilder()
@@ -107,23 +119,26 @@ object KnowledgeNarratorProbe {
             }
             if (error != null) {
                 category = "http_or_transport_error"
-                return null
+                return KnowledgeNarratorProbeOutcome(null, definitive = false)
             }
             if (trace.finishReason.equals("length", ignoreCase = true)) {
                 category = "output_truncated"
                 error = "叙述者探测被 max_tokens 截断"
-                return null
+                return KnowledgeNarratorProbeOutcome(null, definitive = false)
             }
             val parsed = parse(raw, chapters)
             category = if (parsed == null) "not_first_person_or_uncertain" else "success"
-            return parsed
+            return KnowledgeNarratorProbeOutcome(
+                narrator = parsed,
+                definitive = parsed != null || noneRegex.containsMatchIn(raw),
+            )
         } catch (cancelled: CancellationException) {
             category = "cancelled"
             throw cancelled
         } catch (failure: Throwable) {
             category = "http_or_transport_error"
             error = failure.message ?: failure::class.simpleName
-            return null
+            return KnowledgeNarratorProbeOutcome(null, definitive = false)
         } finally {
             KnowledgeLiveStatus.clear(trace)
             KnowledgeCallLogger.finish(
@@ -135,6 +150,16 @@ object KnowledgeNarratorProbe {
             )
         }
     }
+
+    fun fingerprint(modelCacheTag: String, chapters: List<BookChapter>): String =
+        ChapterIdentityPlanner.sha256(
+            buildString {
+                append(modelCacheTag)
+                chapters.sortedBy { it.index }.forEach { chapter ->
+                    append('\u0000').append(chapter.index).append('\u0000').append(chapter.text)
+                }
+            },
+        )
 
     fun parse(
         raw: String,

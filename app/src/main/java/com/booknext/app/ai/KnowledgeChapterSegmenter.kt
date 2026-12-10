@@ -3,8 +3,39 @@ package com.booknext.app.ai
 data class KnowledgeChapterSegmentPlan(
     val original: BookChapter,
     val segments: List<BookChapter>,
+    val segmentStarts: List<Int> = segments.map { 0 },
 ) {
     val requiresSplit: Boolean get() = segments.size > 1
+
+    fun rebaseDraft(draft: KnowledgeChapterDraft, segmentIndex: Int): KnowledgeChapterDraft {
+        val start = segmentStarts.getOrElse(segmentIndex) { 0 }
+        fun rebaseEvent(value: KnowledgeEvidenceCandidate): KnowledgeEvidenceCandidate =
+            if (value.charEnd > value.charStart) {
+                value.copy(
+                    charStart = value.charStart + start,
+                    charEnd = value.charEnd + start,
+                )
+            } else {
+                value
+            }
+        fun rebaseNamed(value: KnowledgeNamedDraft): KnowledgeNamedDraft =
+            if (value.charEnd > value.charStart) {
+                value.copy(
+                    charStart = value.charStart + start,
+                    charEnd = value.charEnd + start,
+                )
+            } else {
+                value
+            }
+        return draft.copy(
+            chapterIndex = original.index,
+            events = draft.events.map(::rebaseEvent),
+            characters = draft.characters.map(::rebaseNamed),
+            places = draft.places.map(::rebaseNamed),
+            factions = draft.factions.map(::rebaseNamed),
+            items = draft.items.map(::rebaseNamed),
+        )
+    }
 }
 
 /**
@@ -18,7 +49,11 @@ object KnowledgeChapterSegmenter {
             return KnowledgeChapterSegmentPlan(chapter, listOf(chapter))
         }
         val pieces = ChapterExtractor.splitIntoChunks(chapter.text, target)
+        var cursor = 0
+        val starts = ArrayList<Int>(pieces.size)
         val segments = pieces.mapIndexed { index, text ->
+            starts += cursor
+            cursor += text.length
             BookChapter(
                 index = index,
                 title = "${chapter.title}（第 ${index + 1}/${pieces.size} 段）",
@@ -26,7 +61,7 @@ object KnowledgeChapterSegmenter {
                 href = chapter.href,
             )
         }
-        return KnowledgeChapterSegmentPlan(chapter, segments)
+        return KnowledgeChapterSegmentPlan(chapter, segments, starts)
     }
 
     fun segmentChars(generator: TextGenerator): Int {
@@ -39,9 +74,7 @@ object KnowledgeChapterSegmenter {
 object KnowledgeChapterSegmentMerger {
     fun merge(plan: KnowledgeChapterSegmentPlan, drafts: List<KnowledgeChapterDraft>): KnowledgeChapterDraft? {
         if (drafts.isEmpty()) return null
-        val chapters = drafts.map { draft ->
-            draft.copy(chapterIndex = plan.original.index)
-        }
+        val chapters = drafts.map { it.copy(chapterIndex = plan.original.index) }
         val summaries = chapters.map { it.summary.trim() }.filter { it.isNotBlank() }.distinct()
         val events = mergeEvents(chapters.flatMap { it.events })
         return KnowledgeChapterDraft(

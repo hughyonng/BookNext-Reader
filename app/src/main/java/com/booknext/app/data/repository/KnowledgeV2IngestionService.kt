@@ -59,7 +59,10 @@ class KnowledgeV2IngestionService @Inject constructor(
     private val localPassDao: KnowledgeLocalPassDao,
     private val attemptRecorder: KnowledgeExtractionAttemptRecorder,
 ) {
-    private data class NarratorCacheEntry(val narrator: KnowledgeNarratorIdentity?)
+    private data class NarratorCacheEntry(
+        val fingerprint: String,
+        val narrator: KnowledgeNarratorIdentity?,
+    )
     private val narratorCache = ConcurrentHashMap<String, NarratorCacheEntry>()
 
     data class BlockResult(
@@ -368,17 +371,23 @@ class KnowledgeV2IngestionService @Inject constructor(
         chapters: List<BookChapter>,
         generator: TextGenerator,
     ): KnowledgeNarratorIdentity? {
-        narratorCache[bookId]?.let { return it.narrator }
-        val detected = runCatching {
-            KnowledgeNarratorProbe.detect(
+        val probeChapters = chapters.take(3)
+        val fingerprint = KnowledgeNarratorProbe.fingerprint(generator.cacheTag, probeChapters)
+        narratorCache[bookId]?.takeIf { it.fingerprint == fingerprint }?.let { return it.narrator }
+        val outcome = runCatching {
+            KnowledgeNarratorProbe.detectOutcome(
                 generator = generator,
                 title = title,
                 author = author,
-                chapters = chapters.take(3),
+                chapters = probeChapters,
             )
         }.getOrNull()
-        narratorCache[bookId] = NarratorCacheEntry(detected)
-        return detected
+        if (outcome?.definitive == true) {
+            narratorCache[bookId] = NarratorCacheEntry(fingerprint, outcome.narrator)
+        } else {
+            narratorCache.remove(bookId)
+        }
+        return outcome?.narrator
     }
 
     /**

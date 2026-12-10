@@ -35,10 +35,17 @@ class KnowledgeQualityEvaluationInstrumentedTest {
         assumeTrue(args.getString("knowledgeEval") == "1")
         val context = ApplicationProvider.getApplicationContext<Context>()
         val entry = EntryPointAccessors.fromApplication(context, KnowledgeEvaluationEntryPoint::class.java)
-        val book = entry.books().getById(BOOK_ID)
-            ?: error("评测书籍不存在：$BOOK_ID")
-        val chapters = entry.content().load(BOOK_ID).associateBy { it.index }
-        val goldenChapters = loadGoldenChapters()
+        val requestedBookId = args.getString("bookId").orEmpty().trim().ifBlank { DEFAULT_BOOK_ID }
+        val goldenAsset = args.getString("golden").orEmpty().trim().ifBlank { DEFAULT_GOLDEN_ASSET }
+        val golden = loadGoldenDataset(goldenAsset)
+        assertTrue(
+            "金标书籍与请求书籍不一致：${golden.bookId} / $requestedBookId",
+            golden.bookId.isBlank() || golden.bookId == requestedBookId,
+        )
+        val book = entry.books().getById(requestedBookId)
+            ?: error("评测书籍不存在：$requestedBookId")
+        val chapters = entry.content().load(requestedBookId).associateBy { it.index }
+        val goldenChapters = golden.chapters
         val goldenByChapter = goldenChapters.associateBy { it.chapterIndex }
         val requested = args.getString("chapters")
             .orEmpty()
@@ -67,7 +74,7 @@ class KnowledgeQualityEvaluationInstrumentedTest {
         val generator = entry.engine().knowledge(
             selection = selection,
             feature = ChapterExtractor.FEATURE,
-            bookKey = BOOK_ID,
+            bookKey = requestedBookId,
         )
         val buildMode = args.getString("mode")
             ?.trim()
@@ -77,10 +84,10 @@ class KnowledgeQualityEvaluationInstrumentedTest {
         val outputDir = File(context.getExternalFilesDir(null), "knowledge-eval").apply { mkdirs() }
         val output = File(
             outputDir,
-            "knowledge-eval-golden-v1-${selection.providerId}-${buildMode.key}-${System.currentTimeMillis()}.json",
+            "knowledge-eval-${golden.version}-${selection.providerId}-${buildMode.key}-${System.currentTimeMillis()}.json",
         )
         val root = JSONObject()
-            .put("bookId", BOOK_ID)
+            .put("bookId", requestedBookId)
             .put("title", book.title)
             .put("author", book.author)
             .put("model", generator.label)
@@ -88,7 +95,8 @@ class KnowledgeQualityEvaluationInstrumentedTest {
             .put("promptVersion", KnowledgeChunkPrompts.PROMPT_VERSION)
             .put("localPromptVersion", KnowledgeLocalPass.PROMPT_VERSION)
             .put("schemaVersion", KnowledgeChunkPrompts.SCHEMA_VERSION)
-            .put("goldenVersion", GOLDEN_VERSION)
+            .put("goldenVersion", golden.version)
+            .put("goldenAsset", goldenAsset)
             .put("providerOverride", providerOverride)
             .put("buildMode", buildMode.key)
         val results = JSONArray()
@@ -248,16 +256,13 @@ class KnowledgeQualityEvaluationInstrumentedTest {
         }
     }
 
-    private fun loadGoldenChapters(): List<KnowledgeGoldenEvaluation.GoldenChapter> {
+    private fun loadGoldenDataset(asset: String): GoldenDataset {
         val context = InstrumentationRegistry.getInstrumentation().context
-        val root = context.assets.open(GOLDEN_ASSET).bufferedReader(Charsets.UTF_8).use { reader ->
+        val root = context.assets.open(asset).bufferedReader(Charsets.UTF_8).use { reader ->
             JSONObject(reader.readText())
         }
-        require(root.getString("version") == GOLDEN_VERSION) {
-            "金标版本不匹配：${root.getString("version")}"
-        }
         val chapters = root.getJSONArray("chapters")
-        return buildList(chapters.length()) {
+        val parsedChapters = buildList(chapters.length()) {
             for (chapterPosition in 0 until chapters.length()) {
                 val chapter = chapters.getJSONObject(chapterPosition)
                 val events = chapter.getJSONArray("events")
@@ -303,6 +308,11 @@ class KnowledgeQualityEvaluationInstrumentedTest {
                 )
             }
         }
+        return GoldenDataset(
+            version = root.getString("version"),
+            bookId = root.optString("bookId"),
+            chapters = parsedChapters,
+        )
     }
 
     private suspend fun extractChapterForEvaluation(
@@ -595,6 +605,12 @@ class KnowledgeQualityEvaluationInstrumentedTest {
         val attempts: Int,
     )
 
+    private data class GoldenDataset(
+        val version: String,
+        val bookId: String,
+        val chapters: List<KnowledgeGoldenEvaluation.GoldenChapter>,
+    )
+
     private fun reportToJson(report: KnowledgeGoldenEvaluation.Report): JSONObject {
         val chapters = JSONArray()
         report.chapters.forEach { chapter ->
@@ -676,7 +692,6 @@ class KnowledgeQualityEvaluationInstrumentedTest {
             .put("acceptedItems", report.acceptedItems)
             .put("keyItemRecall", report.keyItemRecall)
             .put("keyItemPrecision", report.keyItemPrecision)
-            .put("version", GOLDEN_VERSION)
     }
 
     private fun JSONArray?.stringList(): List<String> {
@@ -697,8 +712,7 @@ class KnowledgeQualityEvaluationInstrumentedTest {
 
     private companion object {
         const val TAG = "KnowledgeQualityEval"
-        const val BOOK_ID = "local_2442b7329a54b4ae"
-        const val GOLDEN_VERSION = "xumao-golden-v1"
-        const val GOLDEN_ASSET = "knowledge-golden/xumao-v1.json"
+        const val DEFAULT_BOOK_ID = "local_2442b7329a54b4ae"
+        const val DEFAULT_GOLDEN_ASSET = "knowledge-golden/xumao-v1.json"
     }
 }

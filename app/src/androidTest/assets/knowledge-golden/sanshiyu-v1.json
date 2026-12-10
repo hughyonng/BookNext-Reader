@@ -1,0 +1,818 @@
+{
+  "version": "sanshiyu-golden-v1",
+  "bookId": "local_eaecf0af0bd6953e",
+  "title": "三尸语",
+  "notes": "人工按 11 个固定短章标注。CORE 为关键剧情变化，SCENE 为可接受的重要场景事件；ITEM 只列真正影响剧情的物品。",
+  "chapters": [
+    {
+      "chapterIndex": 5,
+      "title": "第4章 万鼠拜坟",
+      "events": [
+        {
+          "id": "5-core-father-in-coffin",
+          "importance": "CORE",
+          "summary": "洛小阳发现父亲穿着寿衣躺在爷爷棺材中，爷爷尸体失踪",
+          "evidenceAnchors": ["果然是我爸", "我爷爷的尸体去哪里了"],
+          "matchTerms": ["爸爸", "棺材", "寿衣", "爷爷"],
+          "participantGroups": [["洛小阳"], ["爸爸", "我爸"]]
+        },
+        {
+          "id": "5-core-awaken-father",
+          "importance": "CORE",
+          "summary": "陈先生让洛小阳给父亲换鞋念咒，一掌拍额后父亲苏醒",
+          "evidenceAnchors": ["鞋分左右，路有阴阳", "我爸噌的一下坐了起来"],
+          "matchTerms": ["换鞋", "十八遍", "坐了起来"],
+          "participantGroups": [["陈先生"], ["爸爸", "我爸"], ["洛小阳"]]
+        },
+        {
+          "id": "5-core-refuse-rebury",
+          "importance": "CORE",
+          "summary": "陈先生判定此地不能再埋人，众人只得重新填坟",
+          "evidenceAnchors": ["这个地方不能再埋人咯"],
+          "matchTerms": ["不能再埋人", "填坟"],
+          "participantGroups": [["陈先生"], ["大伯"]]
+        },
+        {
+          "id": "5-core-invert-tombstone",
+          "importance": "CORE",
+          "summary": "陈先生坚持把爷爷墓碑倒立，二伯说服大伯和父亲照办",
+          "evidenceAnchors": ["把我爷爷的碑给倒过来立着", "碑头朝地，落入地狱"],
+          "matchTerms": ["墓碑", "倒过来", "二伯"],
+          "participantGroups": [["陈先生"], ["二伯"], ["大伯"]]
+        },
+        {
+          "id": "5-core-rat-worship",
+          "importance": "CORE",
+          "summary": "成群老鼠围坟站立拜祭，陈先生惊恐呼喊众人逃跑",
+          "evidenceAnchors": ["万鼠拜坟，有死无生"],
+          "matchTerms": ["老鼠", "拜坟", "快跑"],
+          "participantGroups": [["陈先生"], ["洛小阳"]]
+        },
+        {
+          "id": "5-scene-burn-shroud",
+          "importance": "SCENE",
+          "summary": "陈先生穿寿鞋跺坟并烧掉父亲穿过的寿衣",
+          "evidenceAnchors": ["把我爸之前穿的寿衣叠好", "一把火给烧掉"],
+          "matchTerms": ["寿衣", "寿鞋", "烧掉"],
+          "participantGroups": [["陈先生"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "5-key-liberation-shoe",
+          "importance": "KEY",
+          "name": "解放鞋",
+          "aliases": ["那只解放鞋"]
+        },
+        {
+          "id": "5-key-inverted-tombstone",
+          "importance": "KEY",
+          "name": "爷爷的墓碑",
+          "aliases": ["碑", "墓碑"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 42,
+      "title": "第41章 幺妹儿",
+      "events": [
+        {
+          "id": "42-core-nahe-bridge",
+          "importance": "CORE",
+          "summary": "陈先生解释奈河桥只准魂魄通过，并说明红线铜钱阵法千变万化",
+          "evidenceAnchors": ["奈河桥，只准魂魄过，阳人不能走"],
+          "matchTerms": ["奈河桥", "铜钱", "魂魄"],
+          "participantGroups": [["陈先生"], ["洛小阳"]]
+        },
+        {
+          "id": "42-core-wang-family",
+          "importance": "CORE",
+          "summary": "陈先生借剥苞谷询问王二狗身世，父亲说出王二狗曾有一个幺妹",
+          "evidenceAnchors": ["单身汉王二狗莫一直都是孤家寡人一个"],
+          "matchTerms": ["王二狗", "幺妹儿", "孤家寡人"],
+          "participantGroups": [["陈先生"], ["爸爸", "我爸"], ["洛小阳"]]
+        },
+        {
+          "id": "42-core-bath-tub-death",
+          "importance": "CORE",
+          "summary": "父亲讲述王二狗八岁的幺妹离奇溺死在很浅的澡盆中",
+          "evidenceAnchors": ["就一个脑壳伸到澡盆里头滴"],
+          "matchTerms": ["幺妹儿", "澡盆", "淹死"],
+          "participantGroups": [["爸爸", "我爸"], ["陈先生"], ["洛小阳"]]
+        },
+        {
+          "id": "42-core-murder-inference",
+          "importance": "CORE",
+          "summary": "洛小阳推断幺妹是被人按头谋杀，陈先生却阻止他说出结论",
+          "evidenceAnchors": ["这是谋杀啊", "陈先生狠狠瞪了一眼"],
+          "matchTerms": ["谋杀", "按着脑袋", "陈先生"],
+          "participantGroups": [["洛小阳"], ["陈先生"]]
+        },
+        {
+          "id": "42-core-birthday-reveal",
+          "importance": "CORE",
+          "summary": "母亲揭示幺妹下葬之夜正是洛小阳出生日，陈先生惊恐摔倒",
+          "evidenceAnchors": ["那天我临盆，是我屋小阳滴生日", "从小板凳上摔下来"],
+          "matchTerms": ["临盆", "生日", "摔倒"],
+          "participantGroups": [["妈妈", "我妈"], ["陈先生"], ["洛小阳"]]
+        },
+        {
+          "id": "42-scene-wang-decline",
+          "importance": "SCENE",
+          "summary": "父亲感叹王二狗从前是个好角色，后来突然变成酒鬼",
+          "evidenceAnchors": ["以前滴王二狗是个好角色"],
+          "matchTerms": ["王二狗", "好角色", "酒鬼"],
+          "participantGroups": [["爸爸", "我爸"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "42-key-nahe-bridge-array",
+          "importance": "KEY",
+          "name": "红线和八枚铜钱",
+          "aliases": ["红线", "八枚铜钱", "奈河桥"]
+        },
+        {
+          "id": "42-key-wood-bath-tub",
+          "importance": "KEY",
+          "name": "木澡盆",
+          "aliases": ["澡盆"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 80,
+      "title": "第79章 死到临头",
+      "events": [
+        {
+          "id": "80-core-locked-in-shrine",
+          "importance": "CORE",
+          "summary": "张哈子把洛小阳锁进祠堂，要求他摆完所有灵位才开门",
+          "evidenceAnchors": ["你么子时候把灵位摆完老"],
+          "matchTerms": ["祠堂", "灵位", "锁"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "80-core-follow-note",
+          "importance": "CORE",
+          "summary": "洛小阳依据王青松留下的纸条顺序摆放灵位",
+          "evidenceAnchors": ["王青松下午时候给我写的那张纸条"],
+          "matchTerms": ["王青松", "纸条", "顺序"],
+          "participantGroups": [["洛小阳"], ["王青松"]]
+        },
+        {
+          "id": "80-core-wanggongquan-tablet",
+          "importance": "CORE",
+          "summary": "王功权的灵位两次从神龛掉落，第二次砸中洛小阳后脑",
+          "evidenceAnchors": ["请王功权先人归位", "砸在我的后脑勺上"],
+          "matchTerms": ["王功权", "灵位", "后脑勺"],
+          "participantGroups": [["洛小阳"], ["王功权"]]
+        },
+        {
+          "id": "80-core-paper-man-warning",
+          "importance": "CORE",
+          "summary": "门外声音揭示自己是纸人，并警告村外人冲着爷爷遗物而来",
+          "evidenceAnchors": ["离那些村外人远点儿", "他们都是冲着你爷爷遗物来滴"],
+          "matchTerms": ["纸人", "警告", "爷爷遗物"],
+          "participantGroups": [["纸人"], ["洛小阳"]]
+        },
+        {
+          "id": "80-core-names-changed",
+          "importance": "CORE",
+          "summary": "灵位名字变成王青松、洛启东和洛小阳，洛小阳惊惧晕倒",
+          "evidenceAnchors": ["洛小阳之灵位", "晕了过去"],
+          "matchTerms": ["王青松", "洛启东", "洛小阳", "灵位"],
+          "participantGroups": [["洛小阳"]]
+        },
+        {
+          "id": "80-scene-no-one-outside",
+          "importance": "SCENE",
+          "summary": "洛小阳从门缝呼喊张哈子，却发现祠堂外空无一人",
+          "evidenceAnchors": ["竟然一个人也没有看见"],
+          "matchTerms": ["门缝", "张哈子", "没有人"],
+          "participantGroups": [["洛小阳"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "80-key-wang-note",
+          "importance": "KEY",
+          "name": "王青松的纸条",
+          "aliases": ["那张纸条", "纸条"]
+        },
+        {
+          "id": "80-key-tablets",
+          "importance": "KEY",
+          "name": "灵位",
+          "aliases": ["牌位", "灵牌"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 118,
+      "title": "第117章 小心身后",
+      "events": [
+        {
+          "id": "118-core-cabinet-locks",
+          "importance": "CORE",
+          "summary": "太平间所有尸体柜钥匙同时转动，柜门逐一解锁",
+          "evidenceAnchors": ["尸体柜门上的钥匙还在慢慢的转动"],
+          "matchTerms": ["太平间", "尸体柜", "钥匙"],
+          "participantGroups": [["洛小阳"]]
+        },
+        {
+          "id": "118-core-death-shape",
+          "importance": "CORE",
+          "summary": "赵佳棠尸体转身拉出柜门，柜门组成死字并扑向洛小阳",
+          "evidenceAnchors": ["组成了一个字：死"],
+          "matchTerms": ["赵佳棠", "尸体", "死字"],
+          "participantGroups": [["赵佳棠"], ["洛小阳"]]
+        },
+        {
+          "id": "118-core-illusion-breaks",
+          "importance": "CORE",
+          "summary": "电梯声响起后幻象消失，守卫把洛小阳当成在太平间打拳",
+          "evidenceAnchors": ["你哈有在太平间打拳滴爱好"],
+          "matchTerms": ["电梯", "幻象", "守卫"],
+          "participantGroups": [["洛小阳"], ["守卫", "保卫"]]
+        },
+        {
+          "id": "118-core-video-reveal",
+          "importance": "CORE",
+          "summary": "张牧取得监控视频，画面揭示小男孩蒙住洛小阳眼睛、赵佳棠一直站在他身后",
+          "evidenceAnchors": ["跳上了我的肩膀", "赵佳棠就一直站在我的身后"],
+          "matchTerms": ["监控视频", "小男孩", "赵佳棠", "身后"],
+          "participantGroups": [["张牧"], ["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "118-scene-phone-live",
+          "importance": "SCENE",
+          "summary": "张哈子用洛小阳的手机看直播，并声称反正不是自己的手机",
+          "evidenceAnchors": ["反正又不是我的手机"],
+          "matchTerms": ["手机", "直播", "张哈子"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "118-key-phone",
+          "importance": "KEY",
+          "name": "洛小阳的手机",
+          "aliases": ["我的手机", "手机"]
+        },
+        {
+          "id": "118-key-monitor-video",
+          "importance": "KEY",
+          "name": "监控视频",
+          "aliases": ["视频录像", "视频"]
+        },
+        {
+          "id": "118-key-cabinet-key",
+          "importance": "KEY",
+          "name": "尸体柜钥匙",
+          "aliases": ["钥匙"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 156,
+      "title": "第155章 煽风点火",
+      "events": [
+        {
+          "id": "156-core-zhaowen-missing",
+          "importance": "CORE",
+          "summary": "同学告知赵子文失踪，张哈子认为学校会封锁真相",
+          "evidenceAnchors": ["赵子文失踪"],
+          "matchTerms": ["赵子文", "失踪", "学校"],
+          "participantGroups": [["洛小阳"], ["张哈子"]]
+        },
+        {
+          "id": "156-core-zhaowen-shadow",
+          "importance": "CORE",
+          "summary": "张牧认出赵子文就是曾在ICU跟在洛小阳身后的那个“同学”",
+          "evidenceAnchors": ["这个就是上次我在ICU看到跟在你身后的那个家伙"],
+          "matchTerms": ["张牧", "赵子文", "ICU", "身后"],
+          "participantGroups": [["张牧"], ["洛小阳"]]
+        },
+        {
+          "id": "156-core-vent-fire",
+          "importance": "CORE",
+          "summary": "张哈子封住病房玻璃，用铜钱围绕蜡烛布下煽风点火术",
+          "evidenceAnchors": ["那是一把蒲扇的样子", "煽风点火"],
+          "matchTerms": ["铜钱", "蜡烛", "煽风点火"],
+          "participantGroups": [["张哈子"], ["张牧"]]
+        },
+        {
+          "id": "156-core-bamboo-arm",
+          "importance": "CORE",
+          "summary": "张哈子劈竹取青蔑和黄蔑，制作可以接骨的手臂关节",
+          "evidenceAnchors": ["看上去，很像一个关节"],
+          "matchTerms": ["青蔑", "黄蔑", "竹筒", "关节"],
+          "participantGroups": [["张哈子"], ["张牧"]]
+        },
+        {
+          "id": "156-core-zhaowen-dead",
+          "importance": "CORE",
+          "summary": "三人推断赵子文已经死亡，决定先给张牧接上手臂",
+          "evidenceAnchors": ["多半已经死了"],
+          "matchTerms": ["赵子文", "死了", "接上手臂"],
+          "participantGroups": [["张哈子"], ["张牧"], ["洛小阳"]]
+        },
+        {
+          "id": "156-scene-family-orders",
+          "importance": "SCENE",
+          "summary": "张牧说明家族只让他在医院守着，却从未说明真正目的",
+          "evidenceAnchors": ["让我守在这里就行了"],
+          "matchTerms": ["张牧", "医院", "家族"],
+          "participantGroups": [["张牧"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "156-key-four-photo",
+          "importance": "KEY",
+          "name": "四人合照",
+          "aliases": ["照片", "那张照片"]
+        },
+        {
+          "id": "156-key-vent-fire-array",
+          "importance": "KEY",
+          "name": "蜡烛铜钱阵",
+          "aliases": ["蜡烛", "铜钱", "蒲扇"]
+        },
+        {
+          "id": "156-key-bamboo-tube",
+          "importance": "KEY",
+          "name": "竹筒",
+          "aliases": ["那节竹筒"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 194,
+      "title": "第193章 张家的人？",
+      "events": [
+        {
+          "id": "194-core-shi-tai",
+          "importance": "CORE",
+          "summary": "张哈子指出逃走的人形黑影是尸胎，张渐因此封锁全村",
+          "evidenceAnchors": ["那是一个尸胎"],
+          "matchTerms": ["黑影", "尸胎", "封锁"],
+          "participantGroups": [["张哈子"], ["张渐"], ["张牧"]]
+        },
+        {
+          "id": "194-core-zhang-uncle-closes-eyes",
+          "importance": "CORE",
+          "summary": "张渐以“下柳床”烧掉张大叔魂魄，张大叔终于闭眼",
+          "evidenceAnchors": ["要是我不用“下柳床”", "张大叔的眼睛真滴闭上了"],
+          "matchTerms": ["下柳床", "张大叔", "闭眼"],
+          "participantGroups": [["张渐"], ["张大叔"]]
+        },
+        {
+          "id": "194-core-hide-from-shadows",
+          "importance": "CORE",
+          "summary": "张渐命所有村民回屋关门窗，禁点灯，避免被影子附身",
+          "evidenceAnchors": ["所有人全部回屋，把门窗全部关上"],
+          "matchTerms": ["回屋", "门窗", "影子"],
+          "participantGroups": [["张渐"]]
+        },
+        {
+          "id": "194-core-soul-nourishment",
+          "importance": "CORE",
+          "summary": "张哈子解释尸胎靠人的魂魄滋养，他们此前误判为起尸和控尸",
+          "evidenceAnchors": ["靠滴就是人滴魂魄"],
+          "matchTerms": ["尸胎", "魂魄", "起尸", "控尸"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "194-core-zhang-traitor",
+          "importance": "CORE",
+          "summary": "张哈子推断敌人熟悉张家匠术，很可能是从张家出去的人",
+          "evidenceAnchors": ["这个人很可能就是从我们张家走出去滴"],
+          "matchTerms": ["张家", "匠术", "叛徒"],
+          "participantGroups": [["张哈子"], ["洛小阳"], ["张渐"]]
+        },
+        {
+          "id": "194-core-zhang-li-danger",
+          "importance": "CORE",
+          "summary": "张哈子惊觉张漓即将到村，担心她落入敌人手中",
+          "evidenceAnchors": ["按照时间来算，她现在是不是应该到村子里老"],
+          "matchTerms": ["张漓", "到村", "危险"],
+          "participantGroups": [["张哈子"]]
+        },
+        {
+          "id": "194-scene-promise-zhang-li",
+          "importance": "SCENE",
+          "summary": "张渐向张大叔尸体承诺会照应张漓",
+          "evidenceAnchors": ["张漓那女娃娃儿，有张哈子他们帮到照应"],
+          "matchTerms": ["张渐", "张大叔", "张漓"],
+          "participantGroups": [["张渐"], ["张大叔"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "194-key-bamboo-knife",
+          "importance": "KEY",
+          "name": "篾刀",
+          "aliases": ["那把篾刀"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 232,
+      "title": "第231章 红衣男孩",
+      "events": [
+        {
+          "id": "232-core-mirror-realm",
+          "importance": "CORE",
+          "summary": "洛小阳反复跑回红衣男孩处，意识到自己被困在镜界",
+          "evidenceAnchors": ["这是镜界"],
+          "matchTerms": ["红衣男孩", "镜界", "回来"],
+          "participantGroups": [["洛小阳"]]
+        },
+        {
+          "id": "232-core-five-hearts",
+          "importance": "CORE",
+          "summary": "洛小阳体力耗尽后摆出五心朝天姿势躲避追杀",
+          "evidenceAnchors": ["五心朝天"],
+          "matchTerms": ["五心朝天", "躲", "追杀"],
+          "participantGroups": [["洛小阳"]]
+        },
+        {
+          "id": "232-core-boy-hanging",
+          "importance": "CORE",
+          "summary": "洛小阳睁眼发现头撞到秤砣，红衣男孩被麻绳吊在枯树上",
+          "evidenceAnchors": ["一颗已经快要枯死的老树", "挂着一个身穿红色的花裙子泳衣的男孩"],
+          "matchTerms": ["秤砣", "红衣男孩", "麻绳", "枯树"],
+          "participantGroups": [["洛小阳"], ["红衣男孩"]]
+        },
+        {
+          "id": "232-core-boy-smiles",
+          "importance": "CORE",
+          "summary": "红衣男孩转头睁眼对洛小阳诡笑，洛小阳惊逃",
+          "evidenceAnchors": ["睁开眼瞪着我"],
+          "matchTerms": ["红衣男孩", "诡笑", "逃跑"],
+          "participantGroups": [["红衣男孩"], ["洛小阳"]]
+        },
+        {
+          "id": "232-core-empty-highway",
+          "importance": "CORE",
+          "summary": "高速车辆和悍马车全部消失，洛小阳再次看见红衣男孩后确认镜界",
+          "evidenceAnchors": ["高速路上的车子为什么不见了"],
+          "matchTerms": ["高速路", "车子", "悍马", "镜界"],
+          "participantGroups": [["洛小阳"]]
+        },
+        {
+          "id": "232-scene-will-to-live",
+          "importance": "SCENE",
+          "summary": "洛小阳回想爷爷、陈泥匠、凌绛等未解之事，强烈地不想死",
+          "evidenceAnchors": ["我不想死"],
+          "matchTerms": ["疑团", "不想死", "凌绛"],
+          "participantGroups": [["洛小阳"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "232-key-weight",
+          "importance": "KEY",
+          "name": "大秤砣",
+          "aliases": ["秤砣"]
+        },
+        {
+          "id": "232-key-rope",
+          "importance": "KEY",
+          "name": "麻绳",
+          "aliases": ["婴儿手臂粗的麻绳"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 270,
+      "title": "第269章 做你自己",
+      "events": [
+        {
+          "id": "270-core-mirror-broken",
+          "importance": "CORE",
+          "summary": "凌绛告诉洛小阳双面镜已破，村民已经回去",
+          "evidenceAnchors": ["双面镜破了"],
+          "matchTerms": ["凌绛", "双面镜", "村民"],
+          "participantGroups": [["凌绛"], ["洛小阳"]]
+        },
+        {
+          "id": "270-core-inner-coffin-test",
+          "importance": "CORE",
+          "summary": "三人站反跳进内棺，都见到张哈子的真爷爷并经历救谁死谁的考验",
+          "evidenceAnchors": ["给我们三个都出了同样的难题"],
+          "matchTerms": ["内棺", "爷爷", "难题"],
+          "participantGroups": [["凌绛"], ["洛小阳"], ["张破虏"]]
+        },
+        {
+          "id": "270-core-be-yourself",
+          "importance": "CORE",
+          "summary": "凌绛告诉洛小阳每个人的命都独一无二，应按自己的方式活",
+          "evidenceAnchors": ["做好你自己", "每个人的性命都是独一无二的"],
+          "matchTerms": ["凌绛", "性命", "做自己"],
+          "participantGroups": [["凌绛"], ["洛小阳"]]
+        },
+        {
+          "id": "270-core-zhang-caught",
+          "importance": "CORE",
+          "summary": "张哈子偷听被发现，凌绛直接承认说他坏话并反问他能怎样",
+          "evidenceAnchors": ["我说了，你又能怎么样"],
+          "matchTerms": ["张哈子", "偷听", "凌绛"],
+          "participantGroups": [["张哈子"], ["凌绛"]]
+        },
+        {
+          "id": "270-core-fifty-year-plan",
+          "importance": "CORE",
+          "summary": "凌绛揭示五十年前三家人设局，三人都是棋子",
+          "evidenceAnchors": ["五十年前，三家人就设好的一个局"],
+          "matchTerms": ["五十年", "三家人", "棋"],
+          "participantGroups": [["凌绛"], ["洛小阳"]]
+        },
+        {
+          "id": "270-core-big-advantage",
+          "importance": "CORE",
+          "summary": "洛小阳得知自己得到“天大的便宜”，但凌绛拒绝现在说明",
+          "evidenceAnchors": ["天大的便宜"],
+          "matchTerms": ["天大的便宜", "凌绛", "以后"],
+          "participantGroups": [["洛小阳"], ["凌绛"]]
+        },
+        {
+          "id": "270-scene-ling-smile",
+          "importance": "SCENE",
+          "summary": "洛小阳第一次看见凌绛笑，发现她也有调皮的一面",
+          "evidenceAnchors": ["我是第一次看见凌绛笑"],
+          "matchTerms": ["凌绛", "笑", "调皮"],
+          "participantGroups": [["凌绛"], ["洛小阳"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "270-key-double-mirror",
+          "importance": "KEY",
+          "name": "双面镜",
+          "aliases": ["双面镜"]
+        },
+        {
+          "id": "270-key-inner-coffin",
+          "importance": "KEY",
+          "name": "内棺",
+          "aliases": ["棺材", "那口棺材"]
+        },
+        {
+          "id": "270-key-yin-shoes",
+          "importance": "KEY",
+          "name": "二十三双阴鞋",
+          "aliases": ["阴鞋", "二十三双阴鞋"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 308,
+      "title": "第307章 纸人入院",
+      "events": [
+        {
+          "id": "308-core-paper-man-attack",
+          "importance": "CORE",
+          "summary": "纸人绕过红线从屋顶倒挂，在洛小阳头顶吹风并逼近堂屋",
+          "evidenceAnchors": ["一个倒挂在屋檐下的纸人"],
+          "matchTerms": ["纸人", "红线", "屋顶", "吹风"],
+          "participantGroups": [["纸人"], ["洛小阳"]]
+        },
+        {
+          "id": "308-core-catch-portrait",
+          "importance": "CORE",
+          "summary": "纸人把父亲的遗像丢向八仙桌，洛小阳飞扑在空中接住",
+          "evidenceAnchors": ["伸手就接住了那张遗像"],
+          "matchTerms": ["遗像", "八仙桌", "接住"],
+          "participantGroups": [["洛小阳"], ["纸人"]]
+        },
+        {
+          "id": "308-core-cut-paper-man",
+          "importance": "CORE",
+          "summary": "洛小阳用篾刀将纸人拦腰劈开，纸人燃起绿火焚尽",
+          "evidenceAnchors": ["正劈在纸人的腰上"],
+          "matchTerms": ["篾刀", "纸人", "劈开", "绿火"],
+          "participantGroups": [["洛小阳"], ["纸人"]]
+        },
+        {
+          "id": "308-core-paper-siege",
+          "importance": "CORE",
+          "summary": "大批抱遗像的纸人围住院子，被堂屋门槛挡在门外",
+          "evidenceAnchors": ["被一排高高矮矮的纸人给围得水泄不通"],
+          "matchTerms": ["纸人", "遗像", "门槛", "围住"],
+          "participantGroups": [["纸人"], ["洛小阳"]]
+        },
+        {
+          "id": "308-core-fake-father",
+          "importance": "CORE",
+          "summary": "父亲的遗像冒充父亲开口诱骗洛小阳开门，满院遗像一起骂他",
+          "evidenceAnchors": ["我是你爸，让我进去"],
+          "matchTerms": ["遗像", "爸爸", "开门", "鬼点名"],
+          "participantGroups": [["爸爸遗像", "遗像"], ["洛小阳"]]
+        },
+        {
+          "id": "308-core-woman-shout",
+          "importance": "CORE",
+          "summary": "一声女人的“吒”震住洛小阳，阻止他冲出堂屋",
+          "evidenceAnchors": ["一声清脆的“吒”"],
+          "matchTerms": ["女人", "吒", "阻止"],
+          "participantGroups": [["洛小阳"]]
+        },
+        {
+          "id": "308-scene-protect-parents",
+          "importance": "SCENE",
+          "summary": "洛小阳想到父母多年保护自己，决定这次由自己保护父母",
+          "evidenceAnchors": ["现在也该轮到我保护他们二老了"],
+          "matchTerms": ["父母", "保护", "洛小阳"],
+          "participantGroups": [["洛小阳"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "308-key-father-portrait",
+          "importance": "KEY",
+          "name": "爸爸的遗像",
+          "aliases": ["父亲的遗像", "那张遗像"]
+        },
+        {
+          "id": "308-key-bamboo-knife",
+          "importance": "KEY",
+          "name": "篾刀",
+          "aliases": ["那把篾刀"]
+        },
+        {
+          "id": "308-key-incense",
+          "importance": "KEY",
+          "name": "香",
+          "aliases": ["那柱香", "香火"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 384,
+      "title": "第383章 悬棺正主？",
+      "events": [
+        {
+          "id": "384-core-green-eyes",
+          "importance": "CORE",
+          "summary": "地宫上万具尸体睁开绿眼，张哈子判断它们是被阴人上身的控尸",
+          "evidenceAnchors": ["这些尸体根本就没起尸，而是被阴人上身老"],
+          "matchTerms": ["尸体", "绿眼", "阴人", "控尸"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "384-core-rescue-ling",
+          "importance": "CORE",
+          "summary": "张哈子解释大量控尸反而容易突破，决定先救凌绛",
+          "evidenceAnchors": ["先把你屋婆娘救出来"],
+          "matchTerms": ["控尸", "凌绛", "救"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "384-core-find-platform",
+          "importance": "CORE",
+          "summary": "三人沿扇骨寻找中心，张哈子念卦诀找到高台",
+          "evidenceAnchors": ["乾卦在手踏东南"],
+          "matchTerms": ["扇骨", "高台", "卦"],
+          "participantGroups": [["张哈子"], ["洛小阳"], ["陈有信"]]
+        },
+        {
+          "id": "384-core-red-coffin",
+          "importance": "CORE",
+          "summary": "高台中央出现红棺，凌绛全身血红被吊，赵子文守在棺旁",
+          "evidenceAnchors": ["反式十三太保落子定"],
+          "matchTerms": ["红棺材", "凌绛", "赵子文"],
+          "participantGroups": [["凌绛"], ["赵子文"], ["洛小阳"], ["张哈子"]]
+        },
+        {
+          "id": "384-core-threat",
+          "importance": "CORE",
+          "summary": "赵子文威胁再前进一步就杀死凌绛，并称凌绛是替洛小阳去死",
+          "evidenceAnchors": ["她马上就会死", "她却傻乎乎的要替你去死"],
+          "matchTerms": ["赵子文", "威胁", "凌绛", "替你去死"],
+          "participantGroups": [["赵子文"], ["凌绛"], ["洛小阳"]]
+        },
+        {
+          "id": "384-scene-urn",
+          "importance": "SCENE",
+          "summary": "洛小阳把刘桑祎的骨灰盒交给陈有信后持刀冲向赵子文",
+          "evidenceAnchors": ["把刘桑祎的骨灰盒扔给陈有信"],
+          "matchTerms": ["骨灰盒", "陈有信", "篾刀"],
+          "participantGroups": [["洛小阳"], ["陈有信"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "384-key-urn",
+          "importance": "KEY",
+          "name": "刘桑祎的骨灰盒",
+          "aliases": ["骨灰盒"]
+        },
+        {
+          "id": "384-key-red-coffin",
+          "importance": "KEY",
+          "name": "红色棺材",
+          "aliases": ["红棺材", "那副红色的棺材"]
+        },
+        {
+          "id": "384-key-bamboo-knife",
+          "importance": "KEY",
+          "name": "篾刀",
+          "aliases": ["那把篾刀"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 420,
+      "title": "第419章 万事不全",
+      "events": [
+        {
+          "id": "420-core-ban-advisor-soul",
+          "importance": "CORE",
+          "summary": "张哈子揭示班导身体里有另一个魂，设局诱她现身后将其困住",
+          "evidenceAnchors": ["你身体里滴另一个魂，就是她滴"],
+          "matchTerms": ["班导", "另一个魂", "设局"],
+          "participantGroups": [["张哈子"], ["班导"], ["洛小阳"]]
+        },
+        {
+          "id": "420-core-open-fails",
+          "importance": "CORE",
+          "summary": "洛小阳尝试开棺失败，班导指出张哈子作为守梦人不会允许他救凌绛",
+          "evidenceAnchors": ["现在的张破虏就是守梦人"],
+          "matchTerms": ["开棺", "守梦人", "凌绛"],
+          "participantGroups": [["班导"], ["洛小阳"], ["张哈子"]]
+        },
+        {
+          "id": "420-core-tombstone-nine",
+          "importance": "CORE",
+          "summary": "张哈子承认用倒立墓碑封棺，并把墓碑砍成九段扔进水坑",
+          "evidenceAnchors": ["我把那块墓碑砍成九段"],
+          "matchTerms": ["墓碑", "九段", "水坑", "封棺"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "420-core-zhang-blind",
+          "importance": "CORE",
+          "summary": "张哈子用“一脚开”踢开棺材，白光爆发后双眼失明",
+          "evidenceAnchors": ["破虏瞎"],
+          "matchTerms": ["一脚开", "棺材", "白光", "瞎"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "420-core-accept-fate",
+          "importance": "CORE",
+          "summary": "地宫坍塌，洛小阳随棺下沉后为救张哈子松手，接受九字命局",
+          "evidenceAnchors": ["我终于接受了九字命局"],
+          "matchTerms": ["地宫", "棺材", "松手", "九字命局"],
+          "participantGroups": [["洛小阳"], ["张哈子"]]
+        },
+        {
+          "id": "420-core-ancestors-war",
+          "importance": "CORE",
+          "summary": "张哈子脱掉二十四双阴鞋召来先人阴魂，向陈先生宣战",
+          "evidenceAnchors": ["廿四阴鞋乱天命", "魑魅魍魉，可敢一战"],
+          "matchTerms": ["阴鞋", "先人", "陈先生", "宣战"],
+          "participantGroups": [["张哈子"], ["陈先生"]]
+        },
+        {
+          "id": "420-core-aftermath",
+          "importance": "CORE",
+          "summary": "半年后张哈子失去匠术成为盲人算命先生，洛小阳经营扎纸店",
+          "evidenceAnchors": ["摸骨算命、在世半仙"],
+          "matchTerms": ["半年", "算命", "扎纸店", "瞎子"],
+          "participantGroups": [["张哈子"], ["洛小阳"]]
+        },
+        {
+          "id": "420-core-bitter-sea",
+          "importance": "CORE",
+          "summary": "洛小阳领悟所谓过海是渡苦海，苦海就是凌绛死、破虏瞎、小阳活",
+          "evidenceAnchors": ["凌绛死、破虏瞎、小阳活"],
+          "matchTerms": ["过海", "苦海", "凌绛", "破虏瞎"],
+          "participantGroups": [["洛小阳"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "420-key-nine-stone",
+          "importance": "KEY",
+          "name": "九段墓碑",
+          "aliases": ["墓碑", "九段"]
+        },
+        {
+          "id": "420-key-yin-shoes",
+          "importance": "KEY",
+          "name": "二十四双阴鞋",
+          "aliases": ["阴鞋", "廿四阴鞋"]
+        },
+        {
+          "id": "420-key-coffin",
+          "importance": "KEY",
+          "name": "红色棺材",
+          "aliases": ["棺材", "那口棺材"]
+        }
+      ]
+    }
+  ]
+}

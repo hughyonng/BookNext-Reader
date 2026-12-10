@@ -19,11 +19,18 @@ object KnowledgeEventRefiner {
         val finishReason: String? = null,
         val failureType: KnowledgeCallFailure = KnowledgeCallFailure.NONE,
         val errorMessage: String? = null,
+        val method: String = "llm",
     )
 
     private val eventRegex = Regex("""(?is)<EVENT(?:\s+([^>]*?))?>(.*?)</EVENT>""")
     private val noEventsRegex = Regex("""(?is)<NO_EVENTS\s*/>""")
     private val attrRegex = Regex("""([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*["']([^"']*)["']""")
+    private val stateChangeMarkers = Regex(
+        """发现|决定|提出|答应|同意|拒绝|分给|交给|送给|赠送|争夺|抢|偷|藏|毁|打|杀|救|投河|婚事|做媒|承认|追究|暴露|身份|明白|认出|怀疑|证明|离开|返回|封锁|调解|责备|冲突|救上岸|昏迷|死亡|受伤|获得|失去|剩余|散会""",
+    )
+    private val microActionStart = Regex(
+        """^(走进|走出|来到|回到|坐下|站起|起身|穿上|脱下|吃饭|喝水|喝酒|看见|望着|说道|问道|回答|笑道|点头|招呼|开门|关门|敲门|打扫|躺着|起床|醒来|送走|拿起|取出|放在|递给|接过|上楼|下楼|上山)""",
+    )
 
     fun messages(
         chapterTitle: String,
@@ -46,6 +53,8 @@ object KnowledgeEventRefiner {
 
             走路、坐下、穿衣、吃饭、寒暄、看人、开门、关灯等微动作不是独立事件。
             同一场景内连续发生的微动作必须合并到真正改变状态的事件中；纯过场直接删除。
+            但不要把多个不同的状态变化压成一个：例如“分配财物”“提出婚事”“答应婚事”“会议结束”
+            是不同事件，应分别保留。不要输出“感到难以置信、神情恍惚、心里难过”等没有触发行动或决定的纯情绪。
             过渡章节可以输出 0 个事件。普通章节软目标最多 $softMax 个，绝对不得超过 16 个。
             被合并事件的 evidence 必须从给定候选中原样选择，不得改写或拼接。
 
@@ -167,7 +176,90 @@ object KnowledgeEventRefiner {
         if (candidates.isEmpty()) {
             return Result(confirmedEmpty = true)
         }
-        val messages = messages(chapter.title, chapterSummary, candidates, softMax)
+        val initialMessages = messages(chapter.title, chapterSummary, candidates, softMax)
+        val first = request(generator, bookTitle, chapter, candidates, initialMessages, attempt, "事件重要性精炼")
+        if (first.failed || first.confirmedEmpty) return first
+        val minimumRecall = if (candidates.size < 6) {
+            1
+        } else {
+            minOf(softMax, maxOf(2, candidates.size / 4))
+        }
+        if (first.events.size >= minimumRecall) return first
+
+        val repairMessages = initialMessages + listOf(
+            ChatMessage("assistant", first.raw),
+            ChatMessage(
+                "user",
+                "上一轮只保留了 ${first.events.size} 个事件，低于本章候选密度的召回底线 $minimumRecall。" +
+                    "请重新输出完整事件列表，补回被遗漏的独立状态变化；不要恢复走路、穿衣、寒暄等微动作，" +
+                    "也不要同时输出旧列表和补充列表。",
+            ),
+        )
+        val repaired = request(
+            generator = generator,
+            bookTitle = bookTitle,
+            chapter = chapter,
+            candidates = candidates,
+            messages = repairMessages,
+            attempt = attempt,
+            passLabel = "事件召回补漏",
+        )
+        if (repaired.failed) return repaired
+        if (repaired.events.size < minimumRecall) {
+            val fallback = heuristicSelect(candidates, softMax)
+            return if (fallback.isNotEmpty()) {
+                Result(
+                    events = fallback,
+                    raw = repaired.raw,
+                    finishReason = repaired.finishReason,
+                    method = "heuristic_fallback",
+                )
+            } else {
+                Result(
+                    events = repaired.events,
+                    failed = true,
+                    raw = repaired.raw,
+                    finishReason = repaired.finishReason,
+                    failureType = KnowledgeCallFailure.EVENT_UNDER_EXTRACTED,
+                    errorMessage = "事件精炼后只有 ${repaired.events.size} 个，低于召回底线 $minimumRecall",
+                )
+            }
+        }
+        return repaired
+    }
+
+    fun heuristicSelect(
+        candidates: List<KnowledgeEvidenceCandidate>,
+        softMax: Int,
+    ): List<KnowledgeEvidenceCandidate> = candidates.mapIndexed { index, event ->
+        val text = event.text.trim()
+        var score = when (event.eventType.lowercase()) {
+            "conflict", "discovery", "state_change" -> 4
+            "dialogue" -> 1
+            "travel" -> -1
+            else -> 0
+        }
+        if (stateChangeMarkers.containsMatchIn(text)) score += 3
+        if (event.participants.size >= 2) score += 1
+        if (microActionStart.containsMatchIn(text) && !stateChangeMarkers.containsMatchIn(text)) {
+            score -= 5
+        }
+        Triple(event, index, score)
+    }.filter { it.third > 0 }
+        .sortedWith(compareByDescending<Triple<KnowledgeEvidenceCandidate, Int, Int>> { it.third }.thenBy { it.second })
+        .take(softMax.coerceIn(1, 16))
+        .sortedBy { it.second }
+        .map { it.first }
+
+    private suspend fun request(
+        generator: TextGenerator,
+        bookTitle: String,
+        chapter: BookChapter,
+        candidates: List<KnowledgeEvidenceCandidate>,
+        messages: List<ChatMessage>,
+        attempt: Int,
+        passLabel: String,
+    ): Result {
         val maxTokens = (candidates.size * 120 + 500)
             .coerceAtLeast(1_200)
             .coerceAtMost(generator.outputTokenLimit.coerceAtLeast(1_200))
@@ -178,7 +270,7 @@ object KnowledgeEventRefiner {
             attempt = attempt,
             messages = messages,
             maxTokens = maxTokens,
-            passLabel = "事件重要性精炼",
+            passLabel = passLabel,
         )
         KnowledgeLiveStatus.start(trace)
         val startedAt = System.nanoTime()

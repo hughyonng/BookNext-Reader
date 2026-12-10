@@ -1,5 +1,8 @@
 package com.booknext.app.ai
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,5 +51,112 @@ class KnowledgeEventRefinerTest {
         assertFalse(result.failed)
         assertTrue(result.confirmedEmpty)
         assertTrue(result.events.isEmpty())
+    }
+
+    @Test
+    fun parsesSingleCandidateSelectionForRecallRepair() {
+        val many = (1..8).map {
+            KnowledgeEvidenceCandidate("第${it}项变化发生", "第${it}项变化发生")
+        }
+        val source = many.joinToString("。") { it.quote } + "。"
+        val raw = """
+            <EVENT_LIST>
+              <EVENT evidence="第1项变化发生" participants="甲">只有一项变化</EVENT>
+            </EVENT_LIST>
+        """.trimIndent()
+        val result = KnowledgeEventRefiner.parse(raw, source, many)
+        assertFalse(result.failed)
+        assertEquals(1, result.events.size)
+    }
+
+    @Test
+    fun underExtractionTriggersOneRecallRepairCall() = runBlocking {
+        val many = (1..8).map {
+            KnowledgeEvidenceCandidate("第${it}项重要变化发生", "第${it}项重要变化发生")
+        }
+        val chapterSource = many.joinToString("。") { it.quote } + "。"
+        val first = """
+            <EVENT_LIST>
+              <EVENT evidence="第1项重要变化发生" participants="甲">第1项变化</EVENT>
+            </EVENT_LIST>
+        """.trimIndent()
+        val repaired = """
+            <EVENT_LIST>
+              <EVENT evidence="第1项重要变化发生" participants="甲">第1项变化</EVENT>
+              <EVENT evidence="第2项重要变化发生" participants="乙">第2项变化</EVENT>
+              <EVENT evidence="第3项重要变化发生" participants="丙">第3项变化</EVENT>
+            </EVENT_LIST>
+        """.trimIndent()
+        val generator = SequenceGenerator(listOf(first, repaired))
+        val result = KnowledgeEventRefiner.refine(
+            generator = generator,
+            bookTitle = "测试书",
+            chapter = BookChapter(0, "第一章", chapterSource),
+            chapterSummary = "本章连续发生多项状态变化。",
+            candidates = many,
+            softMax = 5,
+            attempt = 1,
+        )
+        assertFalse(result.failed)
+        assertEquals(3, result.events.size)
+        assertEquals(2, generator.calls)
+    }
+
+    @Test
+    fun usesDeterministicFallbackWhenRepairStillUnderExtracts() = runBlocking {
+        val many = (1..12).map {
+            KnowledgeEvidenceCandidate(
+                quote = "发现第${it}条重要线索",
+                text = "发现第${it}条重要线索",
+                eventType = "discovery",
+                participants = listOf("甲", "乙"),
+            )
+        }
+        val chapterSource = many.joinToString("。") { it.quote } + "。"
+        val first = """
+            <EVENT_LIST>
+              <EVENT evidence="发现第1条重要线索" participants="甲|乙">发现第1条线索</EVENT>
+            </EVENT_LIST>
+        """.trimIndent()
+        val repaired = """
+            <EVENT_LIST>
+              <EVENT evidence="发现第1条重要线索" participants="甲|乙">发现第1条线索</EVENT>
+              <EVENT evidence="发现第2条重要线索" participants="甲|乙">发现第2条线索</EVENT>
+            </EVENT_LIST>
+        """.trimIndent()
+        val generator = SequenceGenerator(listOf(first, repaired))
+        val result = KnowledgeEventRefiner.refine(
+            generator = generator,
+            bookTitle = "测试书",
+            chapter = BookChapter(0, "第一章", chapterSource),
+            chapterSummary = "本章发现多条线索。",
+            candidates = many,
+            softMax = 5,
+            attempt = 1,
+        )
+        assertFalse(result.failed)
+        assertEquals("heuristic_fallback", result.method)
+        assertEquals(5, result.events.size)
+        assertEquals(2, generator.calls)
+    }
+
+    private class SequenceGenerator(
+        private val responses: List<String>,
+    ) : TextGenerator {
+        var calls = 0
+            private set
+        override val label = "fake"
+        override val cacheTag = "fake"
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            val response = responses[calls.coerceAtMost(responses.lastIndex)]
+            calls++
+            emit(AiChunk.Text(response))
+            emit(AiChunk.Done)
+        }
     }
 }

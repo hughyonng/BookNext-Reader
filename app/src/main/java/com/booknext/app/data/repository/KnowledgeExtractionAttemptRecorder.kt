@@ -216,6 +216,9 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
                     }?.name,
                     startedAt = startedAt,
                     updatedAt = System.currentTimeMillis(),
+                    validationStateOverride = refinement.method.takeIf {
+                        it == "heuristic_fallback"
+                    },
                 ),
             ),
         )

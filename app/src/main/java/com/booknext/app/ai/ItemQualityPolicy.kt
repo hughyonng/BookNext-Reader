@@ -17,8 +17,13 @@ object ItemQualityPolicy {
         "草绿色咔叽", "白底细红花布", "红花衣服", "水胶鞋",
         "布包", "包袱", "小包袱", "讲义夹", "纸封",
         "扁担", "斗笠", "背篼", "煤油", "柴油桶", "油罐", "锄头",
-        "挂面", "机器挂面", "杂糖", "肘子肉", "红苕汤", "井水",
-        "豌豆", "石头", "相片",
+        "挂面", "机器挂面", "杂糖", "肘子肉", "红苕汤", "井水", "向阳花",
+        "豌豆", "石头", "相片", "照片", "皮子", "机器零件", "鞋底", "顶针",
+    )
+    private val genericSuffixes = listOf(
+        "衣服", "裤子", "鞋", "袄", "围巾", "帽子", "布",
+        "汤", "水", "饭", "肉", "糖", "面", "桶", "罐", "包",
+        "筐", "背篼", "斗笠", "锄头", "扁担", "纸封",
     )
 
     fun filter(
@@ -41,7 +46,10 @@ object ItemQualityPolicy {
                     "剑", "刀", "枪", "弓", "杖", "令牌", "玉佩", "印章",
                     "日记本", "笔记", "地图", "药", "钥匙",
                 )
-            if ((normalized in genericItems || item.name.trim() in genericItems) && !eventBound && !properObject) {
+            val generic = normalized in genericItems ||
+                item.name.trim() in genericItems ||
+                normalized.endsWithAny(*genericSuffixes.toTypedArray())
+            if (generic && !eventBound && !properObject) {
                 filtered += item
             } else {
                 kept += item

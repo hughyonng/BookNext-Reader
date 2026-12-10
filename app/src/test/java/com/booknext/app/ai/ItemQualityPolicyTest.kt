@@ -14,11 +14,24 @@ class ItemQualityPolicyTest {
     @Test
     fun filtersObviousEverydayObjectsAfterMerging() {
         val result = ItemQualityPolicy.filter(
-            listOf(item("布包"), item("煤油"), item("斗笠"), item("青灵剑")),
+            listOf(
+                item("布包"),
+                item("煤油"),
+                item("斗笠"),
+                item("鞋底"),
+                item("顶针"),
+                item("小纸封"),
+                item("红苕汤"),
+                item("围红围巾"),
+                item("青灵剑"),
+            ),
             emptyList(),
         )
         assertEquals(listOf("青灵剑"), result.kept.map { it.name })
-        assertEquals(setOf("布包", "煤油", "斗笠"), result.filtered.map { it.name }.toSet())
+        assertEquals(
+            setOf("布包", "煤油", "斗笠", "鞋底", "顶针", "小纸封", "红苕汤", "围红围巾"),
+            result.filtered.map { it.name }.toSet(),
+        )
     }
 
     @Test

@@ -163,7 +163,12 @@ object KnowledgeChunkPrompts {
                 - 不输出 SUMMARY 和 EVENT。
             """.trimIndent()
             KnowledgeLocalPass.EVENTS -> """
-                本轮只提取至少两个有名人物参与的具体事件。
+                本轮只提取改变剧情状态的重要事件。每个事件至少有一个本章原文出现的有名人物参与；
+                单人做出的决定、发现、求助、投河、分财、恢复职务等也可以是重要事件，不要因为只有一个人物就漏掉。
+                - 事件必须至少改变一项：人物关系、人物认知、目标或决定、资源归属、身份地位、身体状态、剧情处境。
+                - 只有动作、对话、情绪或场景转换、但没有产生上述状态变化的，不算事件。
+                - 不要把同一场景拆成走路、坐下、开门、寒暄、穿衣、吃饭等连续微动作。
+                - 普通章节通常保留 3～8 个事件，过渡章节可以有 0～2 个；不要为了凑数输出。
                 - 每个 EVENT 的 evidence 必须是本章原文中 6～40 字的连续短句，逐字复制。
                 - participants 只填写本章原文出现的有名人物，用 | 分隔。
                 - actor/patient 填写原文中出现的人物提及，不能猜代词指代。
@@ -190,7 +195,7 @@ object KnowledgeChunkPrompts {
             """.trimIndent()
             KnowledgeLocalPass.EVENTS -> """
                 <CH id="1">
-                  <EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A|人物B" actor="人物A" patient="人物B" event_type="action">一个具体事件</EVENT>
+                  <EVENT evidence="从本章原文逐字复制的6~40字短句" participants="人物A" actor="人物A" patient="" event_type="state_change">一个改变状态的具体事件</EVENT>
                 </CH>
             """.trimIndent()
         }

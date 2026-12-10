@@ -18,7 +18,8 @@ enum class KnowledgeLocalPass(
     ;
 
     companion object {
-        const val PROMPT_VERSION = 7
+        /** 第 8 版允许单人关键事件，并以状态变化而非参与人数判断事件价值。 */
+        const val PROMPT_VERSION = 8
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }

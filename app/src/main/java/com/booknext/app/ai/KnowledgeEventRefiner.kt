@@ -28,9 +28,6 @@ object KnowledgeEventRefiner {
     private val stateChangeMarkers = Regex(
         """发现|决定|提出|答应|同意|拒绝|分给|交给|送给|赠送|争夺|抢|偷|藏|毁|打|杀|救|投河|婚事|做媒|承认|追究|暴露|身份|明白|认出|怀疑|证明|离开|返回|封锁|调解|责备|冲突|救上岸|昏迷|死亡|受伤|获得|失去|剩余|散会""",
     )
-    private val microActionStart = Regex(
-        """^(走进|走出|来到|回到|坐下|站起|起身|穿上|脱下|吃饭|喝水|喝酒|看见|望着|说道|问道|回答|笑道|点头|招呼|开门|关门|敲门|打扫|躺着|起床|醒来|送走|拿起|取出|放在|递给|接过|上楼|下楼|上山)""",
-    )
 
     fun messages(
         chapterTitle: String,
@@ -241,7 +238,7 @@ object KnowledgeEventRefiner {
         }
         if (stateChangeMarkers.containsMatchIn(text)) score += 3
         if (event.participants.size >= 2) score += 1
-        if (microActionStart.containsMatchIn(text) && !stateChangeMarkers.containsMatchIn(text)) {
+        if (KnowledgeGoldenEvaluation.isLikelyMicroAction(text, event.participants)) {
             score -= 5
         }
         Triple(event, index, score)

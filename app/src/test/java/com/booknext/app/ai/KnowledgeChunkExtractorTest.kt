@@ -66,7 +66,7 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
-    fun invalidEventIsDroppedWithoutDiscardingValidChapter() = kotlinx.coroutines.runBlocking {
+    fun invalidOnlyEventStaysPendingWithoutDiscardingValidEntities() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="0">
               <SUMMARY>林风拜入青云宗。</SUMMARY>
@@ -82,14 +82,62 @@ class KnowledgeChunkExtractorTest {
             chapters = listOf(BookChapter(0, "第一章", "林风拜入青云宗，成为外门弟子。")),
             includeBlockSummary = false,
         )
-        assertFalse(result.failed)
-        assertEquals("success_with_drops", result.resultCategory)
+        assertTrue(result.failed)
+        assertEquals("evidence_mismatch", result.resultCategory)
+        assertEquals(KnowledgeCallFailure.EVIDENCE_MISMATCH, result.failureType)
         assertTrue(result.draft?.chapters?.single()?.events.isNullOrEmpty())
+        assertEquals(KnowledgeExtractionCompletion.PARTIAL, result.eventStates[0])
         assertEquals("林风", result.draft?.chapters?.single()?.characters?.single()?.name)
     }
 
     @Test
-    fun tooShortEventEvidenceIsDropped() = kotlinx.coroutines.runBlocking {
+    fun nearVerbatimEventEvidenceIsRepairedToSourceQuote() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="0">
+              <SUMMARY>许秀云拒绝离开葫芦坝。</SUMMARY>
+              <EVENT evidence="许秀云不愿意离开这葫芦坝">许秀云拒绝离开葫芦坝</EVENT>
+            </CH>
+        """.trimIndent()
+        val source = "许秀云擦干眼泪，对三姐说，我实实地不愿意离开这葫芦坝。"
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", source)),
+            includeBlockSummary = false,
+        )
+        val event = result.draft?.chapters?.single()?.events?.single()
+        assertFalse(result.failed)
+        assertTrue(event?.quote?.endsWith("不愿意离开这葫芦坝") == true)
+        assertTrue(source.contains(event?.quote.orEmpty()))
+        assertTrue((event?.charEnd ?: 0L) > (event?.charStart ?: 0L))
+    }
+
+    @Test
+    fun invalidEventsCannotHideBehindNoEventsMarker() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="0">
+              <SUMMARY>本章发生关键变化。</SUMMARY>
+              <EVENT evidence="完全不存在的证据句子">模型编造的事件</EVENT>
+              <NO_EVENTS/>
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", "林风拜入青云宗，成为外门弟子。")),
+            includeBlockSummary = false,
+        )
+        assertEquals("evidence_mismatch", result.resultCategory)
+        assertEquals(KnowledgeCallFailure.EVIDENCE_MISMATCH, result.failureType)
+        assertEquals(KnowledgeExtractionCompletion.PARTIAL, result.eventStates[0])
+        assertEquals(setOf(0), result.failedChapterIds)
+        assertFalse(result.draft?.chapters?.single()?.eventsConfirmedEmpty == true)
+    }
+
+    @Test
+    fun tooShortOnlyEventEvidenceStaysPendingForFocusedRepair() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="0">
               <SUMMARY>林风拜入青云宗。</SUMMARY>
@@ -104,8 +152,9 @@ class KnowledgeChunkExtractorTest {
             chapters = listOf(BookChapter(0, "第一章", "林风拜入青云宗，成为外门弟子。")),
             includeBlockSummary = false,
         )
-        assertFalse(result.failed)
-        assertEquals("success_with_drops", result.resultCategory)
+        assertTrue(result.failed)
+        assertEquals("evidence_mismatch", result.resultCategory)
+        assertEquals(KnowledgeExtractionCompletion.PARTIAL, result.eventStates[0])
         assertTrue(result.draft?.chapters?.single()?.events.isNullOrEmpty())
     }
 

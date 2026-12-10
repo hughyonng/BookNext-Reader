@@ -547,8 +547,10 @@ object KnowledgeChunkExtractor {
         val summaryFailures = LinkedHashSet<Int>()
         var droppedEventCount = 0
         var droppedEntityCount = 0
+        val chaptersWithAllEventEvidenceDropped = LinkedHashSet<Int>()
         val sanitizedChapters = draft.chapters.map { chapter ->
             val source = chapters.firstOrNull { it.index == chapter.chapterIndex }?.text.orEmpty()
+            val hadEventTags = chapter.events.isNotEmpty()
             val summary = if (localModel) KnowledgeSummaryPolicy.sanitize(chapter.summary) else chapter.summary
             val summaryRequired = localPass == null || localPass == KnowledgeLocalPass.SUMMARY_AND_CHARACTERS
             val summaryOk = !summaryRequired || summary.isNotBlank()
@@ -557,7 +559,7 @@ object KnowledgeChunkExtractor {
                 droppedIssues += "章节 ${chapter.chapterIndex} 的 SUMMARY 为空"
             }
             val validEvents = chapter.events.mapNotNull {
-                val located = KnowledgeEvidenceMatcher.verifyStrict(source, it.quote)
+                val located = KnowledgeEvidenceMatcher.verifyEventEvidence(source, it.quote)
                 if (!located.found) {
                     droppedEventCount++
                     droppedIssues += evidenceIssue(chapter.chapterIndex, "EVENT", it.quote)
@@ -574,6 +576,9 @@ object KnowledgeChunkExtractor {
                         charEnd = located.end.toLong(),
                     )
                 }
+            }
+            if (hadEventTags && validEvents.isEmpty()) {
+                chaptersWithAllEventEvidenceDropped += chapter.chapterIndex
             }
             fun validNamed(values: List<KnowledgeNamedDraft>, type: String): List<KnowledgeNamedDraft> =
                 values.mapNotNull {
@@ -626,6 +631,7 @@ object KnowledgeChunkExtractor {
                 summary = summary,
                 summaryEvidence = "",
                 events = validEvents,
+                eventsConfirmedEmpty = chapter.eventsConfirmedEmpty && !hadEventTags,
                 characters = validNamed(chapter.characters, "PERSON"),
                 places = validNamed(chapter.places, "PLACE"),
                 factions = validNamed(chapter.factions, "FACTION"),
@@ -677,8 +683,12 @@ object KnowledgeChunkExtractor {
         } else {
             emptySet()
         }
-        blockingIssues += eventPendingChapterIds.map {
-            "章节 $it 未输出 EVENT 或 NO_EVENTS"
+        blockingIssues += eventPendingChapterIds.map { chapterIndex ->
+            if (chapterIndex in chaptersWithAllEventEvidenceDropped) {
+                "章节 $chapterIndex 的事件证据全部无法回填原文"
+            } else {
+                "章节 $chapterIndex 未输出 EVENT 或 NO_EVENTS"
+            }
         }
         blockingIssues += overdenseChapterIds.map {
             "章节 $it 事件候选超过密度上限 16"
@@ -695,6 +705,7 @@ object KnowledgeChunkExtractor {
             formatMismatch -> "no_ch"
             missingIds.isNotEmpty() -> "chapter_set_mismatch"
             summaryFailures.isNotEmpty() -> "parse_error"
+            chaptersWithAllEventEvidenceDropped.isNotEmpty() -> "evidence_mismatch"
             eventPendingChapterIds.isNotEmpty() -> "parse_error"
             overdenseChapterIds.isNotEmpty() -> "event_overdense"
             nonBlockingIssues.isNotEmpty() -> "success_with_drops"

@@ -140,6 +140,25 @@ class KnowledgeEventRefinerTest {
         assertEquals(2, generator.calls)
     }
 
+    @Test
+    fun heuristicRecognizesMicroActionsAfterParticipantPrefix() {
+        val candidates = listOf(
+            KnowledgeEvidenceCandidate(
+                quote = "许琴进入会议室",
+                text = "许琴进入会议室",
+                participants = listOf("许琴"),
+            ),
+            KnowledgeEvidenceCandidate(
+                quote = "许秀云拒绝郑百如复婚",
+                text = "许秀云拒绝郑百如复婚",
+                participants = listOf("许秀云", "郑百如"),
+                eventType = "state_change",
+            ),
+        )
+        val selected = KnowledgeEventRefiner.heuristicSelect(candidates, softMax = 1)
+        assertEquals(listOf("许秀云拒绝郑百如复婚"), selected.map { it.text })
+    }
+
     private class SequenceGenerator(
         private val responses: List<String>,
     ) : TextGenerator {

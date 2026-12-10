@@ -174,6 +174,9 @@ class KnowledgeChunkPromptsTest {
         assertTrue(second.contains("上一轮已提取的主要人物：林风"))
         assertFalse(second.contains("<EVENT evidence="))
         assertTrue(third.contains("<EVENT evidence="))
+        assertTrue(third.contains("至少有一个本章原文出现的有名人物参与"))
+        assertTrue(third.contains("人物关系、人物认知、目标或决定"))
+        assertTrue(third.contains("单人做出的决定"))
         assertFalse(third.contains("<SUMMARY>"))
     }
 }

@@ -289,7 +289,7 @@ object KnowledgeChunkExtractor {
         knownCharacters: List<String>,
     ): Result {
         val segmentResults = plan.segments.map { segment ->
-            extractOnce(
+            val extracted = extractOnce(
                 generator = generator,
                 title = title,
                 author = author,
@@ -299,6 +299,14 @@ object KnowledgeChunkExtractor {
                 forceEvents = forceEvents,
                 localPass = localPass,
                 knownCharacters = knownCharacters,
+            )
+            repairSegmentEventAspect(
+                generator = generator,
+                title = title,
+                author = author,
+                chapter = segment,
+                attempt = attempt,
+                result = extracted,
             )
         }
         val drafts = segmentResults.mapNotNull { result ->
@@ -405,6 +413,51 @@ object KnowledgeChunkExtractor {
                 emptyMap()
             },
         )
+    }
+
+    private suspend fun repairSegmentEventAspect(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapter: BookChapter,
+        attempt: Int,
+        result: Result,
+    ): Result {
+        val eventPartial = result.eventStates[chapter.index] == KnowledgeExtractionCompletion.PARTIAL
+        val chapterPartial = result.chapterStates[chapter.index]?.status == KnowledgeExtractionCompletion.PARTIAL
+        if (!result.failed || !eventPartial || !chapterPartial) return result
+        val presence = runCatching {
+            confirmEventPresence(
+                generator = generator,
+                title = title,
+                author = author,
+                chapter = chapter,
+                attempt = attempt,
+            )
+        }.getOrNull() ?: return result
+        return when (presence.status) {
+            EventPresence.NONE ->
+                KnowledgeEventConfirmationPolicy.applyNoEvents(result, chapter.index)
+            EventPresence.PRESENT -> {
+                val candidates = runCatching {
+                    extractEventCandidates(
+                        generator = generator,
+                        title = title,
+                        author = author,
+                        chapter = chapter,
+                        attempt = attempt,
+                    )
+                }.getOrNull() ?: return result
+                when {
+                    candidates.events.isNotEmpty() ->
+                        KnowledgeEventConfirmationPolicy.applyEvents(result, chapter.index, candidates.events)
+                    candidates.confirmedEmpty ->
+                        KnowledgeEventConfirmationPolicy.applyNoEvents(result, chapter.index)
+                    else -> result
+                }
+            }
+            EventPresence.UNKNOWN -> result
+        }
     }
 
     suspend fun confirmEventPresence(

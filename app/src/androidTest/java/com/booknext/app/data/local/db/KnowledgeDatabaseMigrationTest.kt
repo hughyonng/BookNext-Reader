@@ -206,11 +206,51 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate20To21AddsEventCompletenessToChapterStatus() {
+        helper.createDatabase(TEST_DB_20_21, 20).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_20_21,
+            21,
+            true,
+            AppDatabase.MIGRATION_20_21,
+        )
+        db.execSQL(
+            "INSERT INTO chapter_knowledge_status " +
+                "(bookId, chapterIndex, promptVersion, schemaVersion, model, summaryStatus, " +
+                "characterStatus, attemptCount, lastError, updatedAt, eventStatus) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1",
+                0,
+                1,
+                1,
+                "model",
+                "done",
+                "done",
+                1,
+                null,
+                1L,
+                "empty_confirmed",
+            ),
+        )
+        val eventStatus = db.query(
+            "SELECT eventStatus FROM chapter_knowledge_status WHERE bookId=? AND chapterIndex=?",
+            arrayOf<Any?>("book-1", 0),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getString(0)
+        }
+        assertEquals("empty_confirmed", eventStatus)
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
         const val TEST_DB_17_18 = "knowledge-migration-test-17-18"
         const val TEST_DB_18_19 = "knowledge-migration-test-18-19"
         const val TEST_DB_19_20 = "knowledge-migration-test-19-20"
+        const val TEST_DB_20_21 = "knowledge-migration-test-20-21"
     }
 }

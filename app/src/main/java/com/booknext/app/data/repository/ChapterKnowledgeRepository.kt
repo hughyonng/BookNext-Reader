@@ -74,6 +74,7 @@ class ChapterKnowledgeRepository @Inject constructor(
         promptVersion: Int = ChapterExtractor.PROMPT_VERSION,
         schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION,
         countAttempt: Boolean = true,
+        eventStatus: String = ChapterKnowledgeStatus.LEGACY_UNKNOWN,
     ) {
         if (bookId.isBlank()) return
         if (extraction.summary.isNotBlank()) {
@@ -104,6 +105,7 @@ class ChapterKnowledgeRepository @Inject constructor(
             attemptCount = prevAttempts + if (countAttempt) 1 else 0,
             lastError = null,
             updatedAt = System.currentTimeMillis(),
+            eventStatus = eventStatus,
         )))
         revisionDao.bump(bookId)
     }
@@ -113,19 +115,32 @@ class ChapterKnowledgeRepository @Inject constructor(
      * （见 [ChapterExtractor] 类注释），不动已有的摘要/人物数据，只记尝试次数和错误信息，供调度器
      * 判断是否到了重试上限、供界面显示"第 N 章失败"。
      */
-    suspend fun recordChapterFailure(bookId: String, chapterIndex: Int, model: String, errorMessage: String?, promptVersion: Int = ChapterExtractor.PROMPT_VERSION, schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION) {
+    suspend fun recordChapterFailure(
+        bookId: String,
+        chapterIndex: Int,
+        model: String,
+        errorMessage: String?,
+        promptVersion: Int = ChapterExtractor.PROMPT_VERSION,
+        schemaVersion: Int = ChapterExtractor.SCHEMA_VERSION,
+        eventStatus: String = ChapterKnowledgeStatus.LEGACY_UNKNOWN,
+    ) {
         if (bookId.isBlank()) return
         val prevAttempts = statusDao.forChapter(bookId, chapterIndex)?.attemptCount ?: 0
         statusDao.upsertAll(listOf(ChapterKnowledgeStatusEntity(
             bookId = bookId, chapterIndex = chapterIndex, promptVersion = promptVersion, schemaVersion = schemaVersion,
             model = model, summaryStatus = ChapterKnowledgeStatus.FAILED, characterStatus = ChapterKnowledgeStatus.FAILED,
             attemptCount = prevAttempts + 1, lastError = errorMessage, updatedAt = System.currentTimeMillis(),
+            eventStatus = eventStatus,
         )))
     }
 
     suspend fun statusFor(bookId: String, chapterIndex: Int) = statusDao.forChapter(bookId, chapterIndex)
 
     suspend fun statusesFor(bookId: String) = statusDao.forBook(bookId)
+
+    /** 旧版零事件章节中，尚未得到 EVENT 或 NO_EVENTS 明确确认的章节。 */
+    suspend fun zeroEventChaptersNeedingConfirmation(bookId: String): Set<Int> =
+        statusDao.zeroEventChaptersNeedingConfirmation(bookId).toSet()
 
     /** 这一章是不是真的完成了（版本号匹配、摘要和人物都不是 pending/failed）——调度器据此判断要不要跳过，
      * 不再只看 `chapter_summaries` 有没有一行 */

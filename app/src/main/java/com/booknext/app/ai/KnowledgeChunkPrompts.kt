@@ -28,6 +28,7 @@ data class KnowledgeChapterDraft(
     val places: List<KnowledgeNamedDraft>,
     val factions: List<KnowledgeNamedDraft>,
     val items: List<KnowledgeNamedDraft>,
+    val eventsConfirmedEmpty: Boolean = false,
 )
 
 data class KnowledgeNamedDraft(
@@ -52,8 +53,8 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 2
-    const val SCHEMA_VERSION = 2
+    const val PROMPT_VERSION = 3
+    const val SCHEMA_VERSION = 3
 
     private val chapterRegex = Regex(
         """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
@@ -61,6 +62,7 @@ object KnowledgeChunkPrompts {
     private val blockSummaryRegex = Regex("""(?is)<BLOCK_SUMMARY>(.*?)</BLOCK_SUMMARY>""")
     private val summaryRegex = Regex("""(?is)<SUMMARY(?:\s+[^>]*)?>(.*?)</SUMMARY>""")
     private val eventRegex = Regex("""(?is)<EVENT(?:\s+[^>]*)?>(.*?)</EVENT>""")
+    private val noEventsRegex = Regex("""(?is)<NO_EVENTS\s*/>""")
     private val namedRegex = Regex("""(?is)<(CHAR|PLACE|FACTION|ITEM)\s+([^>]*?)/?>""")
     private val attrRegex = Regex("""([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*["']([^"']*)["']""")
 
@@ -78,6 +80,7 @@ object KnowledgeChunkPrompts {
              每个事件必须提供一个 evidence 属性，值必须是所属章节原文中 6～40 字的连续短句，
             必须逐字复制，不得改写、拼接、概括或使用省略号；无法逐字复制时不要输出该事件。
              actor/patient 填原文中出现的人物提及，event_type 填 action/dialogue/conflict/travel/discovery/state_change。
+            如果本章确实没有具体事件，必须在对应 CH 内输出 <NO_EVENTS/>；有有效 EVENT 时不要输出该标记。
             """.trimIndent() else """
             本轮是本地基础知识首轮：不要输出 EVENT，等后续按需补齐事件。
             CHAR 只输出有具体姓名的单个人物，不输出“王子、王后、骑士、猎户、顾主、老汉、姑娘”等身份或泛称。
@@ -116,7 +119,7 @@ object KnowledgeChunkPrompts {
                   <ITEM name="物品" note="作用" type="explicit" confidence="high"/>
                 </CH>
                 每个 SOURCE id 必须且只能输出一个 CH；不得缺章、不得重复、不得改变 id 顺序。
-                没有某类内容就不输出该类标签。${if (includeEvents) "只有 EVENT 需要原创文证据；" else ""}不要输出“原文短句”、省略号或跨章引用。
+                没有某类内容就不输出该类标签。${if (includeEvents) "事件确实为零时必须输出 <NO_EVENTS/>；只有 EVENT 需要原创文证据；" else ""}不要输出“原文短句”、省略号或跨章引用。
                 如果某个实体或事件无法确认确实是原文内容，宁可不输出，也不要猜测。
                 """.trimIndent(),
             )
@@ -155,6 +158,7 @@ object KnowledgeChunkPrompts {
                 - participants 只填写本章原文出现的有名人物，用 | 分隔。
                 - actor/patient 填写原文中出现的人物提及，不能猜代词指代。
                 - event_type 只能是 action/dialogue/conflict/travel/discovery/state_change。
+                - 本章确实没有任何符合条件的事件时，输出 <NO_EVENTS/>；不要省略该标记。
                 - evidence 不得改写、拼接、概括或使用省略号；无法逐字复制就不要输出。
                 - 不输出 SUMMARY、CHAR、PLACE、FACTION 和 ITEM。
             """.trimIndent()
@@ -231,6 +235,7 @@ object KnowledgeChunkPrompts {
             val summary = summaryRegex.find(body)?.groupValues?.get(1)?.stripTags()?.trim().orEmpty()
             val summaryEvidence = summaryRegex.find(body)?.value?.let(::attrs)?.get("evidence").orEmpty()
             if (summary.isBlank()) issues += "章节 $id 缺少 SUMMARY"
+            val eventsConfirmedEmpty = noEventsRegex.containsMatchIn(body)
             val events = eventRegex.findAll(body).mapNotNull { m ->
                 val quote = attrs(m.value)["evidence"].orEmpty()
                 val text = m.groupValues[1].stripTags().trim()
@@ -284,6 +289,7 @@ object KnowledgeChunkPrompts {
                 places = named.filter { it.first == "PLACE" }.map { it.second },
                 factions = named.filter { it.first == "FACTION" }.map { it.second },
                 items = named.filter { it.first == "ITEM" }.map { it.second },
+                eventsConfirmedEmpty = eventsConfirmedEmpty,
             )
         }
         val actual = parsed.keys.sorted()

@@ -32,6 +32,9 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
         val updatedAt = System.currentTimeMillis()
         val rows = chapters.map { chapter ->
             val state = result.chapterStates[chapter.index] ?: fallbackState(result)
+            val status = result.eventStates[chapter.index] ?: state.status
+            val countsAsComplete = status == KnowledgeExtractionCompletion.COMPLETE ||
+                status == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
             row(
                 bookId = bookId,
                 chapter = chapter,
@@ -41,9 +44,9 @@ class KnowledgeExtractionAttemptRecorder @Inject constructor(
                 passIndex = passIndex,
                 promptVersion = promptVersion,
                 schemaVersion = schemaVersion,
-                status = state.status,
+                status = status,
                 finishReason = result.finishReason,
-                errorCode = if (state.countsAsComplete) {
+                errorCode = if (countsAsComplete) {
                     null
                 } else {
                     result.failureType.takeUnless { it == KnowledgeCallFailure.NONE }?.name

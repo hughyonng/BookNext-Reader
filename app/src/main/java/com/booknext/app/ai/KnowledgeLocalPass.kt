@@ -18,7 +18,7 @@ enum class KnowledgeLocalPass(
     ;
 
     companion object {
-        const val PROMPT_VERSION = 3
+        const val PROMPT_VERSION = 4
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }
@@ -34,15 +34,17 @@ object KnowledgeLocalPassMerger {
             "合并结果必须属于同一章"
         }
         val summaries = ordered.map { it.summary.trim() }.filter { it.isNotBlank() }
+        val mergedEvents = mergeEvents(ordered.flatMap { it.events })
         return KnowledgeChapterDraft(
             chapterIndex = chapterIndex,
             summary = summaries.firstOrNull().orEmpty(),
             summaryEvidence = "",
-            events = mergeEvents(ordered.flatMap { it.events }),
+            events = mergedEvents,
             characters = mergeNamed(ordered.flatMap { it.characters }, "PERSON"),
             places = mergeNamed(ordered.flatMap { it.places }, "PLACE"),
             factions = mergeNamed(ordered.flatMap { it.factions }, "FACTION"),
             items = mergeNamed(ordered.flatMap { it.items }, "ITEM"),
+            eventsConfirmedEmpty = mergedEvents.isEmpty() && ordered.any { it.eventsConfirmedEmpty },
         )
     }
 

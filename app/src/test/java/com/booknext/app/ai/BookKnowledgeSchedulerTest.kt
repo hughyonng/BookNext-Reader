@@ -79,6 +79,12 @@ private class FakeChapterKnowledgeStatusDao : ChapterKnowledgeStatusDao {
     }
     override suspend fun forBook(bookId: String) = rows.values.filter { it.bookId == bookId }.sortedBy { it.chapterIndex }
     override suspend fun forChapter(bookId: String, chapterIndex: Int) = rows[bookId to chapterIndex]
+    override suspend fun zeroEventChaptersNeedingConfirmation(bookId: String) =
+        rows.values.filter {
+            it.bookId == bookId &&
+                it.summaryStatus == "done" &&
+                it.eventStatus in setOf("legacy_unknown", "failed")
+        }.map { it.chapterIndex }
     override suspend fun clearChapter(bookId: String, chapterIndex: Int) { rows.remove(bookId to chapterIndex) }
     override suspend fun clearBook(bookId: String) { rows.keys.filter { it.first == bookId }.toList().forEach { rows.remove(it) } }
 }

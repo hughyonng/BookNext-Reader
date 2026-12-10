@@ -21,6 +21,7 @@ object KnowledgeChunkExtractor {
         val droppedEntities: Int = 0,
         val finishReason: String? = null,
         val chapterStates: Map<Int, KnowledgeChapterExtractionState> = emptyMap(),
+        val eventStates: Map<Int, KnowledgeExtractionCompletion> = emptyMap(),
     ) {
         val completeChapterIds: Set<Int>
             get() = chapterStates.filterValues { it.countsAsComplete }.keys
@@ -45,6 +46,7 @@ object KnowledgeChunkExtractor {
             return Result(null, failed = true, errorMessage = "本地分遍抽取每次必须只处理一章")
         }
         val basicLocal = generator.isLocal && !forceEvents
+        val eventsRequired = localPass == KnowledgeLocalPass.EVENTS || (localPass == null && !basicLocal)
         val messages = if (localPass != null) {
             KnowledgeChunkPrompts.localPassMessages(
                 title = title,
@@ -129,6 +131,7 @@ object KnowledgeChunkExtractor {
                     localModel = generator.isLocal,
                     localPass = localPass,
                     finishReason = trace.finishReason,
+                    eventsRequired = eventsRequired,
                 )
                 droppedEventsForLog = parsed.droppedEvents
                 droppedEntitiesForLog = parsed.droppedEntities
@@ -189,6 +192,7 @@ object KnowledgeChunkExtractor {
                 localModel = generator.isLocal,
                 localPass = localPass,
                 finishReason = trace.finishReason,
+                eventsRequired = eventsRequired,
             )
             droppedEventsForLog = parsed.droppedEvents
             droppedEntitiesForLog = parsed.droppedEntities
@@ -226,6 +230,7 @@ object KnowledgeChunkExtractor {
         localModel: Boolean,
         localPass: KnowledgeLocalPass?,
         finishReason: String?,
+        eventsRequired: Boolean,
     ): Result {
         val truncated = finishReason.equals("length", ignoreCase = true)
         val formatMismatch = raw.isNotBlank() && !chTag.containsMatchIn(raw)
@@ -328,6 +333,17 @@ object KnowledgeChunkExtractor {
             null
         }
         if (truncated) blockingIssues += "模型输出被 max_tokens 截断"
+        val eventPendingChapterIds = if (eventsRequired) {
+            sanitizedChapters
+                .filter { it.events.isEmpty() && !it.eventsConfirmedEmpty }
+                .map { it.chapterIndex }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        blockingIssues += eventPendingChapterIds.map {
+            "章节 $it 未输出 EVENT 或 NO_EVENTS"
+        }
         val nonBlockingIssues = (draft.issues + droppedIssues)
             .filterNot { it.contains("章节集合不一致") || it.contains("重复输出") }
             .filterNot {
@@ -340,6 +356,7 @@ object KnowledgeChunkExtractor {
             truncated -> "output_truncated"
             missingIds.isNotEmpty() -> "chapter_set_mismatch"
             summaryFailures.isNotEmpty() -> "parse_error"
+            eventPendingChapterIds.isNotEmpty() -> "parse_error"
             nonBlockingIssues.isNotEmpty() -> "success_with_drops"
             else -> "success"
         }
@@ -352,6 +369,7 @@ object KnowledgeChunkExtractor {
         ) {
             failedChapterIds += truncatedTailChapter
         }
+        failedChapterIds += eventPendingChapterIds.filterNot { it in invalidChapterIds }
         val chapterStates = chapters.associate { chapter ->
             val status = when {
                 chapter.index in invalidChapterIds -> KnowledgeExtractionCompletion.INVALID
@@ -362,6 +380,17 @@ object KnowledgeChunkExtractor {
                 status = status,
                 issues = allIssues.filter { issue -> issue.contains("章节 ${chapter.index}") },
             )
+        }
+        val eventStates = if (!eventsRequired) {
+            emptyMap()
+        } else {
+            sanitizedChapters.associate { chapter ->
+                chapter.chapterIndex to when {
+                    chapter.events.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
+                    chapter.eventsConfirmedEmpty -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+                    else -> KnowledgeExtractionCompletion.PARTIAL
+                }
+            }
         }
         return Result(
             draft = draft.copy(chapters = sanitizedChapters, issues = allIssues),
@@ -376,6 +405,7 @@ object KnowledgeChunkExtractor {
             droppedEntities = droppedEntityCount,
             finishReason = finishReason,
             chapterStates = chapterStates,
+            eventStates = eventStates,
         )
     }
 
@@ -391,6 +421,7 @@ object KnowledgeChunkExtractor {
         localModel = true,
         localPass = pass,
         finishReason = null,
+        eventsRequired = pass == KnowledgeLocalPass.EVENTS,
     ).let { it.copy(raw = raw) }
 
     private fun evidenceIssue(chapterIndex: Int, label: String, quote: String): String =

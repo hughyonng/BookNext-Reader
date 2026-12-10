@@ -469,6 +469,12 @@ class BookKnowledgeScheduler @Inject constructor(
             ingestion?.coveredChapterIndices(bookId, coverageTarget)
                 ?: repository.completedChapterIndices(bookId)
             ).filterTo(mutableSetOf()) { it in knowledgeChapterIndices }
+        val zeroEventPending = if (coverageTarget == KnowledgeCoverageTarget.FULL_V2) {
+            repository.zeroEventChaptersNeedingConfirmation(bookId)
+                .filterTo(mutableSetOf()) { it in knowledgeChapterIndices }
+        } else {
+            mutableSetOf()
+        }
         var failedCount = 0
         var lastErrorMessage: String? = null
         updateProgress(bookId) {
@@ -521,7 +527,8 @@ class BookKnowledgeScheduler @Inject constructor(
                     lastErrorMessage = "缺少章节数据：${KnowledgeProgressFormat.formatRanges(absent)}"
                 }
                 val pending = block.chapters.filter {
-                    val unfinished = it.index !in alreadyDone
+                    val needsEventConfirmation = it.index in zeroEventPending
+                    val unfinished = it.index !in alreadyDone || needsEventConfirmation
                     val attempts = repository.statusFor(bookId, it.index)?.attemptCount ?: 0
                     unfinished && (manual || attempts < KnowledgeRetryPolicy.MAX_CHAPTER_ATTEMPTS)
                 }
@@ -555,6 +562,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 )
                 if (!isCurrent()) return
                 alreadyDone += result.done
+                zeroEventPending -= result.done
                 val unaccounted = pending.map { it.index }.toSet() - result.done - result.failed
                 val stillFailed = result.failed + unaccounted
                 val batchError = buildList {

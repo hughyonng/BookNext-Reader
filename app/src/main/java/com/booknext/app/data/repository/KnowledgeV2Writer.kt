@@ -11,6 +11,7 @@ import com.booknext.app.ai.KnowledgeNamePolicy
 import com.booknext.app.data.local.db.CanonicalEntityEntity
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterEntityMentionEntity
+import com.booknext.app.data.local.db.ChapterKnowledgeStatus
 import com.booknext.app.data.local.db.EntityAliasEntity
 import com.booknext.app.data.local.db.EntityMentionStatus
 import com.booknext.app.data.local.db.EntitySuspectedLinkEntity
@@ -126,7 +127,18 @@ class KnowledgeV2Writer @Inject constructor(
                 factions = chapterDraft.factions.map { it.name },
                 items = chapterDraft.items.map { ExtractPrompts.NamedNote(it.name, it.note) },
             )
-            legacy.saveExtraction(bookId, chapterDraft.chapterIndex, oldExtraction, model)
+            val eventStatus = when {
+                chapterDraft.events.isNotEmpty() -> ChapterKnowledgeStatus.DONE
+                chapterDraft.eventsConfirmedEmpty -> ChapterKnowledgeStatus.EMPTY_CONFIRMED
+                else -> ChapterKnowledgeStatus.LEGACY_UNKNOWN
+            }
+            legacy.saveExtraction(
+                bookId,
+                chapterDraft.chapterIndex,
+                oldExtraction,
+                model,
+                eventStatus = eventStatus,
+            )
 
             facts += KnowledgeFactEntity(
                 factId = stableId("fact-summary", bookId, chapter.stableChapterId),

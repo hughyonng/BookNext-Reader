@@ -71,6 +71,7 @@ class KnowledgeChunkExtractorTest {
             <CH id="0">
               <SUMMARY>林风拜入青云宗。</SUMMARY>
               <EVENT evidence="林风成为掌门">模型编造的事件</EVENT>
+              <NO_EVENTS/>
               <CHAR name="林风"/>
             </CH>
         """.trimIndent()
@@ -93,6 +94,7 @@ class KnowledgeChunkExtractorTest {
             <CH id="0">
               <SUMMARY>林风拜入青云宗。</SUMMARY>
               <EVENT evidence="林风">太短的事件证据</EVENT>
+              <NO_EVENTS/>
             </CH>
         """.trimIndent()
         val result = KnowledgeChunkExtractor.extract(
@@ -112,9 +114,11 @@ class KnowledgeChunkExtractorTest {
         val raw = """
             <CH id="1">
               <SUMMARY>第一章摘要完整。</SUMMARY>
+              <NO_EVENTS/>
             </CH>
             <CH id="2">
               <SUMMARY>第二章可能在输出边界被截断。</SUMMARY>
+              <NO_EVENTS/>
         """.trimIndent()
         val result = KnowledgeChunkExtractor.extract(
             generator = FakeGenerator(raw, finishReason = "length"),
@@ -140,6 +144,7 @@ class KnowledgeChunkExtractorTest {
         val raw = """
             <CH id="1">
               <SUMMARY>第一章已经完整闭合。</SUMMARY>
+              <NO_EVENTS/>
             </CH>
         """.trimIndent()
         val result = KnowledgeChunkExtractor.extract(
@@ -182,6 +187,45 @@ class KnowledgeChunkExtractorTest {
         assertEquals("DIALOGUE", event?.eventType)
         assertEquals("INFERRED", event?.knowledgeType)
         assertEquals("MEDIUM", event?.confidence)
+    }
+
+    @Test
+    fun missingEventMarkerMakesEventAspectPartial() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="0">
+              <SUMMARY>本章只有人物对话。</SUMMARY>
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", "两个人简单交谈。")),
+            includeBlockSummary = false,
+        )
+        assertEquals(KnowledgeExtractionCompletion.PARTIAL, result.eventStates[0])
+        assertTrue(result.failed)
+        assertTrue(result.errorMessage.orEmpty().contains("NO_EVENTS"))
+    }
+
+    @Test
+    fun noEventsMarkerConfirmsEmptyEventAspect() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="0">
+              <SUMMARY>本章交代环境。</SUMMARY>
+              <NO_EVENTS/>
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", "清晨的村庄很安静。")),
+            includeBlockSummary = false,
+        )
+        assertEquals(KnowledgeExtractionCompletion.EMPTY_CONFIRMED, result.eventStates[0])
+        assertTrue(result.chapterStates[0]?.countsAsComplete == true)
+        assertFalse(result.failed)
     }
 
     private class FakeGenerator(

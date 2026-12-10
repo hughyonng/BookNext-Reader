@@ -37,7 +37,7 @@ import androidx.room.RoomDatabase
         KnowledgeExtractionAttemptEntity::class,
         ChapterSourceMetaEntity::class,
     ],
-    version = 20,
+    version = 21,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -273,6 +273,16 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_participants_eventId_entityId` " +
                         "ON `event_participants` (`eventId`, `entityId`)",
+                )
+            }
+        }
+
+        /** v21：记录每章事件完成度，支持只补抽尚未确认的零事件章节。 */
+        val MIGRATION_20_21 = object : androidx.room.migration.Migration(20, 21) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `chapter_knowledge_status` " +
+                        "ADD COLUMN `eventStatus` TEXT NOT NULL DEFAULT 'legacy_unknown'",
                 )
             }
         }

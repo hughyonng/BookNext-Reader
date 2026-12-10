@@ -53,6 +53,8 @@ class KnowledgeExtractionAttemptRecorderTest {
         assertEquals(listOf("stable-0", "stable-1"), dao.rows.map { it.stableChapterId })
         assertEquals(listOf("OUTPUT_TRUNCATED", "OUTPUT_TRUNCATED"), dao.rows.map { it.errorCode })
         assertEquals("closed_before_truncation", dao.rows.first().validationState)
+        assertEquals(2, dao.truncatedCount("book-1"))
+        assertEquals(1, dao.countByStatus("book-1", KnowledgeExtractionCompletion.PARTIAL.name))
     }
 
     private fun identity(chapter: BookChapter) = ChapterIdentityEntity(
@@ -83,6 +85,9 @@ class KnowledgeExtractionAttemptRecorderTest {
 
         override suspend fun truncatedCount(bookId: String) =
             rows.count { it.bookId == bookId && it.finishReason == "length" }
+
+        override suspend fun countByStatus(bookId: String, status: String) =
+            rows.count { it.bookId == bookId && it.status == status }
 
         override suspend fun clearForBook(bookId: String) {
             rows.removeAll { it.bookId == bookId }

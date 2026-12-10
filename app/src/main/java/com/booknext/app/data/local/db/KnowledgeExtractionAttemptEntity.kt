@@ -95,6 +95,12 @@ interface KnowledgeExtractionAttemptDao {
     )
     suspend fun truncatedCount(bookId: String): Int
 
+    @Query(
+        "SELECT COUNT(*) FROM knowledge_extraction_attempts " +
+            "WHERE bookId=:bookId AND status=:status",
+    )
+    suspend fun countByStatus(bookId: String, status: String): Int
+
     @Query("DELETE FROM knowledge_extraction_attempts WHERE bookId=:bookId")
     suspend fun clearForBook(bookId: String)
 }

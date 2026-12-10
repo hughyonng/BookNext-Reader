@@ -6,13 +6,18 @@ import com.booknext.app.ai.AiModelSelection
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSurface
 import com.booknext.app.ai.BookChapter
+import com.booknext.app.ai.KnowledgeChapterSourceKind
 import com.booknext.app.ai.KnowledgeBuildMode
 import com.booknext.app.ai.KnowledgeBuildProgress
+import com.booknext.app.ai.KnowledgeExtractionCompletion
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusDao
+import com.booknext.app.data.local.db.ChapterSourceMetaDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
+import com.booknext.app.data.local.db.KnowledgeExtractionAttemptDao
 import com.booknext.app.data.local.db.KnowledgeRunEventEntity
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.KnowledgeAccessScope
@@ -38,6 +43,14 @@ data class KnowledgeQualityCounts(
     val events: Int = 0,
     val aliases: Int = 0,
     val suspected: Int = 0,
+    val failedChapters: Int = 0,
+    val sourceMissingChapters: Int = 0,
+    val nonBodyChapters: Int = 0,
+    val partialAttempts: Int = 0,
+    val invalidAttempts: Int = 0,
+    val truncatedAttempts: Int = 0,
+    val noParticipantEvents: Int = 0,
+    val zeroEventChapters: Int = 0,
 )
 
 @HiltViewModel
@@ -45,6 +58,9 @@ class KnowledgeDetailViewModel @Inject constructor(
     private val books: BookRepository,
     private val content: KnowledgeBookContentLoader,
     private val stateDao: KnowledgeBuildStateDao,
+    private val chapterStatusDao: ChapterKnowledgeStatusDao,
+    private val chapterSourceMetaDao: ChapterSourceMetaDao,
+    private val attemptDao: KnowledgeExtractionAttemptDao,
     private val dependencyDao: KnowledgeDependencyDao,
     private val eventDao: KnowledgeEventGraphDao,
     private val knowledgeRead: KnowledgeReadRepository,
@@ -144,6 +160,12 @@ class KnowledgeDetailViewModel @Inject constructor(
             val snapshot = knowledgeRead.snapshot(
                 KnowledgeAccessScope(bookId, Int.MAX_VALUE, guardEnabled = false, includeLowTrust = false),
             )
+            val sourceMeta = runCatching { chapterSourceMetaDao.forBook(bookId) }
+                .getOrDefault(emptyList())
+            val zeroEventChapters = runCatching {
+                chapterStatusDao.zeroEventChaptersNeedingConfirmation(bookId)
+            }.getOrDefault(emptyList())
+            val participantEventIds = snapshot.eventParticipants.map { it.eventId }.toSet()
             _quality.value = KnowledgeQualityCounts(
                 people = snapshot.entities.count { it.entityType == "PERSON" },
                 places = snapshot.entities.count { it.entityType == "PLACE" },
@@ -153,6 +175,27 @@ class KnowledgeDetailViewModel @Inject constructor(
                 events = snapshot.events.size,
                 aliases = snapshot.aliases.size,
                 suspected = snapshot.suspectedLinks.size,
+                failedChapters = _buildState.value?.failedChapters ?: 0,
+                sourceMissingChapters = _buildState.value?.sourceMissingChapters
+                    ?: sourceMeta.count { it.sourceKind == KnowledgeChapterSourceKind.SOURCE_MISSING.name },
+                nonBodyChapters = sourceMeta.count {
+                    it.sourceKind !in setOf(
+                        KnowledgeChapterSourceKind.BODY.name,
+                        KnowledgeChapterSourceKind.UNKNOWN.name,
+                        KnowledgeChapterSourceKind.SOURCE_MISSING.name,
+                    )
+                },
+                partialAttempts = attemptDao.countByStatus(
+                    bookId,
+                    KnowledgeExtractionCompletion.PARTIAL.name,
+                ),
+                invalidAttempts = attemptDao.countByStatus(
+                    bookId,
+                    KnowledgeExtractionCompletion.INVALID.name,
+                ),
+                truncatedAttempts = attemptDao.truncatedCount(bookId),
+                noParticipantEvents = snapshot.events.count { it.eventId !in participantEventIds },
+                zeroEventChapters = zeroEventChapters.size,
             )
         }
     }

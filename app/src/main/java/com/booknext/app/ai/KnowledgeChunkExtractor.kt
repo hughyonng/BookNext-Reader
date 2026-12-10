@@ -19,9 +19,15 @@ object KnowledgeChunkExtractor {
         val failedChapterIds: Set<Int> = emptySet(),
         val droppedEvents: Int = 0,
         val droppedEntities: Int = 0,
-    )
+        val finishReason: String? = null,
+        val chapterStates: Map<Int, KnowledgeChapterExtractionState> = emptyMap(),
+    ) {
+        val completeChapterIds: Set<Int>
+            get() = chapterStates.filterValues { it.countsAsComplete }.keys
+    }
 
     private val chTag = Regex("""(?i)<CH\s+[^>]*?\bid\s*=""")
+    private val closeChapterTag = Regex("""(?i)</CH\s*>""")
 
     suspend fun extract(
         generator: TextGenerator,
@@ -98,6 +104,7 @@ object KnowledgeChunkExtractor {
                         errorMessage = errorForLog,
                         resultCategory = resultCategory,
                         failureType = failureType,
+                        finishReason = trace.finishReason,
                     )
                 }
                 rawForLog = value
@@ -111,25 +118,20 @@ object KnowledgeChunkExtractor {
                         errorMessage = errorForLog,
                         resultCategory = resultCategory,
                         failureType = KnowledgeCallFailure.EMPTY_RESPONSE,
+                        finishReason = trace.finishReason,
                     )
                 }
-                var parsed = parseResult(
+                val parsed = parseResult(
                     raw = value,
                     chapters = chapters,
                     includeBlockSummary = includeBlockSummary,
                     localFallback = generator.isLocal && localPass == null,
                     localModel = generator.isLocal,
                     localPass = localPass,
+                    finishReason = trace.finishReason,
                 )
                 droppedEventsForLog = parsed.droppedEvents
                 droppedEntitiesForLog = parsed.droppedEntities
-                if (parsed.failed && trace.finishReason.equals("length", ignoreCase = true)) {
-                    parsed = parsed.copy(
-                        resultCategory = "output_truncated",
-                        failureType = KnowledgeCallFailure.OUTPUT_TRUNCATED,
-                        errorMessage = listOfNotNull(parsed.errorMessage, "模型输出被 max_tokens 截断").joinToString("；"),
-                    )
-                }
                 resultCategory = parsed.resultCategory
                 errorForLog = parsed.errorMessage
                 return parsed
@@ -163,6 +165,7 @@ object KnowledgeChunkExtractor {
                     raw = rawForLog,
                     resultCategory = resultCategory,
                     failureType = failureType,
+                    finishReason = trace.finishReason,
                 )
             }
             if (raw.isBlank()) {
@@ -175,6 +178,7 @@ object KnowledgeChunkExtractor {
                     raw = rawForLog,
                     resultCategory = resultCategory,
                     failureType = KnowledgeCallFailure.EMPTY_RESPONSE,
+                    finishReason = trace.finishReason,
                 )
             }
             val parsed = parseResult(
@@ -184,6 +188,7 @@ object KnowledgeChunkExtractor {
                 localFallback = generator.isLocal && localPass == null,
                 localModel = generator.isLocal,
                 localPass = localPass,
+                finishReason = trace.finishReason,
             )
             droppedEventsForLog = parsed.droppedEvents
             droppedEntitiesForLog = parsed.droppedEntities
@@ -220,7 +225,9 @@ object KnowledgeChunkExtractor {
         localFallback: Boolean,
         localModel: Boolean,
         localPass: KnowledgeLocalPass?,
+        finishReason: String?,
     ): Result {
+        val truncated = finishReason.equals("length", ignoreCase = true)
         val formatMismatch = raw.isNotBlank() && !chTag.containsMatchIn(raw)
         val draft = KnowledgeChunkPrompts.parse(raw, chapters.map { it.index })
         val droppedIssues = ArrayList<String>()
@@ -301,19 +308,26 @@ object KnowledgeChunkExtractor {
             )
         }
         val parsedIds = draft.chapters.map { it.chapterIndex }.toSet()
-        val failedChapterIds = LinkedHashSet<Int>()
-        if (formatMismatch) failedChapterIds += chapters.map { it.index }
-        failedChapterIds += chapters.map { it.index }.toSet() - parsedIds
-        failedChapterIds += summaryFailures
+        val invalidChapterIds = LinkedHashSet<Int>()
+        if (formatMismatch) invalidChapterIds += chapters.map { it.index }
+        invalidChapterIds += chapters.map { it.index }.toSet() - parsedIds
+        invalidChapterIds += summaryFailures
         draft.issues.filter { it.contains("重复输出") }.forEach { issue ->
             Regex("""章节\s+(\d+)""").find(issue)?.groupValues?.get(1)?.toIntOrNull()
-                ?.let(failedChapterIds::add)
+                ?.let(invalidChapterIds::add)
         }
         val blockingIssues = ArrayList<String>()
         if (formatMismatch) blockingIssues += "模型没有返回 V2 分章格式"
         val missingIds = chapters.map { it.index }.toSet() - parsedIds
         if (missingIds.isNotEmpty()) blockingIssues += "缺少章节：${KnowledgeProgressFormat.formatRanges(missingIds)}"
         blockingIssues += summaryFailures.map { "章节 $it 的 SUMMARY 为空" }
+        val hasUnclosedChapter = chTag.findAll(raw).count() > closeChapterTag.findAll(raw).count()
+        val truncatedTailChapter = if (truncated && hasUnclosedChapter) {
+            draft.chapters.maxOfOrNull { it.chapterIndex }
+        } else {
+            null
+        }
+        if (truncated) blockingIssues += "模型输出被 max_tokens 截断"
         val nonBlockingIssues = (draft.issues + droppedIssues)
             .filterNot { it.contains("章节集合不一致") || it.contains("重复输出") }
             .filterNot {
@@ -323,12 +337,32 @@ object KnowledgeChunkExtractor {
             }
         val resultCategory = when {
             formatMismatch -> "no_ch"
+            truncated -> "output_truncated"
             missingIds.isNotEmpty() -> "chapter_set_mismatch"
             summaryFailures.isNotEmpty() -> "parse_error"
             nonBlockingIssues.isNotEmpty() -> "success_with_drops"
             else -> "success"
         }
         val allIssues = blockingIssues + nonBlockingIssues
+        val failedChapterIds = LinkedHashSet(invalidChapterIds)
+        if (
+            truncatedTailChapter != null &&
+            truncatedTailChapter in parsedIds &&
+            truncatedTailChapter !in invalidChapterIds
+        ) {
+            failedChapterIds += truncatedTailChapter
+        }
+        val chapterStates = chapters.associate { chapter ->
+            val status = when {
+                chapter.index in invalidChapterIds -> KnowledgeExtractionCompletion.INVALID
+                chapter.index in failedChapterIds -> KnowledgeExtractionCompletion.PARTIAL
+                else -> KnowledgeExtractionCompletion.COMPLETE
+            }
+            chapter.index to KnowledgeChapterExtractionState(
+                status = status,
+                issues = allIssues.filter { issue -> issue.contains("章节 ${chapter.index}") },
+            )
+        }
         return Result(
             draft = draft.copy(chapters = sanitizedChapters, issues = allIssues),
             failed = failedChapterIds.isNotEmpty() || formatMismatch,
@@ -340,6 +374,8 @@ object KnowledgeChunkExtractor {
             failedChapterIds = failedChapterIds,
             droppedEvents = droppedEventCount,
             droppedEntities = droppedEntityCount,
+            finishReason = finishReason,
+            chapterStates = chapterStates,
         )
     }
 
@@ -354,6 +390,7 @@ object KnowledgeChunkExtractor {
         localFallback = false,
         localModel = true,
         localPass = pass,
+        finishReason = null,
     ).let { it.copy(raw = raw) }
 
     private fun evidenceIssue(chapterIndex: Int, label: String, quote: String): String =

@@ -95,8 +95,51 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate17To18AddsExtractionAttemptAudit() {
+        helper.createDatabase(TEST_DB_17_18, 17).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_17_18,
+            18,
+            true,
+            AppDatabase.MIGRATION_17_18,
+        )
+        db.execSQL(
+            "INSERT INTO knowledge_extraction_attempts " +
+                "(bookId, stableChapterId, chapterIndex, mode, passIndex, status, finishReason, " +
+                "validationState, promptVersion, schemaVersion, model, errorCode, startedAt, updatedAt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1",
+                "chapter-1",
+                0,
+                KnowledgeExtractionAttemptMode.DIRECT,
+                0,
+                "PARTIAL",
+                "length",
+                "partial",
+                1,
+                1,
+                "online-model",
+                "OUTPUT_TRUNCATED",
+                1L,
+                2L,
+            ),
+        )
+        val row = db.query(
+            "SELECT status, finishReason FROM knowledge_extraction_attempts WHERE bookId=?",
+            arrayOf("book-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getString(0) to cursor.getString(1)
+        }
+        assertEquals("PARTIAL" to "length", row)
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
+        const val TEST_DB_17_18 = "knowledge-migration-test-17-18"
     }
 }

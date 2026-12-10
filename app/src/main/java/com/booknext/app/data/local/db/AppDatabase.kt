@@ -34,8 +34,9 @@ import androidx.room.RoomDatabase
         KnowledgeBlockEntity::class,
         KnowledgeDependencyEntity::class,
         KnowledgeLocalPassEntity::class,
+        KnowledgeExtractionAttemptEntity::class,
     ],
-    version = 17,
+    version = 18,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -57,6 +58,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeEventGraphDao(): KnowledgeEventGraphDao
     abstract fun knowledgeDependencyDao(): KnowledgeDependencyDao
     abstract fun knowledgeLocalPassDao(): KnowledgeLocalPassDao
+    abstract fun knowledgeExtractionAttemptDao(): KnowledgeExtractionAttemptDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -233,6 +235,14 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(KnowledgeLocalPassSchema.CREATE_TABLE)
                 KnowledgeLocalPassSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v18：逐章持久化每次模型抽取尝试和统一完成度，供截断、质量和进度审计。 */
+        val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(KnowledgeExtractionAttemptSchema.CREATE_TABLE)
+                KnowledgeExtractionAttemptSchema.CREATE_INDICES.forEach { db.execSQL(it) }
             }
         }
     }

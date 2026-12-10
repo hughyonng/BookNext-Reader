@@ -8,6 +8,7 @@ import com.booknext.app.ai.KnowledgeBlockPlanner
 import com.booknext.app.ai.KnowledgeBatchPolicy
 import com.booknext.app.ai.KnowledgeBatchPlanner
 import com.booknext.app.ai.KnowledgeChunkExtractor
+import com.booknext.app.ai.KnowledgeChunkPrompts
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeCoverageTarget
@@ -25,12 +26,14 @@ import com.booknext.app.data.local.db.KnowledgeBlockEntity
 import com.booknext.app.data.local.db.KnowledgeDependencyEntity
 import com.booknext.app.data.local.db.KnowledgeBlockStatus
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
+import com.booknext.app.data.local.db.KnowledgeExtractionAttemptMode
 import com.booknext.app.data.local.db.KnowledgeLocalPassDao
 import com.booknext.app.data.local.db.KnowledgeLocalPassEntity
 import com.booknext.app.data.local.db.KnowledgeType
 import com.booknext.app.ai.ChapterIdentityPlanner
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
@@ -46,6 +49,7 @@ class KnowledgeV2IngestionService @Inject constructor(
     private val searchIndexer: KnowledgeSearchIndexer,
     private val eventDao: KnowledgeEventGraphDao,
     private val localPassDao: KnowledgeLocalPassDao,
+    private val attemptRecorder: KnowledgeExtractionAttemptRecorder,
 ) {
     data class BlockResult(
         val done: Set<Int>,
@@ -172,14 +176,45 @@ class KnowledgeV2IngestionService @Inject constructor(
         }
         onBatchStart(block.chapters)
         val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
-        val direct = KnowledgeChunkExtractor.extract(
-            generator = generator,
-            title = title,
-            author = author,
+        val directStartedAt = System.currentTimeMillis()
+        val direct = try {
+            KnowledgeChunkExtractor.extract(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = block.chapters,
+                includeBlockSummary = includeBlockSummary,
+                attempt = attempt,
+                forceEvents = forceEvents,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            attemptRecorder.recordUnexpectedFailure(
+                bookId = bookId,
+                chapters = block.chapters,
+                identities = identities,
+                model = generator.label,
+                mode = KnowledgeExtractionAttemptMode.DIRECT,
+                passIndex = 0,
+                promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = directStartedAt,
+                failure = KnowledgeRetryPolicy.classify(error),
+            )
+            throw error
+        }
+        attemptRecorder.recordResult(
+            bookId = bookId,
             chapters = block.chapters,
-            includeBlockSummary = includeBlockSummary,
-            attempt = attempt,
-            forceEvents = forceEvents,
+            identities = identities,
+            model = generator.label,
+            mode = KnowledgeExtractionAttemptMode.DIRECT,
+            passIndex = 0,
+            promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+            schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+            startedAt = directStartedAt,
+            result = direct,
         )
         val expected = block.chapters.map { it.index }.toSet()
         if (direct.draft != null) {
@@ -324,10 +359,12 @@ class KnowledgeV2IngestionService @Inject constructor(
             } else {
                 onBatchStart(listOf(chapter))
                 val result = extractLocalPassWithRetry(
+                    bookId = bookId,
                     generator = generator,
                     title = title,
                     author = author,
                     chapter = chapter,
+                    identity = chapterIdentity,
                     pass = pass,
                     knownCharacters = knownCharacters,
                 )
@@ -389,25 +426,58 @@ class KnowledgeV2IngestionService @Inject constructor(
     }
 
     private suspend fun extractLocalPassWithRetry(
+        bookId: String,
         generator: TextGenerator,
         title: String,
         author: String,
         chapter: BookChapter,
+        identity: com.booknext.app.data.local.db.ChapterIdentityEntity,
         pass: KnowledgeLocalPass,
         knownCharacters: List<String>,
     ): KnowledgeChunkExtractor.Result {
         var attempt = 1
         while (true) {
-            val result = KnowledgeChunkExtractor.extract(
-                generator = generator,
-                title = title,
-                author = author,
+            val startedAt = System.currentTimeMillis()
+            val result = try {
+                KnowledgeChunkExtractor.extract(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    chapters = listOf(chapter),
+                    includeBlockSummary = false,
+                    attempt = attempt,
+                    forceEvents = true,
+                    localPass = pass,
+                    knownCharacters = knownCharacters,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                attemptRecorder.recordUnexpectedFailure(
+                    bookId = bookId,
+                    chapters = listOf(chapter),
+                    identities = mapOf(chapter.index to identity),
+                    model = generator.label,
+                    mode = KnowledgeExtractionAttemptMode.MULTI_PASS,
+                    passIndex = pass.index,
+                    promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
+                    schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                    startedAt = startedAt,
+                    failure = KnowledgeRetryPolicy.classify(error),
+                )
+                throw error
+            }
+            attemptRecorder.recordResult(
+                bookId = bookId,
                 chapters = listOf(chapter),
-                includeBlockSummary = false,
-                attempt = attempt,
-                forceEvents = true,
-                localPass = pass,
-                knownCharacters = knownCharacters,
+                identities = mapOf(chapter.index to identity),
+                model = generator.label,
+                mode = KnowledgeExtractionAttemptMode.MULTI_PASS,
+                passIndex = pass.index,
+                promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = startedAt,
+                result = result,
             )
             if (!result.failed) return result
             val action = KnowledgeRetryPolicy.action(
@@ -463,18 +533,49 @@ class KnowledgeV2IngestionService @Inject constructor(
         chapter: BookChapter,
         generator: TextGenerator,
     ): String? {
-        val extracted = KnowledgeChunkExtractor.extract(
-            generator = generator,
-            title = title,
-            author = author,
+        val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
+        val startedAt = System.currentTimeMillis()
+        val extracted = try {
+            KnowledgeChunkExtractor.extract(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = listOf(chapter),
+                includeBlockSummary = false,
+                forceEvents = true,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            attemptRecorder.recordUnexpectedFailure(
+                bookId = bookId,
+                chapters = listOf(chapter),
+                identities = identities,
+                model = generator.label,
+                mode = KnowledgeExtractionAttemptMode.DIRECT,
+                passIndex = 0,
+                promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = startedAt,
+                failure = KnowledgeRetryPolicy.classify(error),
+            )
+            throw error
+        }
+        attemptRecorder.recordResult(
+            bookId = bookId,
             chapters = listOf(chapter),
-            includeBlockSummary = false,
-            forceEvents = true,
+            identities = identities,
+            model = generator.label,
+            mode = KnowledgeExtractionAttemptMode.DIRECT,
+            passIndex = 0,
+            promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+            schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+            startedAt = startedAt,
+            result = extracted,
         )
         val draft = extracted.draft ?: return extracted.errorMessage ?: "事件补齐失败"
         val valid = draft.chapters.firstOrNull { it.chapterIndex == chapter.index }
             ?: return extracted.errorMessage ?: "事件补齐结果缺少目标章节"
-        val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
         val written = writer.writeBlock(
             bookId = bookId,
             model = generator.label,

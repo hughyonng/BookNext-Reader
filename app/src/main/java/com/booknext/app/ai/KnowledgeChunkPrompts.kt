@@ -47,6 +47,10 @@ data class KnowledgeChunkDraft(
  * V2 分块抽取协议。使用 XML 风格标签替代斜杠分隔；解析器逐章提取并校验章节编号和证据短语。
  */
 object KnowledgeChunkPrompts {
+    /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
+    const val PROMPT_VERSION = 1
+    const val SCHEMA_VERSION = 1
+
     private val chapterRegex = Regex(
         """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
     )

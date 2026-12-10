@@ -18,7 +18,7 @@ enum class KnowledgeLocalPass(
     ;
 
     companion object {
-        const val PROMPT_VERSION = 1
+        const val PROMPT_VERSION = 2
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }

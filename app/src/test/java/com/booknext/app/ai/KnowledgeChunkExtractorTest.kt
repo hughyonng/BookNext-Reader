@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.currentCoroutineContext
 
 class KnowledgeChunkExtractorTest {
     @Test
@@ -27,6 +28,7 @@ class KnowledgeChunkExtractorTest {
         )
         assertFalse(result.failed)
         assertTrue(result.draft?.chapters?.single()?.characters?.single()?.name == "林风")
+        assertEquals(setOf(0), result.completeChapterIds)
     }
 
     @Test
@@ -105,7 +107,61 @@ class KnowledgeChunkExtractorTest {
         assertTrue(result.draft?.chapters?.single()?.events.isNullOrEmpty())
     }
 
-    private class FakeGenerator(private val raw: String) : TextGenerator {
+    @Test
+    fun lengthFinishReasonMarksTruncatedTailPartialEvenWhenXmlParsed() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="1">
+              <SUMMARY>第一章摘要完整。</SUMMARY>
+            </CH>
+            <CH id="2">
+              <SUMMARY>第二章可能在输出边界被截断。</SUMMARY>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw, finishReason = "length"),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(
+                BookChapter(0, "第一章", "第一章完整原文。"),
+                BookChapter(1, "第二章", "第二章完整原文。"),
+            ),
+            includeBlockSummary = false,
+        )
+        assertEquals("output_truncated", result.resultCategory)
+        assertTrue(result.failed)
+        assertEquals(KnowledgeExtractionCompletion.COMPLETE, result.chapterStates[0]?.status)
+        assertEquals(KnowledgeExtractionCompletion.PARTIAL, result.chapterStates[1]?.status)
+        assertEquals(setOf(0), result.completeChapterIds)
+        assertEquals(setOf(1), result.failedChapterIds)
+        assertEquals("length", result.finishReason)
+    }
+
+    @Test
+    fun lengthAfterClosedChapterDoesNotDowngradeThatChapter() = kotlinx.coroutines.runBlocking {
+        val raw = """
+            <CH id="1">
+              <SUMMARY>第一章已经完整闭合。</SUMMARY>
+            </CH>
+        """.trimIndent()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = FakeGenerator(raw, finishReason = "length"),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(
+                BookChapter(0, "第一章", "第一章完整原文。"),
+                BookChapter(1, "第二章", "第二章完整原文。"),
+            ),
+            includeBlockSummary = false,
+        )
+        assertEquals(KnowledgeExtractionCompletion.COMPLETE, result.chapterStates[0]?.status)
+        assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[1]?.status)
+        assertEquals(setOf(0), result.completeChapterIds)
+        assertEquals(setOf(1), result.failedChapterIds)
+    }
+
+    private class FakeGenerator(
+        private val raw: String,
+        private val finishReason: String? = null,
+    ) : TextGenerator {
         override val label = "fake"
         override val cacheTag = "fake"
         override fun stream(
@@ -113,6 +169,7 @@ class KnowledgeChunkExtractorTest {
             maxTokens: Int?,
             temperature: Double?,
         ): Flow<AiChunk> = flow {
+            currentCoroutineContext()[KnowledgeCallTrace]?.finishReason = finishReason
             emit(AiChunk.Text(raw))
             emit(AiChunk.Done)
         }

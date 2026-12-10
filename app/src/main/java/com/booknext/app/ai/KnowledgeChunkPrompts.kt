@@ -53,8 +53,8 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 3
-    const val SCHEMA_VERSION = 3
+    const val PROMPT_VERSION = 4
+    const val SCHEMA_VERSION = 4
 
     private val chapterRegex = Regex(
         """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
@@ -121,6 +121,7 @@ object KnowledgeChunkPrompts {
                 每个 SOURCE id 必须且只能输出一个 CH；不得缺章、不得重复、不得改变 id 顺序。
                 没有某类内容就不输出该类标签。${if (includeEvents) "事件确实为零时必须输出 <NO_EVENTS/>；只有 EVENT 需要原创文证据；" else ""}不要输出“原文短句”、省略号或跨章引用。
                 如果某个实体或事件无法确认确实是原文内容，宁可不输出，也不要猜测。
+                如果本章没有任何符合条件的 EVENT，必须只输出 <CH id="对应 SOURCE id"><NO_EVENTS/></CH>。
                 """.trimIndent(),
             )
         }
@@ -205,6 +206,10 @@ object KnowledgeChunkPrompts {
             if (known.isNotBlank()) append(known)
             append("请只输出：\n").append(output).append('\n')
             append("必须输出唯一一个 CH，id 固定为 1。没有对应内容就不输出该类标签。")
+            if (pass == KnowledgeLocalPass.EVENTS) {
+                append("如果本章没有任何符合条件的 EVENT，必须严格输出：")
+                append("<CH id=\"1\"><NO_EVENTS/></CH>")
+            }
         }
         return listOf(ChatMessage("system", sys), ChatMessage("user", user))
     }

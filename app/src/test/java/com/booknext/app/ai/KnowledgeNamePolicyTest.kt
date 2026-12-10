@@ -42,6 +42,8 @@ class KnowledgeNamePolicyTest {
         assertFalse(KnowledgeNamePolicy.usableEntityName("殿下"))
         assertFalse(KnowledgeNamePolicy.usableEntityName("主教"))
         assertFalse(KnowledgeNamePolicy.usableEntityName("甲"))
+        assertFalse(KnowledgeNamePolicy.usableEntityName("我"))
+        assertTrue(KnowledgeNamePolicy.usableAlias("我"))
         assertFalse(KnowledgeNamePolicy.usableAlias(" "))
         assertTrue(KnowledgeNamePolicy.usableEntityName("克莱恩"))
         assertTrue(KnowledgeNamePolicy.usableAlias("愚者"))

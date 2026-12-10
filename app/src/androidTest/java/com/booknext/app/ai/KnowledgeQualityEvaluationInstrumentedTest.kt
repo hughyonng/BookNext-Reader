@@ -130,13 +130,17 @@ class KnowledgeQualityEvaluationInstrumentedTest {
                 val failedChapterIds = value.failedChapterIds
                 val failureType = value.failureType
                 val refinementInfo = value.refinement
+                val resolvedParticipants = finalEvents.map { event ->
+                    EventParticipantResolver.resolve(event, draft?.characters.orEmpty()).names
+                }
                 val events = JSONArray()
-                finalEvents.forEach { event ->
+                finalEvents.forEachIndexed { eventIndex, event ->
                     events.put(
                         JSONObject()
                             .put("text", event.text)
                             .put("evidence", event.quote)
-                            .put("participants", JSONArray(event.participants))
+                            .put("modelParticipants", JSONArray(event.participants))
+                            .put("participants", JSONArray(resolvedParticipants[eventIndex]))
                             .put("eventType", event.eventType)
                             .put("importance", event.importance),
                     )
@@ -168,8 +172,17 @@ class KnowledgeQualityEvaluationInstrumentedTest {
                         index = eventIndex,
                         text = event.text,
                         evidence = event.quote,
-                        participants = event.participants,
+                        participants = resolvedParticipants[eventIndex],
                         eventType = event.eventType,
+                    )
+                }
+                val characters = JSONArray()
+                draft?.characters.orEmpty().forEach { character ->
+                    characters.put(
+                        JSONObject()
+                            .put("name", character.name)
+                            .put("aliases", JSONArray(character.aliases))
+                            .put("note", character.note),
                     )
                 }
                 val extractedChapter = KnowledgeGoldenEvaluation.ExtractedChapter(
@@ -191,6 +204,7 @@ class KnowledgeQualityEvaluationInstrumentedTest {
                 row.put("refinement", refinementInfo)
                 row.put("passes", value.passes)
                 row.put("events", events)
+                row.put("characters", characters)
                 row.put("items", items)
                 row.put("itemDecisions", itemDecisions)
                 row.put(

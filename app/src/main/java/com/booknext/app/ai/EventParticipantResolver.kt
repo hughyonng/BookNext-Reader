@@ -32,9 +32,10 @@ object EventParticipantResolver {
             return EventParticipantResolution(emptyList(), KnowledgeConfidence.LOW.name, "none")
         }
         val evidence = ChapterIdentityPlanner.normalizeForIdentity(event.quote)
+        val eventText = ChapterIdentityPlanner.normalizeForIdentity(event.text)
         val direct = known.filter { (mention, _) ->
             val normalized = ChapterIdentityPlanner.normalizeForIdentity(mention)
-            normalized.length >= 2 && evidence.contains(normalized)
+            mentionUsable(mention, normalized) && evidence.contains(normalized)
         }.map { it.second }.distinct()
         val hints = (event.participants + listOfNotNull(
             event.actorMention.takeIf { it.isNotBlank() },
@@ -43,24 +44,35 @@ object EventParticipantResolver {
         val hinted = known.filter { (mention, _) ->
             ChapterIdentityPlanner.normalizeForIdentity(mention).let { it.isNotBlank() && it in hints }
         }.map { it.second }.distinct()
-        // 证据直接命中时只采用证据中的人物；模型提示只在证据没有直接命中时兜底，
-        // 避免把“证据中明确出现的人”和“模型顺带提示的人”一起升级成 HIGH。
-        val names = if (direct.isNotEmpty()) direct else hinted
+        // 证据已经命中人物时，只补模型明确提示且同时出现在事件描述中的第二参与者；
+        // 例如证据是“张哈子说”，事件描述里明确有赵子文，可以把赵子文补进来。
+        val supplementalHints = if (direct.isEmpty()) {
+            emptyList()
+        } else {
+            known.filter { (mention, canonical) ->
+                canonical !in direct &&
+                    ChapterIdentityPlanner.normalizeForIdentity(mention) in hints &&
+                    mentionUsable(mention, ChapterIdentityPlanner.normalizeForIdentity(mention)) &&
+                    (evidence.contains(ChapterIdentityPlanner.normalizeForIdentity(mention)) ||
+                        eventText.contains(ChapterIdentityPlanner.normalizeForIdentity(mention)))
+            }.map { it.second }.distinct()
+        }
+        val names = (direct + supplementalHints).distinct().ifEmpty { hinted }
         val unresolved = hints.filter { hint ->
             known.none { (mention, _) ->
                 ChapterIdentityPlanner.normalizeForIdentity(mention) == hint
             }
         }
         return when {
-            direct.isNotEmpty() -> EventParticipantResolution(
+            direct.isNotEmpty() && supplementalHints.isEmpty() -> EventParticipantResolution(
                 names = names,
                 confidence = KnowledgeConfidence.HIGH.name,
                 method = "evidence_name",
             )
-            hinted.isNotEmpty() -> EventParticipantResolution(
+            names.isNotEmpty() -> EventParticipantResolution(
                 names = names,
                 confidence = KnowledgeConfidence.MEDIUM.name,
-                method = "model_hint",
+                method = if (direct.isEmpty()) "model_hint" else "evidence_and_text_hint",
                 unresolvedHints = unresolved,
             )
             else -> EventParticipantResolution(
@@ -73,5 +85,13 @@ object EventParticipantResolver {
     }
 
     private fun usable(value: String): Boolean =
-        value.trim().length >= 2 && KnowledgeNamePolicy.usableAlias(value)
+        value.trim() in FIRST_PERSON_MENTIONS || (
+            value.trim().length >= 2 &&
+                KnowledgeNamePolicy.usableAlias(value)
+            )
+
+    private fun mentionUsable(mention: String, normalized: String): Boolean =
+        normalized.length >= 2 || mention.trim() in FIRST_PERSON_MENTIONS
+
+    private val FIRST_PERSON_MENTIONS = setOf("我", "俺", "咱")
 }

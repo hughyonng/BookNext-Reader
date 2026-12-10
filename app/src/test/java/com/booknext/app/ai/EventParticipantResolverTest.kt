@@ -91,4 +91,49 @@ class EventParticipantResolverTest {
         assertEquals("none", resolution.method)
         assertTrue("工作组" in resolution.unresolvedHints)
     }
+
+    @Test
+    fun firstPersonAliasMapsToNarrator() {
+        val narrator = KnowledgeNamedDraft(
+            name = "洛小阳",
+            note = "叙述者",
+            evidence = "洛小阳",
+            aliases = listOf("我", "小阳"),
+        )
+        val resolution = EventParticipantResolver.resolve(
+            KnowledgeEvidenceCandidate(
+                quote = "我看见红衣男孩挂在树上。",
+                text = "我看见红衣男孩",
+                participants = listOf("我"),
+            ),
+            listOf(narrator),
+        )
+        assertEquals(listOf("洛小阳"), resolution.names)
+        assertEquals(KnowledgeConfidence.HIGH.name, resolution.confidence)
+    }
+
+    @Test
+    fun directEvidenceAddsSecondParticipantNamedInEventText() {
+        val zhang = KnowledgeNamedDraft(
+            name = "张哈子",
+            note = "匠人",
+            evidence = "张哈子",
+        )
+        val zhao = KnowledgeNamedDraft(
+            name = "赵子文",
+            note = "同学",
+            evidence = "赵子文",
+        )
+        val resolution = EventParticipantResolver.resolve(
+            KnowledgeEvidenceCandidate(
+                quote = "张哈子问起失踪的事情。",
+                text = "张哈子追问赵子文失踪",
+                participants = listOf("张哈子", "赵子文"),
+            ),
+            listOf(zhang, zhao),
+        )
+        assertEquals(listOf("张哈子", "赵子文"), resolution.names)
+        assertEquals(KnowledgeConfidence.MEDIUM.name, resolution.confidence)
+        assertEquals("evidence_and_text_hint", resolution.method)
+    }
 }

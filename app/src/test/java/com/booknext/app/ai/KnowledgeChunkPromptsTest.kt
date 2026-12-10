@@ -163,10 +163,12 @@ class KnowledgeChunkPromptsTest {
             author = "作者",
             chapter = chapter,
             pass = KnowledgeLocalPass.EVENTS,
+            knownCharacters = listOf("林风"),
         ).joinToString("\n") { it.content }
 
         assertTrue(first.contains("<SUMMARY>"))
         assertTrue(first.contains("<CHAR name="))
+        assertTrue(first.contains("如果本章采用第一人称叙述，必须输出叙述者"))
         assertFalse(first.contains("<EVENT evidence="))
         assertTrue(second.contains("<PLACE name="))
         assertTrue(second.contains("<FACTION name="))
@@ -177,6 +179,8 @@ class KnowledgeChunkPromptsTest {
         assertTrue(third.contains("至少有一个本章原文出现的有名人物参与"))
         assertTrue(third.contains("人物关系、人物认知、目标或决定"))
         assertTrue(third.contains("单人做出的决定"))
+        assertTrue(third.contains("participants 填归一后的人物名"))
+        assertTrue(third.contains("上一轮已提取的主要人物：林风"))
         assertFalse(third.contains("<SUMMARY>"))
     }
 }

@@ -151,4 +151,46 @@ class ItemQualityPolicyTest {
         )
         assertEquals(ItemClass.DOCUMENT, result.decisions.first().itemClass)
     }
+
+    @Test
+    fun keepsGenericObjectWhenNoteExplainsConcretePlotFunction() {
+        val items = listOf(
+            KnowledgeNamedDraft(
+                name = "麻绳",
+                note = "将红衣男孩双手双脚捆住并挂在树枝上的绳子",
+                evidence = "麻绳",
+            ),
+            KnowledgeNamedDraft(
+                name = "竹筒",
+                note = "张哈子将其切开并用于替张牧制作手臂关节",
+                evidence = "竹筒",
+            ),
+            KnowledgeNamedDraft(
+                name = "视频",
+                note = "监控室发来的录像，揭示洛小阳身后跟着小男孩和赵佳棠",
+                evidence = "视频",
+            ),
+        )
+        val result = ItemQualityPolicy.filter(items, emptyList())
+        assertEquals(setOf("麻绳", "竹筒", "视频"), result.kept.map { it.name }.toSet())
+        assertTrue(result.decisions.all { it.accepted && it.importance == ItemImportance.KEY })
+    }
+
+    @Test
+    fun keepsItemWhenNoteExplainsRitualRoleWithoutProperName() {
+        val items = listOf(
+            KnowledgeNamedDraft(
+                name = "红线",
+                note = "作用类似奈河桥，用于拦住身体而非魂魄",
+                evidence = "红线",
+            ),
+            KnowledgeNamedDraft(
+                name = "铜钱",
+                note = "围成蒲扇图形并放在蜡烛周围，是煽风点火术的组成部分",
+                evidence = "铜钱",
+            ),
+        )
+        val result = ItemQualityPolicy.filter(items, emptyList())
+        assertEquals(setOf("红线", "铜钱"), result.kept.map { it.name }.toSet())
+    }
 }

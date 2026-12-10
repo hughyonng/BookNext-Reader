@@ -72,6 +72,9 @@ object ItemQualityPolicy {
         "关键", "重要", "证据", "线索", "信物", "遗物", "定情", "婚约", "遗嘱",
         "凶器", "赃物", "密信", "秘密", "奖品", "纪念", "传家", "祖传", "唯一",
         "藏有", "记录着", "证明", "罪证", "线索物",
+        "作用类似", "影响作用", "揭示", "推动", "阻止", "构成", "组成部分", "配合",
+        "用来", "用于制作", "用于施展", "用于替", "召来", "关联",
+        "确认", "已破", "招阴", "捆住",
     )
 
     fun filter(
@@ -138,7 +141,11 @@ object ItemQualityPolicy {
                 decisions += ItemQualityDecision(
                     item = item,
                     itemClass = itemClass,
-                    importance = if (eventBound || properObject) ItemImportance.KEY else ItemImportance.NORMAL,
+                    importance = if (eventBound || properObject || keyRole) {
+                        ItemImportance.KEY
+                    } else {
+                        ItemImportance.NORMAL
+                    },
                     accepted = true,
                     eventBound = eventBound,
                     reason = when {

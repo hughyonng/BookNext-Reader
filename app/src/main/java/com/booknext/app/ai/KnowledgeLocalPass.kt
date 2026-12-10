@@ -18,8 +18,8 @@ enum class KnowledgeLocalPass(
     ;
 
     companion object {
-        /** 第 8 版允许单人关键事件，并以状态变化而非参与人数判断事件价值。 */
-        const val PROMPT_VERSION = 8
+        /** 第 9 版要求第一人称章节输出叙述者，并让事件遍使用已知别名归一“我/俺/咱”。 */
+        const val PROMPT_VERSION = 9
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }

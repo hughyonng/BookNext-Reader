@@ -54,7 +54,7 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 7
+    const val PROMPT_VERSION = 8
     const val SCHEMA_VERSION = 6
 
     private val chapterRegex = Regex(
@@ -88,6 +88,8 @@ object KnowledgeChunkPrompts {
             """.trimIndent() else """
             本轮是本地基础知识首轮：不要输出 EVENT，等后续按需补齐事件。
             CHAR 只输出有具体姓名的单个人物，不输出“王子、王后、骑士、猎户、顾主、老汉、姑娘”等身份或泛称。
+            如果本章采用第一人称叙述，必须把叙述者输出为 CHAR；原文出现姓名或称呼时 name 使用原文称呼，
+            并在 aliases 中加入“我”“俺”“咱”等本章实际使用的第一人称写法。不要只输出“我”而省略叙述者实体。
             FACTION 只输出可识别的组织、机构、教会、军团、家族或国家，不输出动作、状态和描述短语。
             ITEM 只输出有专门名称的关键物品，不输出衣服、纸条、点心、矿石、食物等普通泛指物。
             """.trimIndent()}
@@ -152,6 +154,8 @@ object KnowledgeChunkPrompts {
                 本轮只提取本章摘要和主要人物。
                 - SUMMARY：100～150 字，概括本章发生的事。
                 - CHAR：只输出有具体姓名的单个人物，列出原文出现过的别名和本章身份。
+                - 如果本章采用第一人称叙述，必须输出叙述者；原文姓名或称呼填入 name，
+                  aliases 加入“我”“俺”“咱”等本章实际使用的第一人称写法。
                 - 不输出地点、势力、物品和事件。
             """.trimIndent()
             KnowledgeLocalPass.WORLD_ENTITIES -> """
@@ -171,6 +175,7 @@ object KnowledgeChunkPrompts {
                 - 普通章节通常保留 3～8 个事件，过渡章节可以有 0～2 个；不要为了凑数输出。
                 - 每个 EVENT 的 evidence 必须是本章原文中 6～40 字的连续短句，逐字复制。
                 - participants 只填写本章原文出现的有名人物，用 | 分隔。
+                - 如果原文用“我/俺/咱”指叙述者，且已知人物别名包含该写法，participants 填归一后的人物名，不要填“我”。
                 - actor/patient 填写原文中出现的人物提及，不能猜代词指代。
                 - event_type 只能是 action/dialogue/conflict/travel/discovery/state_change。
                 - 本章确实没有任何符合条件的事件时，输出 <NO_EVENTS/>；不要省略该标记。
@@ -199,7 +204,10 @@ object KnowledgeChunkPrompts {
                 </CH>
             """.trimIndent()
         }
-        val known = if (pass == KnowledgeLocalPass.WORLD_ENTITIES && knownCharacters.isNotEmpty()) {
+        val known = if (
+            pass in setOf(KnowledgeLocalPass.WORLD_ENTITIES, KnowledgeLocalPass.EVENTS) &&
+            knownCharacters.isNotEmpty()
+        ) {
             "上一轮已提取的主要人物：" + knownCharacters.distinct().joinToString("、") + "\n"
         } else {
             ""

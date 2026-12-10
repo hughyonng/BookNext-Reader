@@ -43,7 +43,9 @@ object EventParticipantResolver {
         val hinted = known.filter { (mention, _) ->
             ChapterIdentityPlanner.normalizeForIdentity(mention).let { it.isNotBlank() && it in hints }
         }.map { it.second }.distinct()
-        val names = (direct + hinted).distinct()
+        // 证据直接命中时只采用证据中的人物；模型提示只在证据没有直接命中时兜底，
+        // 避免把“证据中明确出现的人”和“模型顺带提示的人”一起升级成 HIGH。
+        val names = if (direct.isNotEmpty()) direct else hinted
         val unresolved = hints.filter { hint ->
             known.none { (mention, _) ->
                 ChapterIdentityPlanner.normalizeForIdentity(mention) == hint

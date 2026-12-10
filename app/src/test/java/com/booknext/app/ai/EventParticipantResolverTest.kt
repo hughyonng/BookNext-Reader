@@ -63,6 +63,21 @@ class EventParticipantResolverTest {
     }
 
     @Test
+    fun directEvidenceDoesNotPromoteUnseenModelHints() {
+        val resolution = EventParticipantResolver.resolve(
+            KnowledgeEvidenceCandidate(
+                quote = "许茂独自走进院子。",
+                text = "许茂进院",
+                participants = listOf("许茂", "许四姑娘"),
+            ),
+            listOf(xumao, siniang),
+        )
+        assertEquals(listOf("许茂"), resolution.names)
+        assertEquals(KnowledgeConfidence.HIGH.name, resolution.confidence)
+        assertEquals("evidence_name", resolution.method)
+    }
+
+    @Test
     fun unknownHintsAreNotHardBound() {
         val resolution = EventParticipantResolver.resolve(
             KnowledgeEvidenceCandidate(

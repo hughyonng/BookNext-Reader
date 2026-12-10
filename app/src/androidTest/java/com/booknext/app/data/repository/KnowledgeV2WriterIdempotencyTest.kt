@@ -78,8 +78,11 @@ class KnowledgeV2WriterIdempotencyTest {
         val sources = database.knowledgeEventGraphDao().sourcesFor(events.map { it.eventId })
         assertEquals(2, sources.size)
         val participants = database.knowledgeEventGraphDao().participantsFor(events.map { it.eventId })
-        assertEquals(4, participants.size)
+        // 第一章证据只直接出现林风，张师兄只是模型提示；第二章两人的名字都在证据中。
+        // 新解析器不再把没有证据支持的人升级为 HIGH，因此最终是 1 + 2 = 3 条参与者。
+        assertEquals(3, participants.size)
         assertTrue(participants.all { it.entityId.isNotBlank() })
+        assertTrue(participants.all { it.resolutionMethod == "evidence_name" })
 
         val suppressed = events.first()
         database.knowledgeEventGraphDao().setEventKnowledgeType(

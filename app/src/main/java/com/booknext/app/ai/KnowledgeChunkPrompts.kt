@@ -53,8 +53,8 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 5
-    const val SCHEMA_VERSION = 5
+    const val PROMPT_VERSION = 6
+    const val SCHEMA_VERSION = 6
 
     private val chapterRegex = Regex(
         """(?is)<CH\s+[^>]*?\bid\s*=\s*["']?(\d+)["']?[^>]*>(.*?)(?=<CH\s+[^>]*?\bid\s*=|</BLOCK>|$)""",
@@ -254,6 +254,7 @@ object KnowledgeChunkPrompts {
             每个事件必须使用一个原句 id，不能自己复制、改写或拼接原文。
             事件描述要简洁具体；participants/actor/patient 只填写原句中有名有姓的人物提及。
             event_type 只能是 action/dialogue/conflict/travel/discovery/state_change。
+            按剧情重要性选择 3～10 条，最多 12 条；同一事件不要拆成多条，不要逐句罗列普通动作。
             如果没有任何符合条件的完整事件，输出 <NO_EVENTS/>。
             只输出 XML，不输出解释或 Markdown。
         """.trimIndent()

@@ -2,6 +2,7 @@ package com.booknext.app.ai
 
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.LegacyKnowledgeBackfillService
+import com.booknext.app.data.repository.KnowledgePassageStore
 import com.booknext.app.data.repository.KnowledgeV2IngestionService
 import com.booknext.app.data.local.db.KnowledgeBuildLevel
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
@@ -85,6 +86,7 @@ class BookKnowledgeScheduler @Inject constructor(
     private val stateDao: KnowledgeBuildStateDao? = null,
     private val legacyBackfill: LegacyKnowledgeBackfillService? = null,
     private val ingestion: KnowledgeV2IngestionService? = null,
+    private val passageStore: KnowledgePassageStore? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -738,6 +740,15 @@ class BookKnowledgeScheduler @Inject constructor(
         val dao = stateDao ?: return
         val totalChapters = chapters.size
         val identities = ChapterIdentityPlanner.plan(bookId, dao.identitiesFor(bookId), chapters)
+        passageStore?.let { store ->
+            try {
+                store.indexBook(bookId, chapters, identities)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("BookNext", "建立原文段落索引失败，知识库任务继续", e)
+            }
+        }
         legacyBackfill?.ensure(bookId)
         val now = System.currentTimeMillis()
         stateMutex.withLock {

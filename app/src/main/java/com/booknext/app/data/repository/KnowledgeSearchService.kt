@@ -2,6 +2,7 @@ package com.booknext.app.data.repository
 
 import com.booknext.app.ai.KnowledgeCite
 import com.booknext.app.ai.KnowledgeNamePolicy
+import com.booknext.app.ai.KnowledgePassageSearchResult
 import com.booknext.app.data.local.db.KnowledgeBlockEntity
 import com.booknext.app.data.local.db.KnowledgeBlockStatus
 import com.booknext.app.data.local.db.KnowledgeEventEntity
@@ -43,7 +44,34 @@ data class KnowledgeSearchHit(
 @Singleton
 class KnowledgeSearchService @Inject constructor(
     private val indexer: KnowledgeSearchIndexer,
+    private val passageSearch: KnowledgePassageSearchService? = null,
 ) {
+    suspend fun searchPassages(
+        snapshot: KnowledgeSnapshot,
+        query: String,
+        limit: Int = 8,
+    ): KnowledgePassageSearchResult = passageSearch?.search(
+        bookId = snapshot.scope.bookId,
+        query = query,
+        maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
+            snapshot.scope.maxVisibleChapterIndex
+        } else {
+            Int.MAX_VALUE
+        },
+        limit = limit,
+    ) ?: KnowledgePassageSearchResult(
+        hits = emptyList(),
+        trace = com.booknext.app.ai.KnowledgeRetrievalTrace(
+            mode = "fts",
+            elapsedMs = 0,
+            ftsCandidates = 0,
+            returned = 0,
+            maxVisibleChapterIndex = snapshot.scope.maxVisibleChapterIndex,
+            degraded = true,
+            degradedReason = "段落检索服务未接入",
+        ),
+    )
+
     suspend fun search(
         snapshot: KnowledgeSnapshot,
         query: String,

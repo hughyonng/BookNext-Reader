@@ -6,6 +6,10 @@ import androidx.room.useWriterConnection
 
 object KnowledgeSearchSchema {
     const val TABLE = "knowledge_search_fts"
+    const val PASSAGE_TABLE = "knowledge_passages"
+    const val PASSAGE_BOOKS = "knowledge_passage_books"
+    const val PASSAGE_SCHEMA_VERSION = 1
+    const val PASSAGE_CHUNKER_VERSION = 1
 
     const val CREATE_FTS5 =
         "CREATE VIRTUAL TABLE IF NOT EXISTS `$TABLE` USING fts5(" +
@@ -18,6 +22,19 @@ object KnowledgeSearchSchema {
     const val CREATE_FTS4_PLAIN =
         "CREATE VIRTUAL TABLE IF NOT EXISTS `$TABLE` USING fts4(" +
             "docId, bookId, chapterIndex, title, body)"
+
+    const val CREATE_PASSAGES =
+        "CREATE VIRTUAL TABLE IF NOT EXISTS `$PASSAGE_TABLE` USING fts5(" +
+            "passageId UNINDEXED, bookId UNINDEXED, stableChapterId UNINDEXED, chapterIndex UNINDEXED, " +
+            "chapterTitle UNINDEXED, sourceKind UNINDEXED, sourceHref UNINDEXED, passageIndex UNINDEXED, " +
+            "charStart UNINDEXED, charEnd UNINDEXED, contentHash UNINDEXED, body, " +
+            "tokenize='unicode61', detail=none, columnsize=0)"
+
+    const val CREATE_PASSAGE_BOOKS =
+        "CREATE TABLE IF NOT EXISTS `$PASSAGE_BOOKS` (" +
+            "`bookId` TEXT NOT NULL PRIMARY KEY, `signature` TEXT NOT NULL, " +
+            "`chunkerVersion` INTEGER NOT NULL, `passageCount` INTEGER NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL)"
 
     const val DROP = "DROP TABLE IF EXISTS `$TABLE`"
 

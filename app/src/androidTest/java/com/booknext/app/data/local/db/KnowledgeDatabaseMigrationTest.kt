@@ -137,9 +137,44 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate18To19AddsChapterSourceMeta() {
+        helper.createDatabase(TEST_DB_18_19, 18).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_18_19,
+            19,
+            true,
+            AppDatabase.MIGRATION_18_19,
+        )
+        db.execSQL(
+            "INSERT INTO chapter_source_meta " +
+                "(bookId, stableChapterId, chapterIndex, sourceKind, confidence, reason, updatedAt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1",
+                "chapter-1",
+                0,
+                "COPYRIGHT",
+                "high",
+                "版权页",
+                1L,
+            ),
+        )
+        val source = db.query(
+            "SELECT sourceKind FROM chapter_source_meta WHERE bookId=? AND chapterIndex=?",
+            arrayOf<Any?>("book-1", 0),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getString(0)
+        }
+        assertEquals("COPYRIGHT", source)
+        db.close()
+    }
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
         const val TEST_DB_17_18 = "knowledge-migration-test-17-18"
+        const val TEST_DB_18_19 = "knowledge-migration-test-18-19"
     }
 }

@@ -18,23 +18,36 @@ object AnchorOrder {
      * [currentChapter] 超出范围时会被夹到 [0, totalChapters-1] 之间；[totalChapters] <= 0 时返回空列表。 */
     fun orderedIndices(totalChapters: Int, currentChapter: Int): List<Int> {
         if (totalChapters <= 0) return emptyList()
-        val cur = currentChapter.coerceIn(0, totalChapters - 1)
+        return orderedIndexValues((0 until totalChapters).toList(), currentChapter)
+    }
+
+    /** 章节下标可以因前置页过滤而出现空洞；按实际存在的下标做同样的锚点优先排序。 */
+    fun orderedIndexValues(indices: List<Int>, currentChapter: Int): List<Int> {
+        val sorted = indices.distinct().sorted()
+        if (sorted.isEmpty()) return emptyList()
+        val currentIndex = sorted.indexOfFirst { it >= currentChapter }.takeIf { it >= 0 }
+            ?: sorted.lastIndex
+        val cur = sorted[currentIndex]
         val result = LinkedHashSet<Int>()
         result.add(cur)
         // 最近 N 章（前情提要窗口，紧邻当前章之前的部分）
-        for (d in 1..KnowledgeCoverage.RECAP_WINDOW) {
-            val i = cur - d
-            if (i >= 0) result.add(i)
+        for (pos in currentIndex - 1 downTo (currentIndex - KnowledgeCoverage.RECAP_WINDOW).coerceAtLeast(0)) {
+            result.add(sorted[pos])
         }
         // 更早：窗口之外、当前章之前的所有章节，从近到远
-        var early = cur - KnowledgeCoverage.RECAP_WINDOW - 1
-        while (early >= 0) { result.add(early); early-- }
+        val earlier = ArrayList<Int>()
+        var earlierPos = currentIndex - KnowledgeCoverage.RECAP_WINDOW - 1
+        while (earlierPos >= 0) {
+            earlier += sorted[earlierPos]
+            earlierPos--
+        }
+        earlier.forEach(result::add)
         // 之后：当前章之后的所有章节，从近到远
-        var later = cur + 1
-        while (later < totalChapters) { result.add(later); later++ }
-        // 安全网：理论上上面已经覆盖 0..totalChapters-1 的每一个下标，这里不会再新增任何元素，
+        var later = currentIndex + 1
+        while (later < sorted.size) { result.add(sorted[later]); later++ }
+        // 安全网：理论上上面已经覆盖每一个实际存在的下标，这里不会再新增任何元素，
         // 只是为了在逻辑有疏漏时也不会漏掉任何一章
-        for (i in 0 until totalChapters) result.add(i)
+        sorted.forEach(result::add)
         return result.toList()
     }
 }

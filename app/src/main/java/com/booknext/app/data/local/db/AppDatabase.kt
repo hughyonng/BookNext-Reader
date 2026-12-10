@@ -35,8 +35,9 @@ import androidx.room.RoomDatabase
         KnowledgeDependencyEntity::class,
         KnowledgeLocalPassEntity::class,
         KnowledgeExtractionAttemptEntity::class,
+        ChapterSourceMetaEntity::class,
     ],
-    version = 18,
+    version = 19,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -59,6 +60,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeDependencyDao(): KnowledgeDependencyDao
     abstract fun knowledgeLocalPassDao(): KnowledgeLocalPassDao
     abstract fun knowledgeExtractionAttemptDao(): KnowledgeExtractionAttemptDao
+    abstract fun chapterSourceMetaDao(): ChapterSourceMetaDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -243,6 +245,14 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(KnowledgeExtractionAttemptSchema.CREATE_TABLE)
                 KnowledgeExtractionAttemptSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v19：持久化章节来源分类，供知识抽取和完成进度排除明确的前置/版权/目录内容。 */
+        val MIGRATION_18_19 = object : androidx.room.migration.Migration(18, 19) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterSourceMetaSchema.CREATE_TABLE)
+                ChapterSourceMetaSchema.CREATE_INDICES.forEach { db.execSQL(it) }
             }
         }
     }

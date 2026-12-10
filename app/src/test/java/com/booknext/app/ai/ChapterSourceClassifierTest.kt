@@ -15,6 +15,9 @@ class ChapterSourceClassifierTest {
         assertEquals(KnowledgeChapterSourceKind.TOC, kind("目录"))
         assertEquals(KnowledgeChapterSourceKind.FRONT_MATTER, kind("出版说明"))
         assertEquals(KnowledgeChapterSourceKind.EXTRA, kind("附录"))
+        assertEquals(KnowledgeChapterSourceKind.AWARD, kind("获奖信息"))
+        assertEquals(KnowledgeChapterSourceKind.ACKNOWLEDGMENT, kind("致谢"))
+        assertEquals(KnowledgeChapterSourceKind.REFERENCE, kind("参考文献"))
     }
 
     @Test
@@ -27,5 +30,20 @@ class ChapterSourceClassifierTest {
     @Test
     fun unknownTitlesRemainIndexable() {
         assertEquals(KnowledgeChapterSourceKind.UNKNOWN, kind("无标题"))
+        assertEquals(true, ChapterSourcePolicy.isKnowledgeIndexable(KnowledgeChapterSourceKind.UNKNOWN))
+        assertEquals(false, ChapterSourcePolicy.isKnowledgeIndexable(KnowledgeChapterSourceKind.TOC))
+    }
+
+    @Test
+    fun selectionExcludesKnownFrontMatterButKeepsBodyAndUnknown() {
+        val chapters = listOf(
+            BookChapter(0, "版权页", "ISBN 出版社"),
+            BookChapter(1, "第一章 开始", "正文", "chapter-1.xhtml"),
+            BookChapter(2, "无标题", "仍需保守保留", "unknown.xhtml"),
+            BookChapter(3, "目录", "第一章…第二章…"),
+        )
+        val selected = ChapterSourcePolicy.select(chapters)
+        assertEquals(listOf(1, 2), selected.indexableChapters.map { it.index })
+        assertEquals(setOf(0, 3), selected.excludedChapterIndices)
     }
 }

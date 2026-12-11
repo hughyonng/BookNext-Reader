@@ -64,7 +64,7 @@ class KnowledgePassageSearchService @Inject constructor(
                 ),
             )
         }
-        val fused = fuse(stored, dense).take(limit)
+        val fused = KnowledgeRankFusion.fuse(stored, dense, limit = limit)
         if (fused.isEmpty()) {
             return result(
                 hits = emptyList(),
@@ -153,25 +153,6 @@ class KnowledgePassageSearchService @Inject constructor(
         return denseHits.mapNotNull { hit ->
             store.findById(bookId, hit.passageId)?.copy(score = 1.0 - hit.distance)
         }
-    }
-
-    private fun fuse(
-        fts: List<KnowledgePassageStoredHit>,
-        dense: List<KnowledgePassageStoredHit>,
-    ): List<KnowledgePassageStoredHit> {
-        if (dense.isEmpty()) return fts
-        val merged = LinkedHashMap<String, Pair<KnowledgePassageStoredHit, Double>>()
-        fts.forEachIndexed { rank, hit ->
-            merged[hit.passageId] = hit to (1.0 / (60 + rank + 1))
-        }
-        dense.forEachIndexed { rank, hit ->
-            val previous = merged[hit.passageId]
-            val rrf = 1.0 / (60 + rank + 1)
-            merged[hit.passageId] = (previous?.first ?: hit) to ((previous?.second ?: 0.0) + rrf)
-        }
-        return merged.values
-            .sortedByDescending { it.second }
-            .map { (hit, score) -> hit.copy(score = score) }
     }
 
     private fun result(

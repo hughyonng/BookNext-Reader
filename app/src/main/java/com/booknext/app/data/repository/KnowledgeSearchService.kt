@@ -2,7 +2,6 @@ package com.booknext.app.data.repository
 
 import com.booknext.app.ai.BookChapter
 import com.booknext.app.ai.KnowledgeCite
-import com.booknext.app.ai.KnowledgeNamePolicy
 import com.booknext.app.ai.KnowledgePassageSearchResult
 import com.booknext.app.data.local.db.KnowledgeBlockEntity
 import com.booknext.app.data.local.db.KnowledgeBlockStatus
@@ -54,7 +53,7 @@ class KnowledgeSearchService @Inject constructor(
         chapters: List<BookChapter>? = null,
     ): KnowledgePassageSearchResult = passageSearch?.search(
         bookId = snapshot.scope.bookId,
-        query = query,
+        query = KnowledgeQueryAliasExpander.expand(snapshot, query).text,
         maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
             snapshot.scope.maxVisibleChapterIndex
         } else {
@@ -82,9 +81,8 @@ class KnowledgeSearchService @Inject constructor(
         limit: Int = 8,
     ): List<KnowledgeSearchHit> = withContext(Dispatchers.Default) {
         if (query.isBlank()) return@withContext emptyList()
-        val expansionTerms = expandAliases(snapshot, query)
-        val expanded = expansionTerms.joinToString(" ")
-        val qTokens = expansionTerms.flatMap(KnowledgeTokenizer::tokens).distinct()
+        val expandedQuery = KnowledgeQueryAliasExpander.expand(snapshot, query)
+        val qTokens = KnowledgeTokenizer.tokens(expandedQuery.text).distinct()
         if (qTokens.isEmpty()) return@withContext emptyList()
         try {
             indexer.ensureSnapshotIndexed(snapshot)
@@ -101,7 +99,7 @@ class KnowledgeSearchService @Inject constructor(
                 } else {
                     Int.MAX_VALUE
                 },
-                query = expanded,
+                query = expandedQuery.text,
                 limit = limit * 4,
             )
         } catch (e: CancellationException) {
@@ -187,24 +185,6 @@ class KnowledgeSearchService @Inject constructor(
                 .thenByDescending { it.score }
                 .thenBy { it.chapterIndex },
         ).take(limit)
-    }
-
-    private fun expandAliases(snapshot: KnowledgeSnapshot, query: String): List<String> {
-        val queryTokens = KnowledgeTokenizer.tokens(query).toSet()
-        val aliases = snapshot.aliases
-            .filter { alias ->
-                if (!KnowledgeNamePolicy.usableAlias(alias.aliasText)) return@filter false
-                if (query.contains(alias.aliasText, ignoreCase = true)) return@filter true
-                val aliasTokens = KnowledgeTokenizer.tokens(alias.aliasText)
-                aliasTokens.size >= 2 &&
-                    aliasTokens.count { it in queryTokens } * 2 >= aliasTokens.size
-            }
-            .map { it.entityId }
-            .toSet()
-        if (aliases.isEmpty()) return listOf(query)
-        val names = snapshot.entities.filter { it.entityId in aliases }.map { it.canonicalName }
-        val visibleAliases = snapshot.aliases.filter { it.entityId in aliases }.map { it.aliasText }
-        return (listOf(query) + names + visibleAliases).filter { it.isNotBlank() }.distinct()
     }
 
     private fun score(queryTokens: List<String>, text: String): Double {

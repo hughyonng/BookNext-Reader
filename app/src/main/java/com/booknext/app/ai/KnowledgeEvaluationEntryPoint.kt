@@ -2,6 +2,7 @@ package com.booknext.app.ai
 
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.KnowledgeBookContentLoader
+import com.booknext.app.data.repository.KnowledgeReadRepository
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -16,4 +17,5 @@ interface KnowledgeEvaluationEntryPoint {
     fun books(): BookRepository
     fun content(): KnowledgeBookContentLoader
     fun buildStates(): KnowledgeBuildStateDao
+    fun knowledgeRead(): KnowledgeReadRepository
 }

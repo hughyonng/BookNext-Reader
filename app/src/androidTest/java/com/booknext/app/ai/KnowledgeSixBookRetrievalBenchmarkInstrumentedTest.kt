@@ -4,10 +4,13 @@ import android.util.Log
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.booknext.app.data.repository.KnowledgeAccessScope
 import com.booknext.app.data.repository.KnowledgePassageStore
 import com.booknext.app.data.repository.KnowledgePassageStoredHit
+import com.booknext.app.data.repository.KnowledgeQueryAliasExpander
 import com.booknext.app.data.repository.KnowledgeRankFusion
 import com.booknext.app.data.repository.KnowledgeRetrievalProfiles
+import com.booknext.app.data.repository.KnowledgeSnapshot
 import com.booknext.app.data.repository.KnowledgeVectorStore
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
@@ -52,7 +55,9 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
         val entities = entry.books().observeAll().first()
         val content = entry.content()
         val states = entry.buildStates()
+        val knowledgeRead = entry.knowledgeRead()
         val chaptersByBook = HashMap<String, List<BookChapter>>()
+        val snapshotsByBook = HashMap<String, KnowledgeSnapshot>()
 
         KnowledgeRetrievalGoldenSet.books.forEach { book ->
             val entity = entities.firstOrNull { it.bookId == book.bookId }
@@ -94,6 +99,18 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                 "INDEX book=${book.label} tier=${book.tier} passagesAdded=$passageCount " +
                     "vectorsAdded=$vectorCount passageMs=$passageMs vectorMs=$vectorMs model=$modelKey",
             )
+            val snapshot = knowledgeRead.snapshot(
+                KnowledgeAccessScope(
+                    bookId = book.bookId,
+                    maxVisibleChapterIndex = chapters.maxOf { it.index },
+                ),
+            )
+            snapshotsByBook[book.label] = snapshot
+            Log.i(
+                TAG,
+                "SNAPSHOT book=${book.label} entities=${snapshot.entities.size} " +
+                    "aliases=${snapshot.aliases.size} facts=${snapshot.facts.size} events=${snapshot.events.size}",
+            )
         }
 
         val results = ArrayList<CaseResult>()
@@ -103,12 +120,26 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
             val maxChapter = chapters.maxOf { it.index }
             val visibleThrough = query.visibleThrough ?: maxChapter
             val gold = KnowledgeGoldSpanResolver.resolve(query, chapters)
+            val expandedQuery = KnowledgeQueryAliasExpander.expand(
+                snapshotsByBook.getValue(book.label),
+                query.query,
+            )
             val ftsCandidates = passageStore.search(
                 bookId = book.bookId,
                 query = query.query,
                 maxVisibleChapterIndex = visibleThrough,
                 limit = retrievalProfile.ftsCandidateDepth(resultLimit),
             )
+            val ftsAliasCandidates = if (expandedQuery.expanded) {
+                passageStore.search(
+                    bookId = book.bookId,
+                    query = expandedQuery.text,
+                    maxVisibleChapterIndex = visibleThrough,
+                    limit = retrievalProfile.ftsCandidateDepth(resultLimit),
+                )
+            } else {
+                ftsCandidates
+            }
             val denseSymmetric = denseHits(
                 bookId = book.bookId,
                 queryVector = embedding.embed(query.query),
@@ -133,6 +164,7 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
             )
             val methods = linkedMapOf(
                 Method.FTS to ftsCandidates.take(resultLimit),
+                Method.FTS_ALIAS to ftsAliasCandidates.take(resultLimit),
                 Method.DENSE_SYMMETRIC to denseSymmetric.take(resultLimit),
                 Method.DENSE_ASYMMETRIC to denseAsymmetric.take(resultLimit),
                 Method.RRF_SYMMETRIC to KnowledgeRankFusion.fuse(
@@ -152,6 +184,13 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                     frozenFts = retrievalProfile.frozenFts,
                     denseSupplementSlots = retrievalProfile.denseSupplementSlots,
                 ),
+                Method.CONSERVATIVE_ALIAS_ASYMMETRIC to KnowledgeRankFusion.fuseConservative(
+                    ftsAliasCandidates,
+                    denseAsymmetric,
+                    limit = resultLimit,
+                    frozenFts = retrievalProfile.frozenFts,
+                    denseSupplementSlots = retrievalProfile.denseSupplementSlots,
+                ),
             )
             val result = if (query.expectedChapter != null) {
                 val chapterRanks = methods.mapValues { (_, hits) ->
@@ -165,7 +204,7 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                 }
                 val oracleFtsDense = gold.hasUsableSpan &&
                     (
-                        KnowledgeGoldSpanResolver.rankOfSpan(ftsCandidates, gold) > 0 ||
+                        KnowledgeGoldSpanResolver.rankOfSpan(ftsAliasCandidates, gold) > 0 ||
                             KnowledgeGoldSpanResolver.rankOfSpan(denseAsymmetric, gold) > 0
                         )
                 CaseResult(
@@ -195,6 +234,7 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                     "gold=${gold.status} chapter=${gold.chapterIndex} span=${gold.start}..${gold.end} " +
                     "chapterHits=${gold.occurrencesInChapter} bookChapters=${gold.matchingChaptersInBook} " +
                     "manualReview=${gold.needsManualReview} " +
+                    "aliasExpanded=${expandedQuery.expanded} aliasEntities=${expandedQuery.matchedEntityIds.size} " +
                     "contexts=${gold.contexts.take(6).joinToString(" || ")} " +
                     "chapterRanks=${result.chapterRanks} spanRanks=${result.spanRanks} " +
                     "coverage=${result.spanCoverage} oracleFtsDense=${result.oracleFtsDense} " +
@@ -347,11 +387,13 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
 
     private enum class Method {
         FTS,
+        FTS_ALIAS,
         DENSE_SYMMETRIC,
         DENSE_ASYMMETRIC,
         RRF_SYMMETRIC,
         RRF_ASYMMETRIC,
         CONSERVATIVE_ASYMMETRIC,
+        CONSERVATIVE_ALIAS_ASYMMETRIC,
     }
 
     private data class CaseResult(

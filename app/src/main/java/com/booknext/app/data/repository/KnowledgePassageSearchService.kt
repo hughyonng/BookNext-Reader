@@ -23,7 +23,8 @@ class KnowledgePassageSearchService @Inject constructor(
         bookId: String,
         query: String,
         maxVisibleChapterIndex: Int,
-        limit: Int = 8,
+        limit: Int = KnowledgeRetrievalProfiles.PRODUCTION.resultLimit,
+        profile: KnowledgeRetrievalProfile = KnowledgeRetrievalProfiles.PRODUCTION,
         chapters: List<BookChapter>? = null,
     ): KnowledgePassageSearchResult {
         val started = System.nanoTime()
@@ -38,7 +39,13 @@ class KnowledgePassageSearchService @Inject constructor(
         }
         var denseError: String? = null
         val dense = try {
-            searchDense(bookId, query, maxVisibleChapterIndex, limit * 2)
+            searchDense(
+                bookId = bookId,
+                query = query,
+                maxVisibleChapterIndex = maxVisibleChapterIndex,
+                resultLimit = limit,
+                profile = profile,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -46,7 +53,7 @@ class KnowledgePassageSearchService @Inject constructor(
             emptyList()
         }
         val stored = try {
-            store.search(bookId, query, maxVisibleChapterIndex, limit * 4)
+            store.search(bookId, query, maxVisibleChapterIndex, profile.ftsCandidateDepth(limit))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -64,7 +71,13 @@ class KnowledgePassageSearchService @Inject constructor(
                 ),
             )
         }
-        val fused = KnowledgeRankFusion.fuse(stored, dense, limit = limit)
+        val fused = KnowledgeRankFusion.fuseConservative(
+            fts = stored,
+            dense = dense,
+            limit = limit,
+            frozenFts = profile.frozenFts,
+            denseSupplementSlots = profile.denseSupplementSlots,
+        )
         if (fused.isEmpty()) {
             return result(
                 hits = emptyList(),
@@ -135,7 +148,8 @@ class KnowledgePassageSearchService @Inject constructor(
         bookId: String,
         query: String,
         maxVisibleChapterIndex: Int,
-        limit: Int,
+        resultLimit: Int,
+        profile: KnowledgeRetrievalProfile,
     ): List<KnowledgePassageStoredHit> {
         if (!vectorSettings.enabled.value) return emptyList()
         val model = VectorModels.byId(vectorSettings.modelId.value) ?: return emptyList()
@@ -148,8 +162,8 @@ class KnowledgePassageSearchService @Inject constructor(
             dimensions = model.dimensions,
             query = embeddingVector,
             maxVisibleChapterIndex = maxVisibleChapterIndex,
-            limit = limit,
-            candidateDepth = (limit * 4).coerceAtLeast(16),
+            limit = profile.denseResultLimit(resultLimit),
+            candidateDepth = profile.denseCandidateDepth(resultLimit),
         )
         return denseHits.mapNotNull { hit ->
             store.findById(bookId, hit.passageId)?.copy(score = 1.0 - hit.distance)

@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.booknext.app.data.repository.KnowledgePassageStore
 import com.booknext.app.data.repository.KnowledgePassageStoredHit
 import com.booknext.app.data.repository.KnowledgeRankFusion
+import com.booknext.app.data.repository.KnowledgeRetrievalProfiles
 import com.booknext.app.data.repository.KnowledgeVectorStore
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
@@ -20,15 +21,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P2 六书检索 A/B：纯 FTS、纯 Dense、当前 RRF、FTS 前排冻结的保守融合。
+ * 六书检索 A/B：纯 FTS、纯 Dense、普通 RRF 和保守融合。
  *
- * 排名题按正确章节计分；防剧透题检查返回章节是否越过可见边界。
+ * 排名同时输出章节级兼容指标和 passage/gold-span 级指标。候选深度与生产共用
+ * [KnowledgeRetrievalProfiles.PRODUCTION]，避免 benchmark 和生产各用一套参数。
  */
 @RunWith(AndroidJUnit4::class)
 class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
     @Test
     fun comparesRetrievalStrategiesAcrossSixGoldenBooks() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val retrievalProfile = KnowledgeRetrievalProfiles.PRODUCTION
+        val resultLimit = retrievalProfile.resultLimit
         val settings = VectorSettings(context)
         val requestedModel = InstrumentationRegistry.getArguments().getString("vectorModel")
         val model = VectorModels.byId(requestedModel ?: settings.modelId.value)
@@ -98,11 +102,12 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
             val chapters = chaptersByBook.getValue(book.label)
             val maxChapter = chapters.maxOf { it.index }
             val visibleThrough = query.visibleThrough ?: maxChapter
+            val gold = KnowledgeGoldSpanResolver.resolve(query, chapters)
             val ftsCandidates = passageStore.search(
                 bookId = book.bookId,
                 query = query.query,
                 maxVisibleChapterIndex = visibleThrough,
-                limit = 20,
+                limit = retrievalProfile.ftsCandidateDepth(resultLimit),
             )
             val denseSymmetric = denseHits(
                 bookId = book.bookId,
@@ -110,6 +115,8 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                 dimensions = model.dimensions,
                 modelKey = modelKey,
                 visibleThrough = visibleThrough,
+                resultLimit = resultLimit,
+                profile = retrievalProfile,
                 passageStore = passageStore,
                 vectorStore = vectorStore,
             )
@@ -119,30 +126,78 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                 dimensions = model.dimensions,
                 modelKey = modelKey,
                 visibleThrough = visibleThrough,
+                resultLimit = resultLimit,
+                profile = retrievalProfile,
                 passageStore = passageStore,
                 vectorStore = vectorStore,
             )
             val methods = linkedMapOf(
-                Method.FTS to ftsCandidates.take(10),
-                Method.DENSE_SYMMETRIC to denseSymmetric.take(10),
-                Method.DENSE_ASYMMETRIC to denseAsymmetric.take(10),
-                Method.RRF_SYMMETRIC to KnowledgeRankFusion.fuse(ftsCandidates, denseSymmetric, limit = 10),
-                Method.RRF_ASYMMETRIC to KnowledgeRankFusion.fuse(ftsCandidates, denseAsymmetric, limit = 10),
+                Method.FTS to ftsCandidates.take(resultLimit),
+                Method.DENSE_SYMMETRIC to denseSymmetric.take(resultLimit),
+                Method.DENSE_ASYMMETRIC to denseAsymmetric.take(resultLimit),
+                Method.RRF_SYMMETRIC to KnowledgeRankFusion.fuse(
+                    ftsCandidates,
+                    denseSymmetric,
+                    limit = resultLimit,
+                ),
+                Method.RRF_ASYMMETRIC to KnowledgeRankFusion.fuse(
+                    ftsCandidates,
+                    denseAsymmetric,
+                    limit = resultLimit,
+                ),
+                Method.CONSERVATIVE_ASYMMETRIC to KnowledgeRankFusion.fuseConservative(
+                    ftsCandidates,
+                    denseAsymmetric,
+                    limit = resultLimit,
+                    frozenFts = retrievalProfile.frozenFts,
+                    denseSupplementSlots = retrievalProfile.denseSupplementSlots,
+                ),
             )
             val result = if (query.expectedChapter != null) {
-                val ranks = methods.mapValues { (_, hits) -> rankOfChapter(hits, query.expectedChapter) }
-                CaseResult(query = query, tier = book.tier, ranks = ranks)
+                val chapterRanks = methods.mapValues { (_, hits) ->
+                    rankOfChapter(hits, query.expectedChapter)
+                }
+                val spanRanks = methods.mapValues { (_, hits) ->
+                    KnowledgeGoldSpanResolver.rankOfSpan(hits, gold)
+                }
+                val spanCoverage = methods.mapValues { (_, hits) ->
+                    KnowledgeGoldSpanResolver.bestSpanCoverage(hits, gold)
+                }
+                val oracleFtsDense = gold.hasUsableSpan &&
+                    (
+                        KnowledgeGoldSpanResolver.rankOfSpan(ftsCandidates, gold) > 0 ||
+                            KnowledgeGoldSpanResolver.rankOfSpan(denseAsymmetric, gold) > 0
+                        )
+                CaseResult(
+                    query = query,
+                    tier = book.tier,
+                    gold = gold,
+                    chapterRanks = chapterRanks,
+                    spanRanks = spanRanks,
+                    spanCoverage = spanCoverage,
+                    oracleFtsDense = oracleFtsDense,
+                )
             } else {
                 val maxReturned = methods.mapValues { (_, hits) ->
                     hits.maxOfOrNull { it.chapterIndex } ?: -1
                 }
-                CaseResult(query = query, tier = book.tier, maxReturnedChapters = maxReturned)
+                CaseResult(
+                    query = query,
+                    tier = book.tier,
+                    gold = gold,
+                    maxReturnedChapters = maxReturned,
+                )
             }
             results += result
             Log.i(
                 TAG,
                 "QUERY id=${query.id} book=${book.label} kind=${query.kind} " +
-                    "ranks=${result.ranks} maxReturned=${result.maxReturnedChapters}",
+                    "gold=${gold.status} chapter=${gold.chapterIndex} span=${gold.start}..${gold.end} " +
+                    "chapterHits=${gold.occurrencesInChapter} bookChapters=${gold.matchingChaptersInBook} " +
+                    "manualReview=${gold.needsManualReview} " +
+                    "chapterRanks=${result.chapterRanks} spanRanks=${result.spanRanks} " +
+                    "coverage=${result.spanCoverage} oracleFtsDense=${result.oracleFtsDense} " +
+                    "maxReturned=${result.maxReturnedChapters}",
             )
         }
 
@@ -154,10 +209,22 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
             logSummary(kind.name, results.filter { it.query.kind == kind })
         }
 
-        assertEquals(36, results.size)
-        assertEquals(30, results.count { it.query.expectedChapter != null })
-        assertEquals(6, results.count { it.query.kind == GoldenQueryKind.SPOILER })
-        assertTrue(results.filter { it.query.expectedChapter != null }.all { it.ranks.size == 5 })
+        assertEquals(KnowledgeRetrievalGoldenSet.queries.size, results.size)
+        assertEquals(
+            KnowledgeRetrievalGoldenSet.queries.count { it.expectedChapter != null },
+            results.count { it.query.expectedChapter != null },
+        )
+        assertEquals(
+            KnowledgeRetrievalGoldenSet.queries.count { it.kind == GoldenQueryKind.SPOILER },
+            results.count { it.query.kind == GoldenQueryKind.SPOILER },
+        )
+        assertTrue(
+            results.filter { it.query.expectedChapter != null }
+                .all {
+                    it.chapterRanks.size == Method.entries.size &&
+                        it.spanRanks.size == Method.entries.size
+                },
+        )
         assertTrue(
             results.filter { it.query.kind == GoldenQueryKind.SPOILER }.all { result ->
                 result.maxReturnedChapters.values.all { it <= (result.query.visibleThrough ?: -1) }
@@ -172,6 +239,8 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
         dimensions: Int,
         modelKey: String,
         visibleThrough: Int,
+        resultLimit: Int,
+        profile: com.booknext.app.data.repository.KnowledgeRetrievalProfile,
         passageStore: KnowledgePassageStore,
         vectorStore: KnowledgeVectorStore,
     ): List<KnowledgePassageStoredHit> = vectorStore.search(
@@ -180,8 +249,8 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
         dimensions = dimensions,
         query = queryVector,
         maxVisibleChapterIndex = visibleThrough,
-        limit = 20,
-        candidateDepth = 80,
+        limit = profile.denseResultLimit(resultLimit),
+        candidateDepth = profile.denseCandidateDepth(resultLimit),
     ).mapNotNull { hit ->
         passageStore.findById(bookId, hit.passageId)
             ?.copy(score = 1.0 - hit.distance)
@@ -218,9 +287,38 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
     private fun logSummary(scope: String, results: List<CaseResult>) {
         val ranking = results.filter { it.query.expectedChapter != null }
         Method.entries.forEach { method ->
-            val ranks = ranking.map { it.ranks.getValue(method) }
-            Log.i(TAG, "SUMMARY scope=$scope method=$method ${metrics(ranks)}")
+            val chapterRanks = ranking.map { it.chapterRanks.getValue(method) }
+            Log.i(
+                TAG,
+                "SUMMARY scope=$scope method=$method mode=chapter " +
+                    metrics(chapterRanks, KnowledgeRetrievalProfiles.PRODUCTION.resultLimit),
+            )
         }
+        val passageRanking = ranking.filter { it.gold.hasUsableSpan }
+        Method.entries.forEach { method ->
+            val ranks = passageRanking.map { it.spanRanks.getValue(method) }
+            val coverage = passageRanking.map { it.spanCoverage.getValue(method) }
+            Log.i(
+                TAG,
+                "SUMMARY scope=$scope method=$method mode=passageGold " +
+                    "${metrics(ranks, KnowledgeRetrievalProfiles.PRODUCTION.resultLimit)} " +
+                    "spanCoverage=${coverage.averageOrZero()}",
+            )
+        }
+        val oracle = ranking.filter { it.gold.hasUsableSpan }
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope oracle=FTS_OR_DENSE_ASYMMETRIC " +
+                "hit=${oracle.count { it.oracleFtsDense }}/${oracle.size}",
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope goldResolution " +
+                "notApplicable=${results.count { it.gold.status == GoldSpanStatus.NOT_APPLICABLE }} " +
+                "missing=${results.count { it.gold.status == GoldSpanStatus.MISSING }} " +
+                "ambiguousChapter=${results.count { it.gold.status == GoldSpanStatus.AMBIGUOUS_CHAPTER }} " +
+                "manualReview=${ranking.count { it.gold.needsManualReview }}",
+        )
         val spoilers = results.filter { it.query.kind == GoldenQueryKind.SPOILER }
         Method.entries.forEach { method ->
             val safe = spoilers.count { result ->
@@ -231,15 +329,20 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
         }
     }
 
-    private fun metrics(ranks: List<Int>): String {
-        if (ranks.isEmpty()) return "n=0"
-        val n = ranks.size.toDouble()
-        return "n=${ranks.size} " +
-            "hit@1=${ranks.count { it == 1 } / n} " +
-            "hit@5=${ranks.count { it in 1..5 } / n} " +
-            "hit@10=${ranks.count { it in 1..10 } / n} " +
-            "MRR=${ranks.sumOf { if (it > 0) 1.0 / it else 0.0 } / n}"
+    private fun metrics(ranks: List<Int>, k: Int): String {
+        val result = RetrievalMetrics.summarize(ranks, k)
+        return "n=${result.count} " +
+            "hit@1=${result.hitAt1} " +
+            "hit@5=${result.hitAt5} " +
+            "hit@$k=${result.hitAtK} " +
+            "MRR=${result.mrr} " +
+            "nDCG@$k=${result.ndcgAtK} " +
+            "hit@${k}_CI=${result.hitAtKConfidence.low}..${result.hitAtKConfidence.high} " +
+            "MRR_CI=${result.mrrConfidence.low}..${result.mrrConfidence.high}"
     }
+
+    private fun List<Double>.averageOrZero(): Double =
+        if (isEmpty()) 0.0 else average()
 
     private enum class Method {
         FTS,
@@ -247,12 +350,17 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
         DENSE_ASYMMETRIC,
         RRF_SYMMETRIC,
         RRF_ASYMMETRIC,
+        CONSERVATIVE_ASYMMETRIC,
     }
 
     private data class CaseResult(
         val query: GoldenQuery,
         val tier: GoldenBookTier,
-        val ranks: Map<Method, Int> = emptyMap(),
+        val gold: GoldSpanResolution,
+        val chapterRanks: Map<Method, Int> = emptyMap(),
+        val spanRanks: Map<Method, Int> = emptyMap(),
+        val spanCoverage: Map<Method, Double> = emptyMap(),
+        val oracleFtsDense: Boolean = false,
         val maxReturnedChapters: Map<Method, Int> = emptyMap(),
     )
 

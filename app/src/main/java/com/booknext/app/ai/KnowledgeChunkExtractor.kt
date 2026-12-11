@@ -446,23 +446,49 @@ object KnowledgeChunkExtractor {
             }
         }
         val issues = (result.draft.issues + coverageIssues).distinct()
+        val overdenseChapterIds = repairs.mapNotNull { repair ->
+            val source = sourceByIndex[repair.chapter.chapterIndex] ?: return@mapNotNull null
+            val density = KnowledgeEventDensityPolicy.evaluate(
+                source.text.length,
+                repair.chapter.events.size,
+            )
+            repair.chapter.chapterIndex.takeIf { density.overdense }
+        }.toSet()
         val raw = (listOf(result.raw) + repairs.map { it.raw })
             .filter(String::isNotBlank)
             .joinToString("\n")
+        val coverageAddedOverdensity = !result.failed && overdenseChapterIds.isNotEmpty()
         return result.copy(
             draft = result.draft.copy(
                 chapters = repairs.map { it.chapter },
                 issues = issues,
             ),
-            errorMessage = (
-                listOfNotNull(result.errorMessage) + coverageIssues
-                )
-                .filter(String::isNotBlank)
-                .distinct()
-                .joinToString("；")
-                .ifBlank { null },
             raw = raw,
             eventStates = eventStates,
+            failed = result.failed || coverageAddedOverdensity,
+            resultCategory = if (coverageAddedOverdensity) "event_overdense" else result.resultCategory,
+            failureType = if (coverageAddedOverdensity) {
+                KnowledgeCallFailure.EVENT_OVERDENSE
+            } else {
+                result.failureType
+            },
+            failedChapterIds = if (coverageAddedOverdensity) {
+                result.failedChapterIds + overdenseChapterIds
+            } else {
+                result.failedChapterIds
+            },
+            errorMessage = if (coverageAddedOverdensity) {
+                (
+                    listOfNotNull(result.errorMessage) +
+                        coverageIssues +
+                        overdenseChapterIds.map { "章节 $it 覆盖补抽后超过事件密度上限" }
+                    )
+                    .filter(String::isNotBlank)
+                    .distinct()
+                    .joinToString("；")
+            } else {
+                result.errorMessage
+            },
         )
     }
 
@@ -614,7 +640,7 @@ object KnowledgeChunkExtractor {
                 ?.let { plan.rebaseDraft(it, index) }
         }
         var merged = KnowledgeChapterSegmentMerger.merge(plan, drafts)
-        val failedResult = segmentResults.firstOrNull { it.failed }
+        var failedResult = segmentResults.firstOrNull { it.failed }
         val issues = buildList {
             addAll(segmentResults.flatMap { it.draft?.issues.orEmpty() })
             segmentResults.mapIndexedNotNull { index, result ->
@@ -685,6 +711,8 @@ object KnowledgeChunkExtractor {
         if (stillOverdense) {
             refinementFailure = KnowledgeCallFailure.EVENT_OVERDENSE
             refinementCategory = "event_overdense"
+        } else if (failedResult?.failureType == KnowledgeCallFailure.EVENT_OVERDENSE) {
+            failedResult = null
         }
         val mergedEvents = merged?.events.orEmpty()
         val eventState = when {

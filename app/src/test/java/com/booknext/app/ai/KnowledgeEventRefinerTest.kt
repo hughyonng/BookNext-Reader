@@ -138,6 +138,74 @@ class KnowledgeEventRefinerTest {
         assertEquals(1, generator.calls)
     }
 
+    @Test
+    fun largeCandidateSetIsRefinedInBoundedBatches() = runBlocking {
+        val many = (1..80).map {
+            KnowledgeEvidenceCandidate(
+                quote = "发现第${it}条重要线索",
+                text = "发现第${it}条重要线索",
+                eventType = "discovery",
+                participants = listOf("甲", "乙"),
+            )
+        }
+        val chapterSource = many.joinToString("。") { it.quote } + "。"
+        val responses = listOf(
+            listOf(1, 2),
+            listOf(37, 38),
+            listOf(73, 74),
+        ).map { indexes ->
+            buildString {
+                appendLine("<EVENT_LIST>")
+                indexes.forEach { index ->
+                    appendLine(
+                        """<EVENT evidence="发现第${index}条重要线索" participants="甲|乙">发现第${index}条线索</EVENT>""",
+                    )
+                }
+                appendLine("</EVENT_LIST>")
+            }
+        }
+        val generator = SequenceGenerator(responses)
+        val result = KnowledgeEventRefiner.refine(
+            generator = generator,
+            bookTitle = "测试书",
+            chapter = BookChapter(0, "第一章", chapterSource),
+            chapterSummary = "本章发现多条线索。",
+            candidates = many,
+            attempt = 1,
+        )
+        assertFalse(result.failed)
+        assertEquals("llm_batched", result.method)
+        assertEquals(6, result.events.size)
+        assertEquals(3, generator.calls)
+    }
+
+    @Test
+    fun failedLargeBatchFallsBackToSmallerBatches() = runBlocking {
+        val many = (1..54).map {
+            KnowledgeEvidenceCandidate(
+                quote = "发现第${it}条重要线索",
+                text = "发现第${it}条重要线索",
+                eventType = "discovery",
+                participants = listOf("甲", "乙"),
+            )
+        }
+        val chapterSource = many.joinToString("。") { it.quote } + "。"
+        val generator = FallbackBatchGenerator()
+        val result = KnowledgeEventRefiner.refine(
+            generator = generator,
+            bookTitle = "测试书",
+            chapter = BookChapter(0, "第一章", chapterSource),
+            chapterSummary = "本章发现多条线索。",
+            candidates = many,
+            attempt = 1,
+        )
+        assertFalse(result.errorMessage.orEmpty(), result.failed)
+        assertEquals("llm_batched", result.method)
+        assertTrue(result.confirmedEmpty)
+        assertTrue(result.events.isEmpty())
+        assertEquals(4, generator.calls)
+    }
+
     private class SequenceGenerator(
         private val responses: List<String>,
     ) : TextGenerator {
@@ -153,6 +221,24 @@ class KnowledgeEventRefinerTest {
         ): Flow<AiChunk> = flow {
             val response = responses[calls.coerceAtMost(responses.lastIndex)]
             calls++
+            emit(AiChunk.Text(response))
+            emit(AiChunk.Done)
+        }
+    }
+
+    private class FallbackBatchGenerator : TextGenerator {
+        override val label = "fake-fallback"
+        override val cacheTag = "fake-fallback"
+        var calls = 0
+            private set
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            calls++
+            val response = if (calls == 1) "<INVALID/>" else "<NO_EVENTS/>"
             emit(AiChunk.Text(response))
             emit(AiChunk.Done)
         }

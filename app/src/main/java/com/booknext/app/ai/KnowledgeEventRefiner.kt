@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
  * 合并同一场景中的微动作，不重新读取整章，也不创建候选列表之外的原文证据。
  */
 object KnowledgeEventRefiner {
+    private const val MAX_CANDIDATES_PER_BATCH = 36
+
     data class Result(
         val events: List<KnowledgeEvidenceCandidate> = emptyList(),
         val confirmedEmpty: Boolean = false,
@@ -169,6 +171,118 @@ object KnowledgeEventRefiner {
         if (candidates.isEmpty()) {
             return Result(confirmedEmpty = true)
         }
+        if (candidates.size <= MAX_CANDIDATES_PER_BATCH) {
+            return refineBatch(
+                generator = generator,
+                bookTitle = bookTitle,
+                chapter = chapter,
+                chapterSummary = chapterSummary,
+                candidates = candidates,
+                attempt = attempt,
+                passLabel = "事件重要性精炼",
+            )
+        }
+
+        val ordered = candidates.sortedBy { candidate ->
+            candidate.charStart.takeIf { it > 0L } ?: Long.MAX_VALUE
+        }
+        val batches = ordered.chunked(MAX_CANDIDATES_PER_BATCH)
+        val results = ArrayList<Result>(batches.size)
+        batches.forEachIndexed { index, batch ->
+            var result = refineBatch(
+                generator = generator,
+                bookTitle = bookTitle,
+                chapter = chapter,
+                chapterSummary = chapterSummary,
+                candidates = batch,
+                attempt = attempt,
+                passLabel = "事件分批精炼 ${index + 1}/${batches.size}",
+            )
+            if (result.failed && batch.size > 18) {
+                val left = refineBatch(
+                    generator = generator,
+                    bookTitle = bookTitle,
+                    chapter = chapter,
+                    chapterSummary = chapterSummary,
+                    candidates = batch.take(batch.size / 2),
+                    attempt = attempt,
+                    passLabel = "事件分批回退 ${index + 1}a/${batches.size}",
+                )
+                val right = if (!left.failed) {
+                    refineBatch(
+                        generator = generator,
+                        bookTitle = bookTitle,
+                        chapter = chapter,
+                        chapterSummary = chapterSummary,
+                        candidates = batch.drop(batch.size / 2),
+                        attempt = attempt,
+                        passLabel = "事件分批回退 ${index + 1}b/${batches.size}",
+                    )
+                } else {
+                    left
+                }
+                result = if (!left.failed && !right.failed) {
+                    mergeBatchResults(listOf(left, right))
+                } else {
+                    left.takeIf { it.failed } ?: right
+                }
+            }
+            if (result.failed) {
+                return result.copy(
+                    method = "llm_batched_failed",
+                    raw = (results.map { it.raw } + result.raw)
+                        .filter(String::isNotBlank)
+                        .joinToString("\n"),
+                )
+            }
+            results += result
+        }
+        val events = results
+            .flatMap { it.events }
+            .distinctBy {
+                ChapterIdentityPlanner.normalizeForIdentity(it.text) + "\u0000" +
+                    ChapterIdentityPlanner.normalizeForIdentity(it.quote)
+            }
+            .sortedBy { it.charStart }
+        return Result(
+            events = events,
+            confirmedEmpty = events.isEmpty() && results.all { it.confirmedEmpty },
+            raw = results.map { it.raw }
+                .filter(String::isNotBlank)
+                .joinToString("\n"),
+            finishReason = results.lastOrNull { it.finishReason != null }?.finishReason,
+            method = "llm_batched",
+        )
+    }
+
+    private fun mergeBatchResults(results: List<Result>): Result {
+        val events = results
+            .flatMap { it.events }
+            .distinctBy {
+                ChapterIdentityPlanner.normalizeForIdentity(it.text) + "\u0000" +
+                    ChapterIdentityPlanner.normalizeForIdentity(it.quote)
+            }
+            .sortedBy { it.charStart }
+        return Result(
+            events = events,
+            confirmedEmpty = events.isEmpty() && results.all { it.confirmedEmpty },
+            raw = results.map { it.raw }
+                .filter(String::isNotBlank)
+                .joinToString("\n"),
+            finishReason = results.lastOrNull { it.finishReason != null }?.finishReason,
+            method = "llm_batched",
+        )
+    }
+
+    private suspend fun refineBatch(
+        generator: TextGenerator,
+        bookTitle: String,
+        chapter: BookChapter,
+        chapterSummary: String,
+        candidates: List<KnowledgeEvidenceCandidate>,
+        attempt: Int,
+        passLabel: String,
+    ): Result {
         val initialMessages = messages(chapter.title, chapterSummary, candidates)
         return request(
             generator = generator,
@@ -177,7 +291,7 @@ object KnowledgeEventRefiner {
             candidates = candidates,
             messages = initialMessages,
             attempt = attempt,
-            passLabel = "事件重要性精炼",
+            passLabel = passLabel,
         )
     }
 

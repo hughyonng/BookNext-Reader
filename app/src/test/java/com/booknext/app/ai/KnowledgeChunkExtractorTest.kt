@@ -342,6 +342,42 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
+    fun suspiciousTailTriggersOneTargetedEventRepair() = kotlinx.coroutines.runBlocking {
+        val early = "许秀云接过密信并决定暂时离开村里。"
+        val source = buildString {
+            append(early)
+            append("山谷里的雾气慢慢升起来。".repeat(220))
+            append("颜少春忽然发现密信上的印记。")
+            append("他终于认出那是郑家的旧印。")
+            append("许茂得知消息后决定返回。")
+            append("众人开始商量下一步该怎么办。")
+        }
+        val initialRaw = """
+            <CH id="0">
+              <SUMMARY>许秀云先收到密信，之后众人发现新的线索。</SUMMARY>
+              <EVENT evidence="$early" participants="许秀云" event_type="state_change">许秀云决定暂时离开</EVENT>
+            </CH>
+        """.trimIndent()
+        val generator = CoverageRepairGenerator(initialRaw)
+
+        val result = KnowledgeChunkExtractor.extract(
+            generator = generator,
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", source)),
+            includeBlockSummary = false,
+        )
+
+        assertFalse(result.failed)
+        assertEquals(2, result.draft?.chapters?.single()?.events?.size)
+        assertEquals(1, generator.coverageRepairCalls)
+        val repaired = result.draft?.chapters?.single()?.events?.last()
+        assertTrue(repaired?.quote?.contains("发现密信上的印记") == true)
+        assertTrue((repaired?.charStart ?: 0L) > early.length.toLong())
+        assertTrue(result.draft?.issues.orEmpty().any { it.contains("尾部补抽新增 1 个事件") })
+    }
+
+    @Test
     fun missingEventMarkerMakesEventAspectPartial() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="0">
@@ -465,6 +501,35 @@ class KnowledgeChunkExtractorTest {
         ): Flow<AiChunk> = flow {
             currentCoroutineContext()[KnowledgeCallTrace]?.finishReason = finishReason
             emit(AiChunk.Text(raw))
+            emit(AiChunk.Done)
+        }
+    }
+
+    private class CoverageRepairGenerator(
+        private val initialRaw: String,
+    ) : TextGenerator {
+        override val label = "fake-coverage-repair"
+        override val cacheTag = "fake-coverage-repair"
+        var coverageRepairCalls = 0
+            private set
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            val prompt = messages.last().content
+            val response = if (prompt.contains("<SENTENCES")) {
+                coverageRepairCalls++
+                val sentenceId = Regex("""<S id="(\d+)">([^<]*)</S>""")
+                    .findAll(prompt)
+                    .first { it.groupValues[2].contains("发现密信上的印记") }
+                    .groupValues[1]
+                """<EVENT sentence="$sentenceId" participants="颜少春" actor="颜少春" event_type="discovery">颜少春发现密信上的旧印</EVENT>"""
+            } else {
+                initialRaw
+            }
+            emit(AiChunk.Text(response))
             emit(AiChunk.Done)
         }
     }

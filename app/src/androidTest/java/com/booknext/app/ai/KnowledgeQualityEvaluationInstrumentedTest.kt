@@ -599,14 +599,12 @@ class KnowledgeQualityEvaluationInstrumentedTest {
         draft: KnowledgeChapterDraft?,
         events: List<KnowledgeEvidenceCandidate>,
     ): RefinedEvents {
-        val density = KnowledgeEventDensityPolicy.evaluate(chapter.text.length, events.size)
         val refined = KnowledgeEventRefiner.refine(
             generator = generator,
             bookTitle = title,
             chapter = chapter,
             chapterSummary = draft?.summary.orEmpty(),
             candidates = events,
-            softMax = density.softMax,
             attempt = 1,
         )
         return RefinedEvents(

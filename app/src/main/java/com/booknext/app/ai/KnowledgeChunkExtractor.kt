@@ -8,6 +8,8 @@ import kotlinx.coroutines.withContext
  * 拆分重试、逐章事务写入、实体归并由上层流水线负责。
  */
 object KnowledgeChunkExtractor {
+    private const val EVENT_COVERAGE_RETRY_MAX_CHARS = 6_000
+
     enum class EventPresence {
         PRESENT,
         NONE,
@@ -53,6 +55,14 @@ object KnowledgeChunkExtractor {
     }
 
     private val chTag = Regex("""(?i)<CH\s+[^>]*?\bid\s*=""")
+
+    private data class CoverageRepair(
+        val chapter: KnowledgeChapterDraft,
+        val attempted: Boolean,
+        val addedEvents: Int = 0,
+        val issue: String? = null,
+        val raw: String = "",
+    )
 
     suspend fun extract(
         generator: TextGenerator,
@@ -193,6 +203,7 @@ object KnowledgeChunkExtractor {
         forceEvents: Boolean = false,
         localPass: KnowledgeLocalPass? = null,
         knownCharacters: List<String> = emptyList(),
+        auditEventCoverage: Boolean = true,
     ): Result {
         if (chapters.isEmpty()) return Result(null, failed = true, errorMessage = "没有待抽取章节")
         if (localPass != null && chapters.size != 1) {
@@ -290,7 +301,19 @@ object KnowledgeChunkExtractor {
                 droppedEntitiesForLog = parsed.droppedEntities
                 resultCategory = parsed.resultCategory
                 errorForLog = parsed.errorMessage
-                return parsed
+                return if (auditEventCoverage) {
+                    auditAndRepairEventCoverage(
+                        generator = generator,
+                        title = title,
+                        author = author,
+                        chapters = chapters,
+                        eventsRequired = eventsRequired,
+                        attempt = attempt,
+                        result = parsed,
+                    )
+                } else {
+                    parsed
+                }
             }
             val raw = StringBuilder()
             var failure: String? = null
@@ -351,7 +374,19 @@ object KnowledgeChunkExtractor {
             droppedEntitiesForLog = parsed.droppedEntities
             resultCategory = parsed.resultCategory
             errorForLog = parsed.errorMessage
-            return parsed
+            return if (auditEventCoverage) {
+                auditAndRepairEventCoverage(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    chapters = chapters,
+                    eventsRequired = eventsRequired,
+                    attempt = attempt,
+                    result = parsed,
+                )
+            } else {
+                parsed
+            }
         } catch (cancelled: CancellationException) {
             resultCategory = "cancelled"
             errorForLog = cancelled.message
@@ -373,6 +408,171 @@ object KnowledgeChunkExtractor {
                 droppedEntitiesForLog,
             )
         }
+    }
+
+    private suspend fun auditAndRepairEventCoverage(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+        eventsRequired: Boolean,
+        attempt: Int,
+        result: Result,
+    ): Result {
+        if (!eventsRequired || result.failed || result.draft == null) return result
+        val sourceByIndex = chapters.associateBy { it.index }
+        val repairs = result.draft.chapters.map { chapter ->
+            val source = sourceByIndex[chapter.chapterIndex]
+            if (source == null) {
+                CoverageRepair(chapter, attempted = false)
+            } else {
+                repairEventCoverageForChapter(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    source = source,
+                    chapter = chapter,
+                    attempt = attempt,
+                )
+            }
+        }
+        val coverageIssues = repairs.mapNotNull { it.issue }
+        if (repairs.none { it.attempted }) return result
+
+        val eventStates = result.eventStates.toMutableMap()
+        repairs.forEach { repair ->
+            if (repair.addedEvents > 0) {
+                eventStates[repair.chapter.chapterIndex] = KnowledgeExtractionCompletion.COMPLETE
+            }
+        }
+        val issues = (result.draft.issues + coverageIssues).distinct()
+        val raw = (listOf(result.raw) + repairs.map { it.raw })
+            .filter(String::isNotBlank)
+            .joinToString("\n")
+        return result.copy(
+            draft = result.draft.copy(
+                chapters = repairs.map { it.chapter },
+                issues = issues,
+            ),
+            errorMessage = (
+                listOfNotNull(result.errorMessage) + coverageIssues
+                )
+                .filter(String::isNotBlank)
+                .distinct()
+                .joinToString("；")
+                .ifBlank { null },
+            raw = raw,
+            eventStates = eventStates,
+        )
+    }
+
+    private suspend fun repairEventCoverageForChapter(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        source: BookChapter,
+        chapter: KnowledgeChapterDraft,
+        attempt: Int,
+    ): CoverageRepair {
+        val audit = KnowledgeEventCoveragePolicy.evaluate(
+            source = source.text,
+            events = chapter.events,
+            explicitEmpty = chapter.eventsConfirmedEmpty,
+        )
+        if (audit.covered) return CoverageRepair(chapter, attempted = false)
+        val window = eventCoverageRetryWindow(source.text, audit)
+            ?: return CoverageRepair(
+                chapter = chapter,
+                attempted = true,
+                issue = "章节 ${chapter.chapterIndex} 事件覆盖审计：${audit.reason}；尾部窗口为空",
+            )
+        val tailChapter = BookChapter(
+            index = source.index,
+            title = source.title,
+            text = window.second,
+        )
+        val candidateResult = runCatching {
+            extractEventCandidates(
+                generator = generator,
+                title = title,
+                author = author,
+                chapter = tailChapter,
+                attempt = attempt,
+            )
+        }.getOrElse { failure ->
+            return CoverageRepair(
+                chapter = chapter,
+                attempted = true,
+                issue = "章节 ${chapter.chapterIndex} 事件覆盖审计：${audit.reason}；尾部补抽异常 " +
+                    (failure.message ?: failure::class.simpleName.orEmpty()),
+            )
+        }
+        if (candidateResult.failed) {
+            return CoverageRepair(
+                chapter = chapter,
+                attempted = true,
+                issue = "章节 ${chapter.chapterIndex} 事件覆盖审计：${audit.reason}；尾部补抽失败 " +
+                    (candidateResult.errorMessage ?: candidateResult.failureType.name),
+                raw = candidateResult.raw,
+            )
+        }
+
+        val offset = window.first
+        val rebased = candidateResult.events.map { event ->
+            event.copy(
+                charStart = event.charStart + offset,
+                charEnd = event.charEnd + offset,
+            )
+        }
+        val seen = chapter.events
+            .map { ChapterIdentityPlanner.normalizeForIdentity(it.quote) }
+            .toMutableSet()
+        val added = rebased.filter { event ->
+            seen.add(ChapterIdentityPlanner.normalizeForIdentity(event.quote))
+        }
+        if (added.isEmpty()) {
+            return CoverageRepair(
+                chapter = chapter,
+                attempted = true,
+                issue = "章节 ${chapter.chapterIndex} 事件覆盖审计：${audit.reason}；尾部复核未发现新增可验证事件",
+                raw = candidateResult.raw,
+            )
+        }
+        val merged = (chapter.events + added).sortedBy { it.charStart }
+        return CoverageRepair(
+            chapter = chapter.copy(
+                events = merged,
+                eventsConfirmedEmpty = false,
+            ),
+            attempted = true,
+            addedEvents = added.size,
+            issue = "章节 ${chapter.chapterIndex} 事件覆盖审计：${audit.reason}；尾部补抽新增 ${added.size} 个事件",
+            raw = candidateResult.raw,
+        )
+    }
+
+    private fun eventCoverageRetryWindow(
+        source: String,
+        audit: KnowledgeEventCoveragePolicy.Decision,
+    ): Pair<Int, String>? {
+        val tail = KnowledgeSentenceIndex.split(source)
+            .filter { it.end > audit.lastEventEnd }
+        if (tail.isEmpty()) return null
+        val selected = ArrayList<KnowledgeSentenceSlice>()
+        var chars = 0
+        for (sentence in tail.asReversed()) {
+            if (
+                selected.isNotEmpty() &&
+                chars + sentence.text.length > EVENT_COVERAGE_RETRY_MAX_CHARS
+            ) {
+                break
+            }
+            selected += sentence
+            chars += sentence.text.length
+        }
+        selected.reverse()
+        val start = selected.firstOrNull()?.start ?: return null
+        return start to source.substring(start)
     }
 
     private suspend fun extractSplit(
@@ -397,6 +597,7 @@ object KnowledgeChunkExtractor {
                 forceEvents = forceEvents,
                 localPass = localPass,
                 knownCharacters = knownCharacters,
+                auditEventCoverage = false,
             )
             repairSegmentEventAspect(
                 generator = generator,
@@ -449,6 +650,27 @@ object KnowledgeChunkExtractor {
                 }
             }
         }
+        var coverageRaw = ""
+        val coverageIssues = if (
+            eventsRequired &&
+            merged != null &&
+            failedResult == null &&
+            refinementFailure == null
+        ) {
+            val repair = repairEventCoverageForChapter(
+                generator = generator,
+                title = title,
+                author = author,
+                source = plan.original,
+                chapter = merged,
+                attempt = attempt,
+            )
+            merged = repair.chapter
+            coverageRaw = repair.raw
+            listOfNotNull(repair.issue)
+        } else {
+            emptyList()
+        }
         val stillOverdense = if (eventsRequired && merged != null) {
             KnowledgeEventDensityPolicy.evaluate(
                 plan.original.text.length,
@@ -474,21 +696,26 @@ object KnowledgeChunkExtractor {
                     eventState == KnowledgeExtractionCompletion.COMPLETE ||
                     eventState == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
                 )
+        val allIssues = (issues + coverageIssues).distinct()
         return Result(
             draft = merged?.let {
                 KnowledgeChunkDraft(
                     blockSummary = it.summary.takeIf { summary -> includeBlockSummary && summary.isNotBlank() }
                         ?.take(600),
                     chapters = listOf(it),
-                    issues = issues,
+                    issues = allIssues,
                 )
             },
             failed = !completed,
             formatMismatch = segmentResults.any { it.formatMismatch },
-            errorMessage = issues.takeIf { it.isNotEmpty() }?.joinToString("；"),
-            raw = segmentResults.mapIndexed { index, result ->
-                "<!-- SEGMENT ${index + 1}/${segmentResults.size} -->\n${result.raw}"
-            }.joinToString("\n"),
+            errorMessage = allIssues.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            raw = (
+                segmentResults.mapIndexed { index, result ->
+                    "<!-- SEGMENT ${index + 1}/${segmentResults.size} -->\n${result.raw}"
+                } + listOf(coverageRaw)
+                )
+                .filter(String::isNotBlank)
+                .joinToString("\n"),
             resultCategory = when {
                 completed -> "success_chunked_long_chapter"
                 else -> failedResult?.resultCategory ?: refinementCategory ?: "parse_error"
@@ -510,7 +737,7 @@ object KnowledgeChunkExtractor {
                     } else {
                         KnowledgeExtractionCompletion.PARTIAL
                     },
-                    issues = issues,
+                    issues = allIssues,
                 ),
             ),
             eventStates = if (eventsRequired) {

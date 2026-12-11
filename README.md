@@ -12,6 +12,7 @@ This is not a gamified language-learning app. It is built for readers who want d
 ![Readium 3.1.2](https://img.shields.io/badge/Readium-3.1.2-2563EB)
 ![Cloud and On-Device AI](https://img.shields.io/badge/AI-Cloud%20%2B%20On--Device-8B5CF6)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/hughyonng/BookNext-Reader?display_name=tag&sort=semver)](https://github.com/hughyonng/BookNext-Reader/releases/latest)
 
 ---
 
@@ -44,9 +45,9 @@ Most e-readers are excellent at rendering books, but translation and AI often li
 | :---: | :---: |
 | ![Cloud AI providers](docs/screenshots/cloud-ai.jpg) | ![On-device models](docs/screenshots/on-device-models.jpg) |
 
-| Translation modes and prefetch controls | Knowledge extraction modes |
+| Translation modes and prefetch controls | General AI assistant |
 | :---: | :---: |
-| ![Translation settings](docs/screenshots/translation-settings.jpg) | ![Knowledge extraction modes](docs/screenshots/knowledge-build.jpg) |
+| ![Translation settings](docs/screenshots/translation-settings.jpg) | ![General AI assistant](docs/screenshots/general-ai.jpg) |
 
 ---
 

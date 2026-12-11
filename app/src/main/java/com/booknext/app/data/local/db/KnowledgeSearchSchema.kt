@@ -12,7 +12,7 @@ object KnowledgeSearchSchema {
     const val VECTOR_META_TABLE = "knowledge_vector_meta"
     const val VECTOR_CHUNK_META_TABLE = "knowledge_vector_chunks"
     const val VECTOR_TABLE_PREFIX = "knowledge_vectors_"
-    const val PASSAGE_SCHEMA_VERSION = 1
+    const val PASSAGE_SCHEMA_VERSION = 3
     const val PASSAGE_CHUNKER_VERSION = 3
 
     const val CREATE_FTS5 =
@@ -33,6 +33,8 @@ object KnowledgeSearchSchema {
             "chapterTitle UNINDEXED, sourceKind UNINDEXED, sourceHref UNINDEXED, passageIndex UNINDEXED, " +
             "charStart UNINDEXED, charEnd UNINDEXED, contentHash UNINDEXED, body, " +
             "tokenize='unicode61', detail=none, columnsize=0)"
+
+    const val DROP_PASSAGES = "DROP TABLE IF EXISTS `$PASSAGE_TABLE`"
 
     const val CREATE_PASSAGE_BOOKS =
         "CREATE TABLE IF NOT EXISTS `$PASSAGE_BOOKS` (" +

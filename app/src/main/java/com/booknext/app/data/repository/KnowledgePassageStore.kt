@@ -408,6 +408,17 @@ class KnowledgePassageStore @Inject constructor(
     }
 
     private fun ensureSchema(c: SQLiteConnection) {
+        val currentVersion = c.prepare("PRAGMA user_version").use { statement ->
+            if (statement.step()) statement.getInt(0) else 0
+        }
+        if (currentVersion < KnowledgeSearchSchema.PASSAGE_SCHEMA_VERSION) {
+            c.prepare(KnowledgeSearchSchema.DROP_PASSAGES).use { it.step() }
+            c.prepare("DROP TABLE IF EXISTS `${KnowledgeSearchSchema.PASSAGE_BOOKS}`").use { it.step() }
+            c.prepare("DROP TABLE IF EXISTS `${KnowledgeSearchSchema.PASSAGE_CHAPTERS}`").use { it.step() }
+            c.prepare(
+                "PRAGMA user_version = ${KnowledgeSearchSchema.PASSAGE_SCHEMA_VERSION}",
+            ).use { it.step() }
+        }
         c.prepare(KnowledgeSearchSchema.CREATE_PASSAGES).use { it.step() }
         c.prepare(KnowledgeSearchSchema.CREATE_PASSAGE_BOOKS).use { it.step() }
         c.prepare(KnowledgeSearchSchema.CREATE_PASSAGE_CHAPTERS).use { it.step() }

@@ -630,7 +630,10 @@ object KnowledgeChunkExtractor {
                 plan.original.text.length,
                 merged.events.size,
             )
-            if (density.overdense) {
+            val microActionCount = merged.events.count { event ->
+                KnowledgeGoldenEvaluation.isLikelyMicroAction(event.text, event.participants)
+            }
+            if (density.overdense || microActionCount > 0) {
                 val refined = KnowledgeEventRefiner.refine(
                     generator = generator,
                     bookTitle = title,

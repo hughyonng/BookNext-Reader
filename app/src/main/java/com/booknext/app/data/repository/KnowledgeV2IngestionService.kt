@@ -11,6 +11,7 @@ import com.booknext.app.ai.KnowledgeChunkExtractor
 import com.booknext.app.ai.KnowledgeChunkPrompts
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeEventConfirmationPolicy
+import com.booknext.app.ai.KnowledgeEventDensityPolicy
 import com.booknext.app.ai.KnowledgeEventRefiner
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeCoverageTarget
@@ -244,7 +245,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             startedAt = directStartedAt,
             result = direct,
         )
-        direct = refineOverdenseEvents(
+        direct = refineFlaggedEvents(
             bookId = bookId,
             title = title,
             block = block,
@@ -587,7 +588,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         }
     }
 
-    private suspend fun refineOverdenseEvents(
+    private suspend fun refineFlaggedEvents(
         bookId: String,
         title: String,
         block: KnowledgeBlockPlan,
@@ -597,21 +598,32 @@ class KnowledgeV2IngestionService @Inject constructor(
         result: KnowledgeChunkExtractor.Result,
     ): KnowledgeChunkExtractor.Result {
         val draft = result.draft ?: return result
-        val denseChapterIds = result.failedChapterIds.filter { chapterIndex ->
-            result.chapterStates[chapterIndex]?.issues.orEmpty()
-                .any { it.contains("密度上限") }
-        }.toSet()
-        if (denseChapterIds.isEmpty()) return result
-
         val sourceByIndex = block.chapters.associateBy { it.index }
+        val flaggedChapterIds = draft.chapters.mapNotNull { chapter ->
+            val source = sourceByIndex[chapter.chapterIndex] ?: return@mapNotNull null
+            val density = KnowledgeEventDensityPolicy.evaluate(
+                source.text.length,
+                chapter.events.size,
+            )
+            val hasMicroActions = chapter.events.any { event ->
+                com.booknext.app.ai.KnowledgeGoldenEvaluation.isLikelyMicroAction(
+                    event.text,
+                    event.participants,
+                )
+            }
+            chapter.chapterIndex.takeIf { density.overdense || hasMicroActions }
+        }.toSet()
+        if (flaggedChapterIds.isEmpty()) return result
+
         val chapters = draft.chapters.toMutableList()
         val failed = result.failedChapterIds.toMutableSet()
         val chapterStates = result.chapterStates.toMutableMap()
         val eventStates = result.eventStates.toMutableMap()
         val issues = draft.issues.toMutableList()
         var removedEvents = 0
+        var refinementFailure: KnowledgeCallFailure? = null
 
-        denseChapterIds.forEach { chapterIndex ->
+        flaggedChapterIds.forEach { chapterIndex ->
             val arrayIndex = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
             val original = chapters.getOrNull(arrayIndex) ?: return@forEach
             val source = sourceByIndex[chapterIndex] ?: return@forEach
@@ -635,6 +647,9 @@ class KnowledgeV2IngestionService @Inject constructor(
                 refinement = refined,
             )
             if (refined.failed) {
+                if (chapterIndex in failed) {
+                    refinementFailure = refined.failureType
+                }
                 issues += "章节 $chapterIndex 事件精炼失败：${refined.errorMessage.orEmpty()}"
                 return@forEach
             }
@@ -659,13 +674,25 @@ class KnowledgeV2IngestionService @Inject constructor(
         }
 
         val allResolved = failed.isEmpty()
+        val failureType = if (allResolved) {
+            KnowledgeCallFailure.NONE
+        } else {
+            refinementFailure
+                ?: result.failureType.takeIf { it != KnowledgeCallFailure.NONE }
+                ?: KnowledgeCallFailure.EVENT_OVERDENSE
+        }
+        val distinctIssues = issues.distinct()
         return result.copy(
-            draft = draft.copy(chapters = chapters, issues = issues.distinct()),
+            draft = draft.copy(chapters = chapters, issues = distinctIssues),
             failed = !allResolved || result.formatMismatch ||
                 result.finishReason.equals("length", ignoreCase = true),
-            errorMessage = if (allResolved) null else result.errorMessage,
-            resultCategory = if (allResolved) "success_with_refinement" else "event_overdense",
-            failureType = if (allResolved) KnowledgeCallFailure.NONE else KnowledgeCallFailure.EVENT_OVERDENSE,
+            errorMessage = distinctIssues.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            resultCategory = if (allResolved) {
+                "success_with_refinement"
+            } else {
+                KnowledgeRetryPolicy.category(failureType)
+            },
+            failureType = failureType,
             failedChapterIds = failed,
             droppedEvents = result.droppedEvents + removedEvents,
             chapterStates = chapterStates,

@@ -13,7 +13,7 @@ object KnowledgeSearchSchema {
     const val VECTOR_CHUNK_META_TABLE = "knowledge_vector_chunks"
     const val VECTOR_TABLE_PREFIX = "knowledge_vectors_"
     const val PASSAGE_SCHEMA_VERSION = 1
-    const val PASSAGE_CHUNKER_VERSION = 2
+    const val PASSAGE_CHUNKER_VERSION = 3
 
     const val CREATE_FTS5 =
         "CREATE VIRTUAL TABLE IF NOT EXISTS `$TABLE` USING fts5(" +
@@ -108,11 +108,8 @@ object KnowledgeSearchSchema {
             .getOrElse { it }
 
     fun pretokenize(text: String): String =
-        KnowledgeTokenizer.tokens(text).distinct().joinToString(" ")
+        KnowledgeQueryBuilder.pretokenizeForIndex(text)
 
-    fun matchQuery(query: String, maxTokens: Int = 24): String? {
-        val tokens = KnowledgeTokenizer.tokens(query).distinct().take(maxTokens)
-        if (tokens.isEmpty()) return null
-        return tokens.joinToString(" OR ") { "\"${it.replace("\"", "\"\"")}\"" }
-    }
+    fun matchQuery(query: String, maxTokens: Int = KnowledgeQueryBuilder.MAX_QUERY_TERMS): String? =
+        KnowledgeQueryBuilder.matchQuery(query, maxTokens)
 }

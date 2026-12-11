@@ -87,15 +87,29 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 limit = RESULT_LIMIT,
                 chapters = chapters,
             )
+            val subqueryResults = if (case.evidence.size > 1) {
+                decomposeQuestion(case.question).map { subquery ->
+                    knowledgeSearch.searchPassages(
+                        snapshot = snapshot,
+                        query = subquery,
+                        limit = RESULT_LIMIT,
+                        chapters = chapters,
+                    )
+                }
+            } else {
+                emptyList()
+            }
             val result = evaluate(
                 case = case,
                 knowledgeHits = knowledgeHits,
                 passageResult = passageResult,
+                subqueryResults = subqueryResults,
             )
             Log.i(
                 TAG,
                 "CASE id=${case.id} category=${case.category} book=${case.bookLabel} " +
                     "evidence=${result.matchedNeeds}/${case.evidence.size} " +
+                    "decomposedEvidence=${result.subqueryMatchedNeeds}/${case.evidence.size} " +
                     "knowledgeRank=${result.knowledgeRank} passageRank=${result.passageRank} " +
                     "unionRank=${result.unionRank} completeRank=${result.completeRank} " +
                     "knowledgeSources=${result.knowledgeSources} " +
@@ -164,6 +178,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         case: QaCase,
         knowledgeHits: List<KnowledgeSearchHit>,
         passageResult: KnowledgePassageSearchResult,
+        subqueryResults: List<KnowledgePassageSearchResult>,
     ): CaseResult {
         val matchesByNeed = case.evidence.map { need ->
             val knowledgeRank = knowledgeHits.indexOfFirst { hit ->
@@ -181,9 +196,18 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val knowledgeRanks = matchesByNeed.map { it.knowledgeRank }
         val passageRanks = matchesByNeed.map { it.passageRank }
         val unionRanks = matchesByNeed.map { it.unionRank }
+        val subqueryMatchedNeeds = case.evidence.count { need ->
+            subqueryResults.any { result ->
+                result.hits.any { hit ->
+                    hit.chapterIndex == need.chapterIndex &&
+                        need.anchors.any(hit.quote::contains)
+                }
+            }
+        }
         return CaseResult(
             case = case,
             matchedNeeds = unionRanks.count { it > 0 },
+            subqueryMatchedNeeds = subqueryMatchedNeeds,
             knowledgeRank = firstPositive(knowledgeRanks),
             passageRank = firstPositive(passageRanks),
             unionRank = firstPositive(unionRanks),
@@ -223,6 +247,12 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             "SUMMARY scope=$scope evidenceItems=" +
                 "${results.sumOf { it.matchedNeeds }}/${results.sumOf { it.case.evidence.size }} " +
                 "fullCoverage=${results.count { it.completeRank > 0 }}/${results.size} " +
+                "decomposedItems=" +
+                "${results.sumOf { it.subqueryMatchedNeeds }}/" +
+                "${results.filter { it.case.evidence.size > 1 }.sumOf { it.case.evidence.size }} " +
+                "decomposedFullCoverage=" +
+                "${results.count { it.subqueryMatchedNeeds == it.case.evidence.size && it.case.evidence.size > 1 }}" +
+                "/${results.count { it.case.evidence.size > 1 }} " +
                 "knowledgeRoutes=" +
                 results.groupingBy { it.knowledgeSources }.eachCount().entries
                     .joinToString(",") { "${it.key}:${it.value}" },
@@ -246,6 +276,14 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
 
     private fun firstPositive(values: List<Int>): Int =
         values.filter { it > 0 }.minOrNull() ?: 0
+
+    private fun decomposeQuestion(question: String): List<String> =
+        question
+            .split('，', ',', '；', ';')
+            .map(String::trim)
+            .map { it.removeSuffix("？").removeSuffix("?") }
+            .filter { it.length >= 2 }
+            .distinct()
 
     private fun minPositive(left: Int, right: Int): Int =
         listOf(left, right).filter { it > 0 }.minOrNull() ?: 0
@@ -279,6 +317,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
     private data class CaseResult(
         val case: QaCase,
         val matchedNeeds: Int,
+        val subqueryMatchedNeeds: Int,
         val knowledgeRank: Int,
         val passageRank: Int,
         val unionRank: Int,

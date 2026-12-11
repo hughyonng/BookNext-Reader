@@ -19,8 +19,7 @@ object KnowledgeNamePolicy {
     )
     private val genericItems = setOf(
         "希望", "控制", "情况", "事情", "问题", "意见", "消息", "时间",
-        "力量", "生命", "世界", "书籍", "东西", "衣服", "纸条", "点心",
-        "矿石", "食物", "水", "钱", "票子", "物品", "工具",
+        "力量", "生命", "世界", "东西", "物品",
     )
     private val firstPersonAliases = setOf("我", "俺", "咱")
     private val factionSuffixes = listOf(

@@ -501,6 +501,8 @@ P3-B 应定义为：
 - 事件 evidence 没有持久化 `charStart/charEnd`。
 - 事件与命名候选在分节抽取时带有章内字符偏移，分节结果在合并前已经 rebase 回整章坐标。
 - 写库阶段当前丢弃了这些事件/evidence 偏移。
+- `quoteText` 不是模型原始输出的任意句子，而是证据匹配器从当前章节原文定位后的 `located.originalQuote`。
+- 严格匹配、近似匹配和本地回退最终都会把定位后的原文章节片段写入 quote。
 
 因此定位级评测不能直接读取现存 evidence offset，必须二选一：
 
@@ -513,6 +515,29 @@ P3-B 应定义为：
 - 校验 quote 在章节中的唯一性。
 - 对非唯一 quote 标记为无法确定性定位，不静默选择第一个。
 - 校验 `contentHash` 或规范化文本，防止分节和重排漂移。
+- 记录 `offsetSource ∈ {persisted, quote_lookup_unique, quote_lookup_ordered}`。
+- 旧数据没有原始 `sourceContentHash`，其定位结果必须标成“基于当前章节正文”的条件性结论。
+- 新旧偏移来源不得合并成一个不可区分的总分。
+
+证据定位状态：
+
+- `unique`：quote 在章节内唯一命中。
+- `resolved_by_order`：利用 EventSource.sequence 和原文顺序单调约束推断，只作第三层分析。
+- `ambiguous`：多处命中且无法证明。
+- `missing`：当前章节中找不到 quote。
+
+歧义和缺失是数据/回填问题，不是系统能力问题。报告三层结果：
+
+1. **主指标**：只用 unique，同时报告 unique / 全部事件覆盖率。
+2. **下界**：ambiguous + missing 都算未命中。
+3. **上界**：ambiguous 时任一命中即算命中，只作敏感性分析。
+
+若上下界结论不一致，先修数据，不选择一个数字掩盖问题。
+
+偏差检查：
+
+- 按 quote 长度分桶报告歧义率。
+- 防止主指标偏向“长而独特”的 quote。
 
 重叠指标：
 
@@ -529,6 +554,11 @@ P3-B 应定义为：
 - 任一 source 满足即算事件命中。
 - 同时报告最佳 source 的距离。
 
+可以立即计算：
+
+- `same_chapter` 只依赖 `stableChapterId`，现有数据即可先得到一版同章指标。
+- 邻近、重叠、包含和覆盖率等指标等待唯一回查或新 offset 后再计算。
+
 #### Q11：题目 schema 修正
 
 调整为：
@@ -542,6 +572,23 @@ P3-B 应定义为：
 - 新增 `annotation_version`、`annotator`、`reviewed_by`。
 - 新增每章 `source_hash` / `content_hash`，配合同章 anchor 断言。
 - 自动派生 `lexical_overlap`、`n_conditions`、`chapter_position_bucket`。
+
+新 evidence schema 额外保存：
+
+- `charStart`
+- `charEnd`
+- `sourceContentHash`
+- `offsetBasis ∈ {raw_chapter, normalized_chapter}`
+- `offsetSource`
+
+写库后必须做读回校验：
+
+- 用 `charStart/charEnd` 从当前章节截取片段。
+- 规范化后应与 `quoteText` 一致。
+- 该检查应成为测试，防止分节逻辑改动造成静默漂移。
+
+新管线不需要依赖 quote 回查。`rebaseDraft()` 已把偏移校正回整章，只需在
+`KnowledgeV2Writer.evidence()` 写入时持久化已有偏移。
 
 不增加：
 
@@ -664,8 +711,11 @@ P3-B 应定义为：
 locator 当前实现约束：
 
 - 现存 evidence 没有保存事件偏移，只有章节和 quote。
+- 现存 quote 是抽取时匹配器定位后的原文片段，不是模型自由生成的句子。
 - 第一阶段按 `stableChapterId + quoteText` 在章节中回查唯一位置。
 - 回查不到唯一位置时标为 indeterminate，不进入主命中。
+- 主指标使用 unique；另报 ambiguous/missing 全算失败的下界，以及 ambiguous 任取命中的上界。
+- 按 `offsetSource` 和 quote 长度分桶，防止回填偏差。
 - 第二阶段再考虑把 `charStart/charEnd` 写入 evidence schema。
 
 定位指标：
@@ -895,13 +945,13 @@ locator 当前实现约束：
 - Q7：下一轮外部审查先看 P3-A 评测，再看别名链路，最后看事件覆盖。
 - Q8：别名收益题 20 道 + 硬负例 10 道，误触发率在所有触发题上统计。
 - Q9：非规范别名补规范名；规范名名字问法补 1 个题面未出现的高置信别名。
-- Q10：定位指标拆为同章、邻近、任意重叠、包含和覆盖率分层指标。
+- Q10：定位指标拆为同章、邻近、任意重叠、包含和覆盖率分层指标；歧义/缺失用上下界敏感性分析。
 - Q11：schema 增加 span 级 post_hoc、combine、门控预期、题目来源、回答金标和标注元信息。
 
 ### 11.2 项目方仍需确认
 
 1. 是否正式接受约 145 题、章节分层和 20% 双标注人工成本。
-2. 现存 evidence 的定位方案：评测时 quote 回查，还是升级 schema 并回填 offset。
+2. 何时升级 evidence schema：新管线立即持久化 offset，旧数据先用 quote 唯一回查并分层报告。
 3. 别名新增 bigram 预算的初始值，以及“高置信别名”的确定性排序规则。
 4. 覆盖审计的初始尾部字数、比例和触发率阈值。
 5. P3-B 第三个模型选择，以及能力上限线使用的 hold-out 子集规模。

@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.booknext.app.data.repository.KnowledgeAccessScope
+import com.booknext.app.data.repository.KnowledgeQueryAliasExpander
 import com.booknext.app.data.repository.KnowledgeSearchHit
 import com.booknext.app.data.repository.KnowledgeSnapshot
 import dagger.hilt.android.EntryPointAccessors
@@ -34,6 +35,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val content = entry.content()
         val knowledgeRead = entry.knowledgeRead()
         val knowledgeSearch = entry.knowledgeSearch()
+        val rawPassageSearch = entry.knowledgePassages()
         val goldenBooks = KnowledgeRetrievalGoldenSet.books.associateBy { it.label }
         val chaptersByLabel = HashMap<String, List<BookChapter>>()
         val snapshotsByLabel = HashMap<String, KnowledgeSnapshot>()
@@ -76,16 +78,25 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             val book = goldenBooks.getValue(case.bookLabel)
             val chapters = chaptersByLabel.getValue(case.bookLabel)
             val snapshot = snapshotsByLabel.getValue(case.bookLabel)
+            val expandedQuery = KnowledgeQueryAliasExpander.expand(snapshot, case.question)
             val knowledgeHits = knowledgeSearch.search(
                 snapshot = snapshot,
                 query = case.question,
                 limit = RESULT_LIMIT,
+            )
+            val rawPassageResult = rawPassageSearch.search(
+                bookId = book.bookId,
+                query = case.question,
+                maxVisibleChapterIndex = chapters.maxOf { it.index },
+                limit = RESULT_LIMIT,
+                chapters = chapters,
             )
             val passageResult = knowledgeSearch.searchPassages(
                 snapshot = snapshot,
                 query = case.question,
                 limit = RESULT_LIMIT,
                 chapters = chapters,
+                expandAliases = true,
             )
             val subqueryResults = if (case.evidence.size > 1) {
                 decomposeQuestion(case.question).map { subquery ->
@@ -103,6 +114,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 case = case,
                 knowledgeHits = knowledgeHits,
                 passageResult = passageResult,
+                rawPassageResult = rawPassageResult,
                 subqueryResults = subqueryResults,
             )
             Log.i(
@@ -110,10 +122,16 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 "CASE id=${case.id} category=${case.category} book=${case.bookLabel} " +
                     "evidence=${result.matchedNeeds}/${case.evidence.size} " +
                     "decomposedEvidence=${result.subqueryMatchedNeeds}/${case.evidence.size} " +
-                    "knowledgeRank=${result.knowledgeRank} passageRank=${result.passageRank} " +
+                    "aliasExpanded=${expandedQuery.expanded} " +
+                    "aliasEntities=${expandedQuery.matchedEntityIds.size} " +
+                    "knowledgeRank=${result.knowledgeRank} " +
+                    "aliasPassageRank=${result.passageRank} " +
+                    "productionPassageRank=${result.rawPassageRank} " +
+                    "productionEvidence=${result.rawPassageMatchedNeeds}/${case.evidence.size} " +
                     "unionRank=${result.unionRank} completeRank=${result.completeRank} " +
                     "knowledgeSources=${result.knowledgeSources} " +
                     "knowledgeTop=${result.knowledgeTop} passageTop=${result.passageTop} " +
+                    "rawPassageTop=${result.rawPassageTop} " +
                     "trace=${passageResult.trace.mode}/${passageResult.trace.elapsedMs}ms",
             )
             result
@@ -142,12 +160,20 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                     .getValue(result.case.bookLabel)
                     .maxOf { it.index }
                 result.knowledgeMaxChapter <= visibleThrough &&
-                    result.passageMaxChapter <= visibleThrough
+                    result.passageMaxChapter <= visibleThrough &&
+                    result.rawPassageMaxChapter <= visibleThrough
             },
         )
         assertTrue(
             "至少一条路线应命中部分证据，否则评测链路可能未接通",
             results.any { it.matchedNeeds > 0 },
+        )
+        val productionHitAtK = results.count { it.rawPassageRank in 1..RESULT_LIMIT }
+        val aliasHitAtK = results.count { it.passageRank in 1..RESULT_LIMIT }
+        assertTrue(
+            "冻结题集上，默认原始问题检索不应低于无条件别名扩展：" +
+                "production=$productionHitAtK/$aliasHitAtK",
+            productionHitAtK >= aliasHitAtK,
         )
     }
 
@@ -178,24 +204,29 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         case: QaCase,
         knowledgeHits: List<KnowledgeSearchHit>,
         passageResult: KnowledgePassageSearchResult,
+        rawPassageResult: KnowledgePassageSearchResult,
         subqueryResults: List<KnowledgePassageSearchResult>,
     ): CaseResult {
         val matchesByNeed = case.evidence.map { need ->
             val knowledgeRank = knowledgeHits.indexOfFirst { hit ->
                 hit.matches(need)
             }.let { if (it >= 0) it + 1 else 0 }
-            val passageRank = passageResult.hits.indexOfFirst { hit ->
-                hit.chapterIndex == need.chapterIndex && need.anchors.any(hit.quote::contains)
-            }.let { if (it >= 0) it + 1 else 0 }
+            val aliasPassageRank = passageRank(passageResult, need)
+            val productionPassageRank = passageRank(rawPassageResult, need)
             NeedMatch(
                 knowledgeRank = knowledgeRank,
-                passageRank = passageRank,
-                unionRank = minPositive(knowledgeRank, passageRank),
+                aliasPassageRank = aliasPassageRank,
+                productionPassageRank = productionPassageRank,
+                unionRank = minPositive(knowledgeRank, productionPassageRank),
             )
         }
         val knowledgeRanks = matchesByNeed.map { it.knowledgeRank }
-        val passageRanks = matchesByNeed.map { it.passageRank }
+        val passageRanks = matchesByNeed.map { it.aliasPassageRank }
         val unionRanks = matchesByNeed.map { it.unionRank }
+        val rawPassageRanks = matchesByNeed.map { it.productionPassageRank }
+        val rawCompleteRank = rawPassageRanks.maxOf { it }
+            .takeIf { rank -> rank > 0 && rawPassageRanks.all { it > 0 } }
+            ?: 0
         val subqueryMatchedNeeds = case.evidence.count { need ->
             subqueryResults.any { result ->
                 result.hits.any { hit ->
@@ -210,6 +241,9 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             subqueryMatchedNeeds = subqueryMatchedNeeds,
             knowledgeRank = firstPositive(knowledgeRanks),
             passageRank = firstPositive(passageRanks),
+            rawPassageRank = firstPositive(rawPassageRanks),
+            rawPassageMatchedNeeds = rawPassageRanks.count { it > 0 },
+            rawPassageCompleteRank = rawCompleteRank,
             unionRank = firstPositive(unionRanks),
             completeRank = matchesByNeed.maxOf { it.unionRank }
                 .takeIf { rank -> rank > 0 && unionRanks.all { it > 0 } }
@@ -228,18 +262,26 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             passageTop = passageResult.hits.take(3).joinToString("|") { hit ->
                 "${hit.chapterIndex}:${hit.quote.take(24)}"
             },
+            rawPassageTop = rawPassageResult.hits.take(3).joinToString("|") { hit ->
+                "${hit.chapterIndex}:${hit.quote.take(24)}"
+            },
             knowledgeMaxChapter = knowledgeHits.maxOfOrNull { it.endChapter } ?: -1,
             passageMaxChapter = passageResult.hits.maxOfOrNull { it.chapterIndex } ?: -1,
+            rawPassageMaxChapter = rawPassageResult.hits.maxOfOrNull { it.chapterIndex } ?: -1,
         )
     }
 
     private fun logSummary(scope: String, results: List<CaseResult>) {
         val knowledgeRanks = results.map { it.knowledgeRank }
         val passageRanks = results.map { it.passageRank }
+        val rawPassageRanks = results.map { it.rawPassageRank }
+        val rawCompleteRanks = results.map { it.rawPassageCompleteRank }
         val unionRanks = results.map { it.unionRank }
         val completeRanks = results.map { it.completeRank }
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} knowledge ${metrics(knowledgeRanks)}")
-        Log.i(TAG, "SUMMARY scope=$scope n=${results.size} passage ${metrics(passageRanks)}")
+        Log.i(TAG, "SUMMARY scope=$scope n=${results.size} aliasPassage ${metrics(passageRanks)}")
+        Log.i(TAG, "SUMMARY scope=$scope n=${results.size} productionPassage ${metrics(rawPassageRanks)}")
+        Log.i(TAG, "SUMMARY scope=$scope n=${results.size} productionComplete ${metrics(rawCompleteRanks)}")
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} union ${metrics(unionRanks)}")
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} complete ${metrics(completeRanks)}")
         Log.i(
@@ -247,6 +289,10 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             "SUMMARY scope=$scope evidenceItems=" +
                 "${results.sumOf { it.matchedNeeds }}/${results.sumOf { it.case.evidence.size }} " +
                 "fullCoverage=${results.count { it.completeRank > 0 }}/${results.size} " +
+                "productionEvidenceItems=" +
+                "${results.sumOf { it.rawPassageMatchedNeeds }}/" +
+                "${results.sumOf { it.case.evidence.size }} " +
+                "rawFullCoverage=${results.count { it.rawPassageCompleteRank > 0 }}/${results.size} " +
                 "decomposedItems=" +
                 "${results.sumOf { it.subqueryMatchedNeeds }}/" +
                 "${results.filter { it.case.evidence.size > 1 }.sumOf { it.case.evidence.size }} " +
@@ -288,6 +334,13 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
     private fun minPositive(left: Int, right: Int): Int =
         listOf(left, right).filter { it > 0 }.minOrNull() ?: 0
 
+    private fun passageRank(
+        result: KnowledgePassageSearchResult,
+        need: QaEvidenceNeed,
+    ): Int = result.hits.indexOfFirst { hit ->
+        hit.chapterIndex == need.chapterIndex && need.anchors.any(hit.quote::contains)
+    }.let { if (it >= 0) it + 1 else 0 }
+
     private data class QaEvidenceNeed(
         val chapterIndex: Int,
         val anchors: List<String>,
@@ -310,7 +363,8 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
 
     private data class NeedMatch(
         val knowledgeRank: Int,
-        val passageRank: Int,
+        val aliasPassageRank: Int,
+        val productionPassageRank: Int,
         val unionRank: Int,
     )
 
@@ -320,13 +374,18 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val subqueryMatchedNeeds: Int,
         val knowledgeRank: Int,
         val passageRank: Int,
+        val rawPassageRank: Int,
+        val rawPassageMatchedNeeds: Int,
+        val rawPassageCompleteRank: Int,
         val unionRank: Int,
         val completeRank: Int,
         val knowledgeSources: String,
         val knowledgeTop: String,
         val passageTop: String,
+        val rawPassageTop: String,
         val knowledgeMaxChapter: Int,
         val passageMaxChapter: Int,
+        val rawPassageMaxChapter: Int,
     )
 
     private companion object {

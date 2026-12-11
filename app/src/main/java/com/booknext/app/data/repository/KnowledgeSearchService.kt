@@ -46,14 +46,23 @@ class KnowledgeSearchService @Inject constructor(
     private val indexer: KnowledgeSearchIndexer,
     private val passageSearch: KnowledgePassageSearchService? = null,
 ) {
+    /**
+     * 段落检索默认保留原始问题。实体别名扩展会增加 query term，实测会挤掉普通事实和因果题的
+     * FTS 命中，因此只在调用方明确识别为别名问法时才启用。
+     */
     suspend fun searchPassages(
         snapshot: KnowledgeSnapshot,
         query: String,
         limit: Int = 8,
         chapters: List<BookChapter>? = null,
+        expandAliases: Boolean = false,
     ): KnowledgePassageSearchResult = passageSearch?.search(
         bookId = snapshot.scope.bookId,
-        query = KnowledgeQueryAliasExpander.expand(snapshot, query).text,
+        query = if (expandAliases) {
+            KnowledgeQueryAliasExpander.expand(snapshot, query).text
+        } else {
+            query
+        },
         maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
             snapshot.scope.maxVisibleChapterIndex
         } else {

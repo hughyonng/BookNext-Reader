@@ -2,6 +2,7 @@ package com.booknext.app.ai
 
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.KnowledgeBookContentLoader
+import com.booknext.app.data.repository.KnowledgePassageSearchService
 import com.booknext.app.data.repository.KnowledgeReadRepository
 import com.booknext.app.data.repository.KnowledgeSearchService
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
@@ -20,4 +21,5 @@ interface KnowledgeEvaluationEntryPoint {
     fun buildStates(): KnowledgeBuildStateDao
     fun knowledgeRead(): KnowledgeReadRepository
     fun knowledgeSearch(): KnowledgeSearchService
+    fun knowledgePassages(): KnowledgePassageSearchService
 }

@@ -141,6 +141,41 @@
 - MRR：0.1296
 - 事实/事件路线只在 3/18 题命中。
 
+定位级补测：
+
+| 指标 | 结果 |
+|---|---:|
+| 展示文本 anchor 命中 | 16.7%（3/18） |
+| evidence 同章命中 | 38.9%（7/18） |
+| unique quote 定位命中 | 22.2%（4/18） |
+| ambiguous 上界命中 | 22.2%（4/18） |
+
+142 条知识库候选 evidence 的分类：
+
+| 分类 | 数量 |
+|---|---:|
+| 不同章节 | 128 |
+| unique 且与 gold 重叠 | 4 |
+| unique 但未与 gold 重叠 | 9 |
+| ambiguous 且与 gold 重叠 | 0 |
+| ambiguous 但未与 gold 重叠 | 1 |
+| missing | 0 |
+
+quote 长度分桶：
+
+| 长度 | 总数 | ambiguous | missing | ambiguous rate |
+|---|---:|---:|---:|---:|
+| ≤12 字 | 20 | 1 | 0 | 5.0% |
+| 13～30 字 | 63 | 0 | 0 | 0% |
+| >30 字 | 59 | 0 | 0 | 0% |
+
+初步解释：
+
+- 现有 quote 是抽取时定位后的原文章节片段，142 条候选 evidence 没有 missing。
+- 歧义很低，只出现在短 quote 中。
+- “同章”过宽，7 道同章题里只有 4 道能进一步定位到与 gold 重叠的 evidence。
+- unique offset 比展示文本 anchor 多命中 1 题，来自同一事件的第二个 EventSource；旧逻辑只看第一个 source 会漏掉。
+
 组合路线：
 
 - 原文 passage + 知识库事实/事件 MRR：0.3398

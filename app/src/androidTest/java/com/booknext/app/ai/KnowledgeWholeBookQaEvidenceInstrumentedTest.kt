@@ -7,6 +7,7 @@ import com.booknext.app.data.repository.KnowledgeAccessScope
 import com.booknext.app.data.repository.KnowledgeQueryAliasExpander
 import com.booknext.app.data.repository.KnowledgeSearchHit
 import com.booknext.app.data.repository.KnowledgeSnapshot
+import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -113,6 +114,8 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             val result = evaluate(
                 case = case,
                 knowledgeHits = knowledgeHits,
+                snapshot = snapshot,
+                chapters = chapters,
                 passageResult = passageResult,
                 rawPassageResult = rawPassageResult,
                 subqueryResults = subqueryResults,
@@ -125,6 +128,9 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                     "aliasExpanded=${expandedQuery.expanded} " +
                     "aliasEntities=${expandedQuery.matchedEntityIds.size} " +
                     "knowledgeRank=${result.knowledgeRank} " +
+                    "knowledgeSameChapterRank=${result.knowledgeSameChapterRank} " +
+                    "knowledgeUniqueRank=${result.knowledgeUniqueRank} " +
+                    "knowledgeUpperRank=${result.knowledgeUpperRank} " +
                     "aliasPassageRank=${result.passageRank} " +
                     "productionPassageRank=${result.rawPassageRank} " +
                     "productionEvidence=${result.rawPassageMatchedNeeds}/${case.evidence.size} " +
@@ -175,6 +181,23 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 "production=$productionHitAtK/$aliasHitAtK",
             productionHitAtK >= aliasHitAtK,
         )
+        val knowledgeTextHitAtK = results.count { it.knowledgeRank in 1..RESULT_LIMIT }
+        val knowledgeUniqueLocatorHitAtK = results.count {
+            it.knowledgeUniqueRank in 1..RESULT_LIMIT
+        }
+        val knowledgeSameChapterHitAtK = results.count {
+            it.knowledgeSameChapterRank in 1..RESULT_LIMIT
+        }
+        assertTrue(
+            "unique evidence locator 不应少于展示文本 anchor 命中：" +
+                "locator=$knowledgeUniqueLocatorHitAtK text=$knowledgeTextHitAtK",
+            knowledgeUniqueLocatorHitAtK >= knowledgeTextHitAtK,
+        )
+        assertTrue(
+            "同章诊断命中不应少于 unique evidence locator：" +
+                "sameChapter=$knowledgeSameChapterHitAtK locator=$knowledgeUniqueLocatorHitAtK",
+            knowledgeSameChapterHitAtK >= knowledgeUniqueLocatorHitAtK,
+        )
     }
 
     private fun validateAnchors(
@@ -203,10 +226,18 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
     private fun evaluate(
         case: QaCase,
         knowledgeHits: List<KnowledgeSearchHit>,
+        snapshot: KnowledgeSnapshot,
+        chapters: List<BookChapter>,
         passageResult: KnowledgePassageSearchResult,
         rawPassageResult: KnowledgePassageSearchResult,
         subqueryResults: List<KnowledgePassageSearchResult>,
     ): CaseResult {
+        val locator = evaluateKnowledgeLocator(
+            case = case,
+            hits = knowledgeHits,
+            snapshot = snapshot,
+            chapters = chapters,
+        )
         val matchesByNeed = case.evidence.map { need ->
             val knowledgeRank = knowledgeHits.indexOfFirst { hit ->
                 hit.matches(need)
@@ -240,6 +271,10 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             matchedNeeds = unionRanks.count { it > 0 },
             subqueryMatchedNeeds = subqueryMatchedNeeds,
             knowledgeRank = firstPositive(knowledgeRanks),
+            knowledgeSameChapterRank = locator.sameChapterRank,
+            knowledgeUniqueRank = locator.uniqueRank,
+            knowledgeUpperRank = locator.upperRank,
+            knowledgeLocatorObservations = locator.observations,
             passageRank = firstPositive(passageRanks),
             rawPassageRank = firstPositive(rawPassageRanks),
             rawPassageMatchedNeeds = rawPassageRanks.count { it > 0 },
@@ -271,14 +306,114 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         )
     }
 
+    private fun evaluateKnowledgeLocator(
+        case: QaCase,
+        hits: List<KnowledgeSearchHit>,
+        snapshot: KnowledgeSnapshot,
+        chapters: List<BookChapter>,
+    ): KnowledgeLocatorEvaluation {
+        val chapterByIndex = chapters.associateBy { it.index }
+        val evidenceById = snapshot.evidence.associateBy { it.evidenceId }
+        val sourcesByEvent = snapshot.eventSources.groupBy { it.eventId }
+        val anchorRanges = case.evidence.associateWith { need ->
+            val text = chapterByIndex[need.chapterIndex]?.text.orEmpty()
+            need.anchors.flatMap { anchor ->
+                KnowledgeQuoteLocator.locate(text, anchor).occurrences
+            }
+        }
+        val observations = ArrayList<EvidenceLocationObservation>()
+        var sameChapterRank = 0
+        var uniqueRank = 0
+        var upperRank = 0
+
+        hits.forEachIndexed { index, hit ->
+            val evidence = when {
+                hit.kind == "event" -> sourcesByEvent[hit.id]
+                    .orEmpty()
+                    .mapNotNull { source -> evidenceById[source.evidenceId] }
+
+                hit.kind.startsWith("fact:") -> hit.evidenceId
+                    ?.let(evidenceById::get)
+                    ?.let(::listOf)
+                    .orEmpty()
+
+                else -> emptyList()
+            }.distinctBy { it.evidenceId }
+            if (evidence.isEmpty()) return@forEachIndexed
+
+            val hitObservations = evidence.map { item ->
+                val chapterText = chapterByIndex[item.chapterIndex]?.text.orEmpty()
+                val location = KnowledgeQuoteLocator.locate(chapterText, item.quoteText)
+                val matchingNeeds = case.evidence.filter { need ->
+                    need.chapterIndex == item.chapterIndex
+                }
+                val overlapsGold = matchingNeeds.any { need ->
+                    anchorRanges[need].orEmpty().any { gold ->
+                        location.occurrences.any { occurrence ->
+                            KnowledgeQuoteLocator.overlapLength(occurrence, gold) > 0
+                        }
+                    }
+                }
+                EvidenceLocationObservation(
+                    evidenceId = item.evidenceId,
+                    quoteLength = item.quoteText.length,
+                    status = location.status,
+                    sameChapter = matchingNeeds.isNotEmpty(),
+                    overlapsGold = overlapsGold,
+                )
+            }
+            observations += hitObservations
+
+            val rank = index + 1
+            if (sameChapterRank == 0 && hitObservations.any { it.sameChapter }) {
+                sameChapterRank = rank
+            }
+            val hasUniqueOverlap = hitObservations.any { observation ->
+                observation.status == KnowledgeQuoteLocationStatus.UNIQUE &&
+                    observation.overlapsGold
+            }
+            if (uniqueRank == 0 && hasUniqueOverlap) {
+                uniqueRank = rank
+            }
+            if (upperRank == 0 && hitObservations.any { it.overlapsGold }) {
+                upperRank = rank
+            }
+        }
+
+        return KnowledgeLocatorEvaluation(
+            sameChapterRank = sameChapterRank,
+            uniqueRank = uniqueRank,
+            upperRank = upperRank,
+            observations = observations.distinctBy { it.evidenceId },
+        )
+    }
+
     private fun logSummary(scope: String, results: List<CaseResult>) {
         val knowledgeRanks = results.map { it.knowledgeRank }
+        val knowledgeSameChapterRanks = results.map { it.knowledgeSameChapterRank }
+        val knowledgeUniqueRanks = results.map { it.knowledgeUniqueRank }
+        val knowledgeUpperRanks = results.map { it.knowledgeUpperRank }
         val passageRanks = results.map { it.passageRank }
         val rawPassageRanks = results.map { it.rawPassageRank }
         val rawCompleteRanks = results.map { it.rawPassageCompleteRank }
         val unionRanks = results.map { it.unionRank }
         val completeRanks = results.map { it.completeRank }
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} knowledge ${metrics(knowledgeRanks)}")
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} knowledgeSameChapter " +
+                metrics(knowledgeSameChapterRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} knowledgeUniqueLocator " +
+                metrics(knowledgeUniqueRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} knowledgeUpperLocator " +
+                metrics(knowledgeUpperRanks),
+        )
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} aliasPassage ${metrics(passageRanks)}")
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} productionPassage ${metrics(rawPassageRanks)}")
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} productionComplete ${metrics(rawCompleteRanks)}")
@@ -303,6 +438,44 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 results.groupingBy { it.knowledgeSources }.eachCount().entries
                     .joinToString(",") { "${it.key}:${it.value}" },
         )
+        logLocatorEvidenceSummary(scope, results)
+    }
+
+    private fun logLocatorEvidenceSummary(scope: String, results: List<CaseResult>) {
+        val observations = results.flatMap { it.knowledgeLocatorObservations }
+        val otherChapter = observations.count { !it.sameChapter }
+        val sameChapter = observations.filter { it.sameChapter }
+        val missing = sameChapter.count { it.status == KnowledgeQuoteLocationStatus.MISSING }
+        val uniqueOverlap = sameChapter.count {
+            it.status == KnowledgeQuoteLocationStatus.UNIQUE && it.overlapsGold
+        }
+        val uniqueNoOverlap = sameChapter.count {
+            it.status == KnowledgeQuoteLocationStatus.UNIQUE && !it.overlapsGold
+        }
+        val ambiguousOverlap = sameChapter.count {
+            it.status == KnowledgeQuoteLocationStatus.AMBIGUOUS && it.overlapsGold
+        }
+        val ambiguousNoOverlap = sameChapter.count {
+            it.status == KnowledgeQuoteLocationStatus.AMBIGUOUS && !it.overlapsGold
+        }
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope knowledgeEvidence total=${observations.size} " +
+                "otherChapter=$otherChapter uniqueOverlap=$uniqueOverlap " +
+                "uniqueNoOverlap=$uniqueNoOverlap ambiguousOverlap=$ambiguousOverlap " +
+                "ambiguousNoOverlap=$ambiguousNoOverlap missing=$missing",
+        )
+        QuoteLengthBucket.entries.forEach { bucket ->
+            val values = observations.filter { bucket.contains(it.quoteLength) }
+            val ambiguous = values.count { it.status == KnowledgeQuoteLocationStatus.AMBIGUOUS }
+            val missing = values.count { it.status == KnowledgeQuoteLocationStatus.MISSING }
+            Log.i(
+                TAG,
+                "SUMMARY scope=$scope quoteBucket=${bucket.label} total=${values.size} " +
+                    "ambiguous=$ambiguous missing=$missing " +
+                    "ambiguousRate=${if (values.isEmpty()) 0.0 else ambiguous.toDouble() / values.size}",
+            )
+        }
     }
 
     private fun metrics(ranks: List<Int>): String {
@@ -361,6 +534,18 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         MULTI_EVIDENCE,
     }
 
+    private enum class QuoteLengthBucket(
+        val label: String,
+        private val min: Int,
+        private val max: Int,
+    ) {
+        SHORT("short<=12", 0, 12),
+        MEDIUM("medium13-30", 13, 30),
+        LONG("long>30", 31, Int.MAX_VALUE);
+
+        fun contains(length: Int): Boolean = length in min..max
+    }
+
     private data class NeedMatch(
         val knowledgeRank: Int,
         val aliasPassageRank: Int,
@@ -373,6 +558,10 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val matchedNeeds: Int,
         val subqueryMatchedNeeds: Int,
         val knowledgeRank: Int,
+        val knowledgeSameChapterRank: Int,
+        val knowledgeUniqueRank: Int,
+        val knowledgeUpperRank: Int,
+        val knowledgeLocatorObservations: List<EvidenceLocationObservation>,
         val passageRank: Int,
         val rawPassageRank: Int,
         val rawPassageMatchedNeeds: Int,
@@ -386,6 +575,21 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val knowledgeMaxChapter: Int,
         val passageMaxChapter: Int,
         val rawPassageMaxChapter: Int,
+    )
+
+    private data class EvidenceLocationObservation(
+        val evidenceId: String,
+        val quoteLength: Int,
+        val status: KnowledgeQuoteLocationStatus,
+        val sameChapter: Boolean,
+        val overlapsGold: Boolean,
+    )
+
+    private data class KnowledgeLocatorEvaluation(
+        val sameChapterRank: Int,
+        val uniqueRank: Int,
+        val upperRank: Int,
+        val observations: List<EvidenceLocationObservation>,
     )
 
     private companion object {

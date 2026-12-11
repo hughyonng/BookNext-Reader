@@ -156,9 +156,11 @@ class KnowledgeVectorStore @Inject constructor(
                 }
             }
             val table = KnowledgeSearchSchema.vectorTable(dimensions)
+            if (metadata.isEmpty()) return@withConnection emptyList()
+            val rowIdFilter = metadata.keys.joinToString(",")
             c.prepare(
                 "SELECT rowid,distance FROM `$table` " +
-                    "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+                    "WHERE embedding MATCH ? AND rowid IN ($rowIdFilter) ORDER BY distance LIMIT ?",
             ).use { statement ->
                 statement.bindText(1, vectorJson(query))
                 statement.bindLong(2, candidateDepth.coerceAtLeast(limit).toLong())

@@ -104,49 +104,30 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                 maxVisibleChapterIndex = visibleThrough,
                 limit = 20,
             )
-            val queryVector = embedding.embed(query.query)
-            val denseCandidates = vectorStore.search(
+            val denseSymmetric = denseHits(
                 bookId = book.bookId,
-                modelId = modelKey,
+                queryVector = embedding.embed(query.query),
                 dimensions = model.dimensions,
-                query = queryVector,
-                maxVisibleChapterIndex = visibleThrough,
-                limit = 20,
-                candidateDepth = 80,
-            ).mapNotNull { hit ->
-                passageStore.findById(book.bookId, hit.passageId)
-                    ?.copy(score = 1.0 - hit.distance)
-            }
-            val rrf = KnowledgeRankFusion.fuse(ftsCandidates, denseCandidates, limit = 10)
-            val conservative = KnowledgeRankFusion.fuseConservative(
-                fts = ftsCandidates,
-                dense = denseCandidates,
-                limit = 10,
-                denseSupplementSlots = 2,
+                modelKey = modelKey,
+                visibleThrough = visibleThrough,
+                passageStore = passageStore,
+                vectorStore = vectorStore,
+            )
+            val denseAsymmetric = denseHits(
+                bookId = book.bookId,
+                queryVector = embedding.embedQuery(query.query),
+                dimensions = model.dimensions,
+                modelKey = modelKey,
+                visibleThrough = visibleThrough,
+                passageStore = passageStore,
+                vectorStore = vectorStore,
             )
             val methods = linkedMapOf(
                 Method.FTS to ftsCandidates.take(10),
-                Method.DENSE to denseCandidates.take(10),
-                Method.RRF to rrf,
-                Method.CONSERVATIVE_0 to KnowledgeRankFusion.fuseConservative(
-                    fts = ftsCandidates,
-                    dense = denseCandidates,
-                    limit = 10,
-                    denseSupplementSlots = 0,
-                ),
-                Method.CONSERVATIVE_1 to KnowledgeRankFusion.fuseConservative(
-                    fts = ftsCandidates,
-                    dense = denseCandidates,
-                    limit = 10,
-                    denseSupplementSlots = 1,
-                ),
-                Method.CONSERVATIVE_2 to conservative,
-                Method.CONSERVATIVE_3 to KnowledgeRankFusion.fuseConservative(
-                    fts = ftsCandidates,
-                    dense = denseCandidates,
-                    limit = 10,
-                    denseSupplementSlots = 3,
-                ),
+                Method.DENSE_SYMMETRIC to denseSymmetric.take(10),
+                Method.DENSE_ASYMMETRIC to denseAsymmetric.take(10),
+                Method.RRF_SYMMETRIC to KnowledgeRankFusion.fuse(ftsCandidates, denseSymmetric, limit = 10),
+                Method.RRF_ASYMMETRIC to KnowledgeRankFusion.fuse(ftsCandidates, denseAsymmetric, limit = 10),
             )
             val result = if (query.expectedChapter != null) {
                 val ranks = methods.mapValues { (_, hits) -> rankOfChapter(hits, query.expectedChapter) }
@@ -176,13 +157,34 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
         assertEquals(36, results.size)
         assertEquals(30, results.count { it.query.expectedChapter != null })
         assertEquals(6, results.count { it.query.kind == GoldenQueryKind.SPOILER })
-        assertTrue(results.filter { it.query.expectedChapter != null }.all { it.ranks.size == 7 })
+        assertTrue(results.filter { it.query.expectedChapter != null }.all { it.ranks.size == 5 })
         assertTrue(
             results.filter { it.query.kind == GoldenQueryKind.SPOILER }.all { result ->
                 result.maxReturnedChapters.values.all { it <= (result.query.visibleThrough ?: -1) }
             },
         )
         embedding.release()
+    }
+
+    private suspend fun denseHits(
+        bookId: String,
+        queryVector: FloatArray,
+        dimensions: Int,
+        modelKey: String,
+        visibleThrough: Int,
+        passageStore: KnowledgePassageStore,
+        vectorStore: KnowledgeVectorStore,
+    ): List<KnowledgePassageStoredHit> = vectorStore.search(
+        bookId = bookId,
+        modelId = modelKey,
+        dimensions = dimensions,
+        query = queryVector,
+        maxVisibleChapterIndex = visibleThrough,
+        limit = 20,
+        candidateDepth = 80,
+    ).mapNotNull { hit ->
+        passageStore.findById(bookId, hit.passageId)
+            ?.copy(score = 1.0 - hit.distance)
     }
 
     private fun currentStableChapterIds(
@@ -241,12 +243,10 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
 
     private enum class Method {
         FTS,
-        DENSE,
-        RRF,
-        CONSERVATIVE_0,
-        CONSERVATIVE_1,
-        CONSERVATIVE_2,
-        CONSERVATIVE_3,
+        DENSE_SYMMETRIC,
+        DENSE_ASYMMETRIC,
+        RRF_SYMMETRIC,
+        RRF_ASYMMETRIC,
     }
 
     private data class CaseResult(

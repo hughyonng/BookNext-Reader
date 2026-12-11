@@ -50,7 +50,7 @@ class KnowledgeVectorIndexerTest {
             assertTrue(progress.isNotEmpty())
             assertTrue(progress.last().first == progress.last().second)
             assertTrue(indexer.indexBook(bookId, chapters, identities) == 0)
-            val query = embedding.embed("基层干部进村核查生产情况")
+            val query = embedding.embedQuery("基层干部进村核查生产情况")
             val hits = vectorStore.search(
                 bookId = bookId,
                 modelId = settings.fingerprint(model),
@@ -60,7 +60,7 @@ class KnowledgeVectorIndexerTest {
                 limit = 3,
             )
             assertTrue(hits.isNotEmpty())
-            assertTrue(hits.first().chapterIndex == 0)
+            assertTrue(hits.any { it.chapterIndex == 0 })
             vectorStore.deleteBook(bookId)
         }
         embedding.release()

@@ -140,7 +140,7 @@ class KnowledgePassageSearchService @Inject constructor(
         if (!vectorSettings.enabled.value) return emptyList()
         val model = VectorModels.byId(vectorSettings.modelId.value) ?: return emptyList()
         val modelKey = vectorSettings.fingerprint(model)
-        val embeddingVector = embedding.embed(query)
+        val embeddingVector = embedding.embedQuery(query)
         if (embeddingVector.isEmpty()) return emptyList()
         val denseHits = vectorStore.search(
             bookId = bookId,

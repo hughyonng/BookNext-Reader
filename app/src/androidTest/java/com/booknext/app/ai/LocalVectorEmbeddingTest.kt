@@ -27,13 +27,13 @@ class LocalVectorEmbeddingTest {
             service.countTokens("工作组进村调查粮食收成和土地情况")
         }
         val relatedA = kotlinx.coroutines.runBlocking {
-            service.embed("工作组进村调查粮食收成和土地情况")
+            service.embedQuery("工作组进村调查粮食收成和土地情况")
         }
         val relatedB = kotlinx.coroutines.runBlocking {
-            service.embed("基层干部到村里了解生产情况")
+            service.embedQuery("基层干部到村里了解生产情况")
         }
         val unrelated = kotlinx.coroutines.runBlocking {
-            service.embed("天气晴朗，院子里开满了花")
+            service.embedQuery("天气晴朗，院子里开满了花")
         }
         assertTrue(tokenCount > 0)
         assertEquals(model.dimensions, relatedA.size)

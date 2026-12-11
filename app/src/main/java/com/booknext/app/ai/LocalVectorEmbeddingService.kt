@@ -24,14 +24,21 @@ class LocalVectorEmbeddingService @Inject constructor(
     private var handle: Long = 0L
     private var loadedModelKey: String = ""
 
-    suspend fun embed(text: String): FloatArray = withContext(Dispatchers.IO) {
+    /** 正文/段落编码：只应用 document 侧表示，不应用查询指令。 */
+    suspend fun embed(text: String): FloatArray = embedWithPrefix(text, query = false)
+
+    /** 查询编码：BGE Small ZH 等模型在这里应用模型卡要求的 query instruction。 */
+    suspend fun embedQuery(text: String): FloatArray = embedWithPrefix(text, query = true)
+
+    private suspend fun embedWithPrefix(text: String, query: Boolean): FloatArray = withContext(Dispatchers.IO) {
         if (text.isBlank()) return@withContext FloatArray(0)
         val option = VectorModels.byId(settings.modelId.value)
             ?: throw IllegalStateException("没有选择向量模型")
         if (!store.isReady(option)) throw IllegalStateException("请先下载 ${option.label}")
+        val effectiveText = (if (query) option.queryPrefix else option.documentPrefix) + text
         mutex.withLock {
             val loaded = ensureLoadedLocked(option)
-            val vector = LlamaNative.nativeEmbed(loaded, text)
+            val vector = LlamaNative.nativeEmbed(loaded, effectiveText)
                 ?: throw IllegalStateException("向量模型没有返回 embedding")
             if (vector.size != option.dimensions) {
                 throw IllegalStateException(

@@ -118,7 +118,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
             ftsLatencies += fts
 
             val dense = measureTimeMillis {
-                val queryVector = embedding.embed(case.query)
+                val queryVector = embedding.embedQuery(case.query)
                 val vectorHits = vectorStore.search(
                     bookId = BOOK_ID,
                     modelId = modelKey,

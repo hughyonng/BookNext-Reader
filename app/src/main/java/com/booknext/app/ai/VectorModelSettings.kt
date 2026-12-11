@@ -13,6 +13,8 @@ data class VectorModelOption(
     val dimensions: Int,
     val contextTokens: Int,
     val maxContextTokens: Int,
+    val queryPrefix: String,
+    val documentPrefix: String,
     val sizeText: String,
     val sizeBytes: Long,
     val language: String,
@@ -30,10 +32,12 @@ object VectorModels {
         dimensions = 512,
         contextTokens = 512,
         maxContextTokens = 512,
+        queryPrefix = "为这个句子生成表示以用于检索相关文章：",
+        documentPrefix = "",
         sizeText = "约 26 MB",
         sizeBytes = 26_472_640L,
         language = "中文",
-        note = "推荐默认模型：中文书籍准确率、体积和手机索引速度综合最优。",
+        note = "推荐默认模型：查询会自动加入中文检索指令，体积和手机索引速度也最适合。",
         fileName = "bge-small-zh-v1.5-q8_0.gguf",
         modelUrl = "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-q8_0.gguf",
         pageUrl = "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf",
@@ -46,6 +50,8 @@ object VectorModels {
         dimensions = 384,
         contextTokens = 256,
         maxContextTokens = 256,
+        queryPrefix = "",
+        documentPrefix = "",
         sizeText = "约 25 MB",
         sizeBytes = 25_008_064L,
         language = "英文",
@@ -62,6 +68,8 @@ object VectorModels {
         dimensions = 1024,
         contextTokens = 1_024,
         maxContextTokens = 8_192,
+        queryPrefix = "",
+        documentPrefix = "",
         sizeText = "约 438 MB（Q4_K_M GGUF）",
         sizeBytes = 437_778_496L,
         language = "多语言",
@@ -118,8 +126,14 @@ class VectorSettings @Inject constructor(
     }
 
     /** 向量索引身份必须包含上下文和分块算法；任一改变后旧向量自动失效。 */
-    fun fingerprint(model: VectorModelOption): String =
-        "${model.id}@ctx${contextTokensFor(model)}@embedv${KnowledgeEmbeddingChunker.VERSION}"
+    fun fingerprint(model: VectorModelOption): String {
+        val base = "${model.id}@ctx${contextTokensFor(model)}@embedv${KnowledgeEmbeddingChunker.VERSION}"
+        return if (model.documentPrefix.isBlank()) {
+            base
+        } else {
+            "$base@dp${KnowledgePassageChunker.sha256(model.documentPrefix).take(8)}"
+        }
+    }
 
     private fun storedContextTokens(model: VectorModelOption): Int =
         prefs.getInt(contextKey(model), model.contextTokens)

@@ -16,6 +16,9 @@ class VectorModelsTest {
         assertEquals(512, VectorModels.BGE_SMALL_ZH.maxContextTokens)
         assertEquals(256, VectorModels.MINI_LM.maxContextTokens)
         assertEquals(8192, VectorModels.BGE_M3.maxContextTokens)
+        assertEquals("为这个句子生成表示以用于检索相关文章：", VectorModels.BGE_SMALL_ZH.queryPrefix)
+        assertEquals("", VectorModels.BGE_SMALL_ZH.documentPrefix)
+        assertEquals("", VectorModels.BGE_M3.queryPrefix)
         assertEquals(
             "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf",
             VectorModels.BGE_M3.modelUrl,

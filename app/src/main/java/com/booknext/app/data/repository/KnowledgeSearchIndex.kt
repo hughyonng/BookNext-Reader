@@ -110,19 +110,21 @@ class KnowledgeSearchIndexer @Inject constructor(
         }.filter { document ->
             KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}").isNotBlank()
         }
-        val count = try {
+        val indexedIds = try {
             withConnection { c ->
-                c.prepare("SELECT COUNT(*) FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
+                c.prepare("SELECT docId FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
                     statement.bindText(1, snapshot.scope.bookId)
-                    if (statement.step()) statement.getInt(0) else 0
+                    buildSet<String> {
+                        while (statement.step()) add(statement.getText(0))
+                    }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            0
+            emptySet<String>()
         }
-        if (count == documents.size) return
+        if (indexedIds == documents.mapTo(HashSet()) { it.docId }) return
         replaceDocuments(documents, deleteBookId = snapshot.scope.bookId)
     }
 

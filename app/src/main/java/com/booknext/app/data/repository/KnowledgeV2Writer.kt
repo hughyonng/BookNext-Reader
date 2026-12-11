@@ -70,6 +70,14 @@ class KnowledgeV2Writer @Inject constructor(
         val evidenceId: String,
     )
 
+    private data class SearchIndexPayload(
+        val facts: List<KnowledgeFactEntity>,
+        val entityText: Map<String, String>,
+        val events: List<KnowledgeEventEntity>,
+        val eventChapters: Map<String, Int>,
+        val block: KnowledgeBlockEntity?,
+    )
+
     suspend fun writeBlock(
         bookId: String,
         model: String,
@@ -92,7 +100,7 @@ class KnowledgeV2Writer @Inject constructor(
         }
         return writeMutex.withLock {
         correction.reconcileLegacyEntities(bookId)
-        database.withTransaction {
+        val searchPayload = database.withTransaction {
         val allEntities = entityDao.allEntities(bookId).associateBy { it.entityId }.toMutableMap()
         val aliases = entityDao.allAliases(bookId)
             .mapNotNull { alias ->
@@ -355,34 +363,30 @@ class KnowledgeV2Writer @Inject constructor(
                 .joinToString(" ")
         }
         eventDao.upsertFacts(finalFacts)
-        searchIndexer.replaceFacts(finalFacts, entityText)
         finalEvents.forEach { eventDao.upsertEvent(it) }
         val eventChapters = eventSources.groupBy { it.eventId }
             .mapValues { (_, sources) -> sources.minOf { it.chapterIndex } }
-        searchIndexer.replaceEvents(finalEvents, eventChapters)
         if (eventParticipants.isNotEmpty()) eventDao.insertParticipants(eventParticipants)
         if (eventSources.isNotEmpty()) eventDao.insertSources(eventSources)
         eventDao.clearOrphanEvents(bookId)
+        var indexedBlock: KnowledgeBlockEntity? = null
         if (blockSummary != null) {
             val blockId = stableId("block", bookId, blockIndex.toString())
-            dependencyDao.upsertBlock(
-                KnowledgeBlockEntity(
-                    blockId = blockId,
-                    bookId = bookId,
-                    blockIndex = blockIndex,
-                    startChapter = blockStart,
-                    endChapter = blockEnd,
-                    summary = blockSummary,
-                    kind = blockKind,
-                    status = KnowledgeBlockStatus.COMPLETED.name,
-                    promptVersion = ChapterExtractor.PROMPT_VERSION,
-                    schemaVersion = ChapterExtractor.SCHEMA_VERSION,
-                    model = model,
-                ),
+            val blockEntity = KnowledgeBlockEntity(
+                blockId = blockId,
+                bookId = bookId,
+                blockIndex = blockIndex,
+                startChapter = blockStart,
+                endChapter = blockEnd,
+                summary = blockSummary,
+                kind = blockKind,
+                status = KnowledgeBlockStatus.COMPLETED.name,
+                promptVersion = ChapterExtractor.PROMPT_VERSION,
+                schemaVersion = ChapterExtractor.SCHEMA_VERSION,
+                model = model,
             )
-            dependencyDao.blocksFor(bookId).firstOrNull { it.blockId == blockId }?.let {
-                searchIndexer.replaceBlock(it)
-            }
+            dependencyDao.upsertBlock(blockEntity)
+            indexedBlock = dependencyDao.blocksFor(bookId).firstOrNull { it.blockId == blockId }
             dependencyDao.insertDependencies(
                 draft.chapters.map { chapter ->
                     KnowledgeDependencyEntity(
@@ -395,8 +399,18 @@ class KnowledgeV2Writer @Inject constructor(
                 },
             )
         }
-        Result(true)
+        SearchIndexPayload(
+            facts = finalFacts,
+            entityText = entityText,
+            events = finalEvents,
+            eventChapters = eventChapters,
+            block = indexedBlock,
+        )
         }
+        searchIndexer.replaceFacts(searchPayload.facts, searchPayload.entityText)
+        searchIndexer.replaceEvents(searchPayload.events, searchPayload.eventChapters)
+        searchPayload.block?.let { searchIndexer.replaceBlock(it) }
+        Result(true)
         }
     }
 

@@ -57,6 +57,7 @@ object ItemQualityPolicy {
     private val nonItemExact = setOf(
         "母鸡", "公鸡", "鸡婆", "黄牛", "水牛", "猪", "狗", "猫",
         "破屋", "灶头", "天地", "金沙江",
+        "时辰八字", "袖里乾坤", "太祖长拳", "太祖棒", "天竺佛指", "大金刚掌",
     )
     private val nonItemSuffixes = listOf(
         "江", "河", "湖", "海", "山", "岭", "沟", "坝", "村", "镇",
@@ -72,9 +73,24 @@ object ItemQualityPolicy {
         "关键", "重要", "证据", "线索", "信物", "遗物", "定情", "婚约", "遗嘱",
         "凶器", "赃物", "密信", "秘密", "奖品", "纪念", "传家", "祖传", "唯一",
         "藏有", "记录着", "证明", "罪证", "线索物",
-        "作用类似", "影响作用", "揭示", "推动", "阻止", "构成", "组成部分", "配合",
-        "用来", "用于制作", "用于施展", "用于替", "召来", "关联",
-        "确认", "已破", "招阴", "捆住",
+        "作用类似", "揭示", "推动", "阻止", "构成", "组成部分",
+        "用于制作", "用于施展", "用于替", "召来", "已破", "招阴", "捆住",
+    )
+    private val genericWeaponNames = setOf(
+        "剑", "刀", "枪", "弓", "杖", "长剑", "短剑", "利剑", "宝剑",
+        "单刀", "短刀", "钢刀", "弯刀", "快刀", "匕首", "软鞭", "长鞭",
+        "铁拐杖", "拐杖", "圆盾", "钢盾", "短箭", "长箭", "黑色小箭",
+    )
+    private val namedWeaponSuffixes = listOf(
+        "剑", "刀", "枪", "弓", "杖", "令牌", "盾", "鞭",
+    )
+    private val keyObjectSuffixes = listOf(
+        "玉佩", "印章", "日记本", "笔记本", "笔记", "地图", "钥匙",
+        "密信", "遗书", "情书", "离婚书", "证据", "账本", "账册",
+        "拓片", "钿盒", "钿盒子", "金钿小盒", "解药", "灵药",
+    )
+    private val keyObjectNames = setOf(
+        "英雄帖", "乔峰拜上", "玉钗",
     )
 
     fun filter(
@@ -102,14 +118,21 @@ object ItemQualityPolicy {
             val keyRole = keyRoleSignals.any {
                 item.note.contains(it) || item.evidence.contains(it)
             }
+            val namedWeapon = itemClass == ItemClass.WEAPON &&
+                normalized.length >= 3 &&
+                normalized !in genericWeaponNames &&
+                normalized.endsWithAny(*namedWeaponSuffixes.toTypedArray())
+            val personalPhotograph = (
+                item.name.contains("相片") ||
+                    item.name.contains("照片")
+                ) &&
+                item.name.contains("的")
             val properObject = item.name.contains("《") ||
                 item.name.contains("》") ||
-                item.name.contains("的") ||
-                normalized.endsWithAny(
-                    "剑", "刀", "枪", "弓", "杖", "令牌", "玉佩", "印章",
-                    "日记本", "笔记本", "笔记", "地图", "药", "丹", "钥匙",
-                    "信", "密信", "遗书", "情书", "离婚书", "证据", "账本", "账册",
-                )
+                normalized in keyObjectNames ||
+                normalized.endsWithAny(*keyObjectSuffixes.toTypedArray()) ||
+                namedWeapon ||
+                personalPhotograph
             val generic = normalized in genericItems ||
                 item.name.trim() in genericItems ||
                 normalized.endsWithAny(*genericSuffixes.toTypedArray())
@@ -165,13 +188,14 @@ object ItemQualityPolicy {
         val normalized = ChapterIdentityPlanner.normalizeForIdentity(name)
         val value = name.trim()
         return when {
-            normalized.endsWithAny("剑", "刀", "枪", "弓", "杖", "令牌") -> ItemClass.WEAPON
+            normalized.endsWithAny("剑", "刀", "枪", "弓", "杖", "令牌", "盾", "鞭", "匕首") ->
+                ItemClass.WEAPON
             value.contains("相片") || value.contains("照片") ->
                 if (value.contains("的")) ItemClass.KEY_OBJECT else ItemClass.OTHER
             value.contains("《") ||
                 value.contains("》") ||
                 normalized.endsWithAny(
-                    "信", "日记本", "笔记本", "笔记", "地图", "申请书", "文件",
+                    "密信", "日记本", "笔记本", "笔记", "地图", "申请书", "文件",
                     "报纸", "表", "草稿", "遗书", "情书", "离婚书", "账本", "账册",
                 ) ->
                 ItemClass.DOCUMENT
@@ -184,8 +208,7 @@ object ItemQualityPolicy {
             normalized.endsWithAny("锄头", "扁担", "斗笠", "背篼", "桶", "罐", "工具") ->
                 ItemClass.TOOL
             normalized.endsWithAny("柜", "桌", "椅", "床") -> ItemClass.FURNITURE
-            value.contains("的") ||
-                normalized.endsWithAny("玉佩", "印章", "钥匙") ->
+            normalized.endsWithAny("玉佩", "印章", "钥匙", "钿盒", "金钿小盒") ->
                 ItemClass.KEY_OBJECT
             else -> ItemClass.OTHER
         }

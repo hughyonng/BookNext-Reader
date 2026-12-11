@@ -195,4 +195,49 @@ class ItemQualityPolicyTest {
         val result = ItemQualityPolicy.filter(items, emptyList())
         assertEquals(setOf("红线", "铜钱"), result.kept.map { it.name }.toSet())
     }
+
+    @Test
+    fun filtersGenericWeaponsUnlessTheyParticipateInAKeyAction() {
+        val result = ItemQualityPolicy.filter(
+            listOf(
+                KnowledgeNamedDraft("长剑", "乔峰夺过以护阿朱", "乔峰夺过长剑"),
+                KnowledgeNamedDraft("铁拐杖", "瑞婆婆用来格开短刀", "铁拐杖格开短刀"),
+                KnowledgeNamedDraft("青灵剑", "林风的本命武器", "青灵剑"),
+            ),
+            emptyList(),
+        )
+        assertEquals(listOf("青灵剑"), result.kept.map { it.name })
+    }
+
+    @Test
+    fun filtersContainersAndTechniqueNamesEvenWhenDescribedAsUsed() {
+        val result = ItemQualityPolicy.filter(
+            listOf(
+                KnowledgeNamedDraft("大碗", "乔峰用来与群雄饮酒", "大碗"),
+                KnowledgeNamedDraft("瓷瓶", "司空玄用来盛放解药", "瓷瓶"),
+                KnowledgeNamedDraft("太祖长拳", "乔峰使用的拳法", "太祖长拳"),
+                KnowledgeNamedDraft("时辰八字", "金盒中的关键线索", "时辰八字"),
+            ),
+            emptyList(),
+        )
+        assertTrue(result.kept.isEmpty())
+    }
+
+    @Test
+    fun keepsExplicitPlotPropsFromTianlong() {
+        val result = ItemQualityPolicy.filter(
+            listOf(
+                item("英雄帖"),
+                item("乔峰拜上"),
+                item("石壁遗文拓片"),
+                item("金钿小盒"),
+                item("解药"),
+            ),
+            emptyList(),
+        )
+        assertEquals(
+            setOf("英雄帖", "乔峰拜上", "石壁遗文拓片", "金钿小盒", "解药"),
+            result.kept.map { it.name }.toSet(),
+        )
+    }
 }

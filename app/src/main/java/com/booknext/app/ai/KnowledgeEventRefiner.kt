@@ -172,7 +172,8 @@ object KnowledgeEventRefiner {
             return Result(confirmedEmpty = true)
         }
         if (candidates.size <= MAX_CANDIDATES_PER_BATCH) {
-            return refineBatch(
+            return applyRecallGuard(
+                refineBatch(
                 generator = generator,
                 bookTitle = bookTitle,
                 chapter = chapter,
@@ -180,6 +181,8 @@ object KnowledgeEventRefiner {
                 candidates = candidates,
                 attempt = attempt,
                 passLabel = "事件重要性精炼",
+                ),
+                candidates,
             )
         }
 
@@ -244,7 +247,7 @@ object KnowledgeEventRefiner {
                     ChapterIdentityPlanner.normalizeForIdentity(it.quote)
             }
             .sortedBy { it.charStart }
-        return Result(
+        val result = Result(
             events = events,
             confirmedEmpty = events.isEmpty() && results.all { it.confirmedEmpty },
             raw = results.map { it.raw }
@@ -252,6 +255,27 @@ object KnowledgeEventRefiner {
                 .joinToString("\n"),
             finishReason = results.lastOrNull { it.finishReason != null }?.finishReason,
             method = "llm_batched",
+        )
+        return applyRecallGuard(result, candidates)
+    }
+
+    private fun applyRecallGuard(
+        result: Result,
+        candidates: List<KnowledgeEvidenceCandidate>,
+    ): Result {
+        if (result.failed) return result
+        val retained = KnowledgeEventRecallGuard.retain(candidates)
+        if (retained.isEmpty()) return result
+        val events = (result.events + retained)
+            .distinctBy {
+                ChapterIdentityPlanner.normalizeForIdentity(it.text) + "\u0000" +
+                    ChapterIdentityPlanner.normalizeForIdentity(it.quote)
+            }
+            .sortedBy { it.charStart }
+        return result.copy(
+            events = events,
+            confirmedEmpty = false,
+            method = "${result.method}_guard",
         )
     }
 

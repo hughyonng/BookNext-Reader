@@ -195,6 +195,7 @@ class KnowledgeSixBookRetrievalBenchmarkInstrumentedTest {
                     "gold=${gold.status} chapter=${gold.chapterIndex} span=${gold.start}..${gold.end} " +
                     "chapterHits=${gold.occurrencesInChapter} bookChapters=${gold.matchingChaptersInBook} " +
                     "manualReview=${gold.needsManualReview} " +
+                    "contexts=${gold.contexts.take(6).joinToString(" || ")} " +
                     "chapterRanks=${result.chapterRanks} spanRanks=${result.spanRanks} " +
                     "coverage=${result.spanCoverage} oracleFtsDense=${result.oracleFtsDense} " +
                     "maxReturned=${result.maxReturnedChapters}",

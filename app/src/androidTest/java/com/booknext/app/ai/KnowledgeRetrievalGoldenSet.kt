@@ -90,7 +90,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.CAUSAL,
             query = "福贵为什么跪在家珍面前说自己完蛋了？",
             expectedChapter = 5,
-            goldAnchor = "我把家产输光啦",
+            goldAnchor = "我那副模样让她信了",
         ),
         GoldenQuery(
             id = "huozhe-spoiler",
@@ -109,7 +109,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.IDENTITY,
             query = "多年以后面对行刑队的人是谁？",
             expectedChapter = 4,
-            goldAnchor = "奥雷里亚诺·布恩迪亚上校",
+            goldAnchor = "多年以后，面对行刑队，奥雷里亚诺·布恩迪亚上校将会回想起父亲带他去见识冰块的那个遥远的下午。",
         ),
         GoldenQuery(
             id = "bn-gd-alias",
@@ -117,7 +117,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.ALIAS,
             query = "被称为布恩迪亚上校的人完整姓名是什么？",
             expectedChapter = 4,
-            goldAnchor = "奥雷里亚诺·布恩迪亚上校",
+            goldAnchor = "多年以后，面对行刑队，奥雷里亚诺·布恩迪亚上校将会回想起父亲带他去见识冰块的那个遥远的下午。",
         ),
         GoldenQuery(
             id = "bn-gd-paraphrase",
@@ -168,7 +168,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.ALIAS,
             query = "雪穗后来使用的姓氏是什么？",
             expectedChapter = 5,
-            goldAnchor = "唐泽雪穗",
+            goldAnchor = "唐泽雪穗照例和朋友并肩走在一起。",
         ),
         GoldenQuery(
             id = "baiyexing-paraphrase",
@@ -176,7 +176,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.PARAPHRASE,
             query = "警方后来追查到的凶器是哪件常见工具？",
             expectedChapter = 11,
-            goldAnchor = "剪刀",
+            goldAnchor = "桐原打开盒子，取出里面的东西——一把剪刀，刀刃部分长达十余厘米，前端相当锐利。",
         ),
         GoldenQuery(
             id = "baiyexing-relation",
@@ -184,7 +184,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.RELATION,
             query = "刑警询问幼年雪穗是否知道哪家当铺？",
             expectedChapter = 4,
-            goldAnchor = "桐原当铺",
+            goldAnchor = "被害人桐原洋介是“桐原当铺”的老板，店铺兼自宅距现场约一公里。",
         ),
         GoldenQuery(
             id = "baiyexing-causal",
@@ -192,7 +192,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.CAUSAL,
             query = "刑警为什么到桐原当铺找松浦？",
             expectedChapter = 4,
-            goldAnchor = "桐原当铺",
+            goldAnchor = "笹垣和古贺赶往桐原当铺，想就桐原洋介提款一事询问弥生子与松浦。",
         ),
         GoldenQuery(
             id = "baiyexing-spoiler",
@@ -219,7 +219,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.ALIAS,
             query = "白嘉轩在叙述中常被简称为什么？",
             expectedChapter = 1,
-            goldAnchor = "嘉轩",
+            goldAnchor = "连着死了四个女人，嘉轩怕了，开始相信村人早就窃窃着的关于他命硬的传闻",
         ),
         GoldenQuery(
             id = "bailuyuan-paraphrase",
@@ -235,15 +235,15 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.RELATION,
             query = "白嘉轩的长子是谁？",
             expectedChapter = 5,
-            goldAnchor = "白孝文",
+            goldAnchor = "白嘉轩的两个儿子也都起了学名，马驹叫白孝文，骡驹叫白孝武",
         ),
         GoldenQuery(
             id = "bailuyuan-causal",
             bookLabel = "白鹿原",
             kind = GoldenQueryKind.CAUSAL,
-            query = "黑娃最初与哪一家有长工关系？",
+            query = "白嘉轩为什么要替鹿三家承担徐先生的麦子和饭？",
             expectedChapter = 5,
-            goldAnchor = "黑娃",
+            goldAnchor = "给徐先生的五升麦子由我这儿灌",
         ),
         GoldenQuery(
             id = "bailuyuan-spoiler",
@@ -278,7 +278,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.PARAPHRASE,
             query = "群雄设下英雄宴准备围攻乔峰的地点在哪里？",
             expectedChapter = 20,
-            goldAnchor = "聚贤庄",
+            goldAnchor = "这英雄大会，便设在此去东北七十里的聚贤庄。",
         ),
         GoldenQuery(
             id = "tianlong-relation",
@@ -286,7 +286,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.RELATION,
             query = "阿朱在乔峰改姓后怎样称呼他？",
             expectedChapter = 22,
-            goldAnchor = "萧大爷",
+            goldAnchor = "阿朱道：“是，萧大爷。 ”",
         ),
         GoldenQuery(
             id = "tianlong-causal",
@@ -313,7 +313,7 @@ object KnowledgeRetrievalGoldenSet {
             kind = GoldenQueryKind.IDENTITY,
             query = "周明瑞醒来后继承的大学毕业生身份是谁？",
             expectedChapter = 5,
-            goldAnchor = "克莱恩.莫雷蒂",
+            goldAnchor = "克莱恩.莫雷蒂，北大陆鲁恩王国阿霍瓦郡廷根市人，霍伊大学历史系刚毕业的学生……",
         ),
         GoldenQuery(
             id = "guimi-alias",

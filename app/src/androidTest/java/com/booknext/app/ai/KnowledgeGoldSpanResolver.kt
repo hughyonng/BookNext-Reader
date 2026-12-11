@@ -17,6 +17,7 @@ data class GoldSpanResolution(
     val anchor: String?,
     val occurrencesInChapter: Int,
     val matchingChaptersInBook: Int,
+    val contexts: List<String> = emptyList(),
     val reason: String? = null,
 ) {
     val hasUsableSpan: Boolean
@@ -54,6 +55,7 @@ object KnowledgeGoldSpanResolver {
                 anchor = anchor,
                 occurrencesInChapter = 0,
                 matchingChaptersInBook = countChapters(chapters, anchor),
+                contexts = emptyList(),
                 reason = "expected chapter not found",
             )
         val offsets = occurrences(chapter.text, anchor)
@@ -67,6 +69,7 @@ object KnowledgeGoldSpanResolver {
                 anchor = anchor,
                 occurrencesInChapter = 0,
                 matchingChaptersInBook = matchingChapters,
+                contexts = emptyList(),
                 reason = "gold anchor not found in expected chapter",
             )
 
@@ -78,6 +81,7 @@ object KnowledgeGoldSpanResolver {
                 anchor = anchor,
                 occurrencesInChapter = offsets.size,
                 matchingChaptersInBook = matchingChapters,
+                contexts = offsets.map { contextAt(chapter.text, it, anchor.length) },
                 reason = "gold anchor occurs more than once in expected chapter",
             )
 
@@ -89,6 +93,7 @@ object KnowledgeGoldSpanResolver {
                 anchor = anchor,
                 occurrencesInChapter = 1,
                 matchingChaptersInBook = matchingChapters,
+                contexts = listOf(contextAt(chapter.text, offsets.single(), anchor.length)),
             )
         }
     }
@@ -137,5 +142,19 @@ object KnowledgeGoldSpanResolver {
             cursor = index + needle.length
         }
         return result
+    }
+
+    private fun contextAt(
+        text: String,
+        start: Int,
+        length: Int,
+        radius: Int = 36,
+    ): String {
+        val contextStart = (start - radius).coerceAtLeast(0)
+        val contextEnd = (start + length + radius).coerceAtMost(text.length)
+        return text.substring(contextStart, contextEnd)
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+            .trim()
     }
 }

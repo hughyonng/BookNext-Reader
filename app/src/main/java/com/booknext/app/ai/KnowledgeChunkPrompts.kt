@@ -54,7 +54,7 @@ data class KnowledgeChunkDraft(
  */
 object KnowledgeChunkPrompts {
     /** V2 分块抽取协议和解析格式版本；用于尝试审计与断点缓存失效。 */
-    const val PROMPT_VERSION = 8
+    const val PROMPT_VERSION = 9
     const val SCHEMA_VERSION = 6
 
     private val chapterRegex = Regex(
@@ -82,8 +82,8 @@ object KnowledgeChunkPrompts {
             必须逐字复制，不得改写、拼接、概括或使用省略号；无法逐字复制时不要输出该事件。
              actor/patient 填原文中出现的人物提及，event_type 填 action/dialogue/conflict/travel/discovery/state_change。
             事件按改变情节、人物关系、目标、处境或认知的完整场景合并，不要把一个场景拆成走路、坐下、看人、
-            穿衣、吃饭、问好、开门等连续微动作。普通分节通常保留 3～8 个重要事件，过渡分节可以只有 0～2 个；
-            不要求为了凑数输出事件。信息高度密集时最多不超过 16 个。删去重复敲门、寒暄、日常起居和没有后续影响的动作。
+            穿衣、吃饭、问好、开门等连续微动作。事件数量不是配额，完全由原文中独立状态变化的数量决定；
+            过渡分节可以没有事件，信息密集分节也可以有较多事件。删去重复敲门、寒暄、日常起居和没有后续影响的动作。
             如果本章确实没有具体事件，必须在对应 CH 内输出 <NO_EVENTS/>；有有效 EVENT 时不要输出该标记。
             """.trimIndent() else """
             本轮是本地基础知识首轮：不要输出 EVENT，等后续按需补齐事件。
@@ -172,7 +172,7 @@ object KnowledgeChunkPrompts {
                 - 事件必须至少改变一项：人物关系、人物认知、目标或决定、资源归属、身份地位、身体状态、剧情处境。
                 - 只有动作、对话、情绪或场景转换、但没有产生上述状态变化的，不算事件。
                 - 不要把同一场景拆成走路、坐下、开门、寒暄、穿衣、吃饭等连续微动作。
-                - 普通章节通常保留 3～8 个事件，过渡章节可以有 0～2 个；不要为了凑数输出。
+                - 不设每章事件数量配额；只按实际发生的独立状态变化输出，不要为了凑数或节省输出而增删事件。
                 - 每个 EVENT 的 evidence 必须是本章原文中 6～40 字的连续短句，逐字复制。
                 - participants 只填写本章原文出现的有名人物，用 | 分隔。
                 - 如果原文用“我/俺/咱”指叙述者，且已知人物别名包含该写法，participants 填归一后的人物名，不要填“我”。
@@ -245,7 +245,8 @@ object KnowledgeChunkPrompts {
         val system = """
             你只负责判断这一章原文是否存在至少一个具体的剧情事件。
             只使用用户给出的原文，不得补充书外知识，不得猜测。
-            具体事件必须有原文中实际出现的人物参与，并发生动作、对话、冲突、发现、旅行或状态变化。
+            具体事件必须有原文中实际出现的人物参与，并至少改变一项：人物关系、人物认知、
+            目标或决定、资源归属、身份地位、身体状态或剧情处境。
             纯环境描写、背景说明、抒情、目录、版权和总结不算事件。
             只输出以下两种标签之一，不要输出解释、Markdown 或其他 XML：
             <EVENT_STATUS>PRESENT</EVENT_STATUS>
@@ -276,7 +277,7 @@ object KnowledgeChunkPrompts {
             每个事件必须使用一个原句 id，不能自己复制、改写或拼接原文。
             事件描述要简洁具体；participants/actor/patient 只填写原句中有名有姓的人物提及。
             event_type 只能是 action/dialogue/conflict/travel/discovery/state_change。
-            按剧情重要性选择 3～10 条，最多 12 条；同一事件不要拆成多条，不要逐句罗列普通动作。
+            输出所有满足状态变化定义的事件，不设数量配额；同一事件不要拆成多条，不要逐句罗列普通动作。
             如果没有任何符合条件的完整事件，输出 <NO_EVENTS/>。
             只输出 XML，不输出解释或 Markdown。
         """.trimIndent()

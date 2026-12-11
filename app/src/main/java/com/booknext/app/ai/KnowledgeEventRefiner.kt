@@ -33,7 +33,6 @@ object KnowledgeEventRefiner {
         chapterTitle: String,
         chapterSummary: String,
         candidates: List<KnowledgeEvidenceCandidate>,
-        softMax: Int,
     ): List<ChatMessage> {
         val system = """
             你是小说叙事事件编辑，只负责从候选事件中筛选和合并重要事件。
@@ -52,8 +51,8 @@ object KnowledgeEventRefiner {
             同一场景内连续发生的微动作必须合并到真正改变状态的事件中；纯过场直接删除。
             但不要把多个不同的状态变化压成一个：例如“分配财物”“提出婚事”“答应婚事”“会议结束”
             是不同事件，应分别保留。不要输出“感到难以置信、神情恍惚、心里难过”等没有触发行动或决定的纯情绪。
-            过渡章节可以输出 0 个事件。本章软目标最多 $softMax 个，
-            绝对不得超过 ${KnowledgeEventDensityPolicy.hardMaxFor(softMax)} 个。
+            过渡章节可以输出 0 个事件。事件数量不是配额，完全由候选中的独立状态变化决定；
+            后置密度检查只用于发现异常拆分，不作为抽取目标。
             被合并事件的 evidence 必须从给定候选中原样选择，不得改写或拼接。
 
             只输出以下 XML，不输出解释：
@@ -175,7 +174,7 @@ object KnowledgeEventRefiner {
         if (candidates.isEmpty()) {
             return Result(confirmedEmpty = true)
         }
-        val initialMessages = messages(chapter.title, chapterSummary, candidates, softMax)
+        val initialMessages = messages(chapter.title, chapterSummary, candidates)
         val first = request(generator, bookTitle, chapter, candidates, initialMessages, attempt, "事件重要性精炼")
         if (first.failed || first.confirmedEmpty) return first
         val minimumRecall = if (candidates.size < 6) {

@@ -109,8 +109,8 @@ class KnowledgeChunkPromptsTest {
         assertTrue(prompt.contains("逐字复制"))
         assertTrue(prompt.contains("ITEM 只输出真正影响剧情的关键物品"))
         assertTrue(prompt.contains("普通衣服、食物、餐具、家具、农具、牲畜"))
-        assertTrue(prompt.contains("过渡分节可以只有 0～2 个"))
-        assertTrue(prompt.contains("不要求为了凑数输出事件"))
+        assertTrue(prompt.contains("事件数量不是配额"))
+        assertFalse(prompt.contains("3～8"))
         assertTrue(prompt.contains("end_anchor=\"本章末尾6～30字的连续原文\""))
         assertTrue(prompt.contains("不要把一个场景拆成走路、坐下、看人"))
     }
@@ -179,8 +179,23 @@ class KnowledgeChunkPromptsTest {
         assertTrue(third.contains("至少有一个本章原文出现的有名人物参与"))
         assertTrue(third.contains("人物关系、人物认知、目标或决定"))
         assertTrue(third.contains("单人做出的决定"))
+        assertTrue(third.contains("不设每章事件数量配额"))
+        assertFalse(third.contains("3～8"))
         assertTrue(third.contains("participants 填归一后的人物名"))
         assertTrue(third.contains("上一轮已提取的主要人物：林风"))
         assertFalse(third.contains("<SUMMARY>"))
+    }
+
+    @Test
+    fun eventPresenceUsesStateChangeInsteadOfGenericActions() {
+        val prompt = KnowledgeChunkPrompts.eventPresenceMessages(
+            title = "测试书",
+            author = "作者",
+            chapter = BookChapter(0, "第一章", "林风拜入青云宗。"),
+        ).joinToString("\n") { it.content }
+
+        assertTrue(prompt.contains("至少改变一项"))
+        assertTrue(prompt.contains("人物关系、人物认知"))
+        assertFalse(prompt.contains("动作、对话、冲突、发现、旅行或状态变化"))
     }
 }

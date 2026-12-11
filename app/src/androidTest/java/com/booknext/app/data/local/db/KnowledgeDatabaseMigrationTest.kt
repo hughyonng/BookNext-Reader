@@ -309,6 +309,73 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate23To24MarksLegacyEvidenceOffsetsForBackfill() {
+        val before = helper.createDatabase(TEST_DB_23_24, 23)
+        before.execSQL(
+            "INSERT INTO knowledge_evidence " +
+                "(evidenceId, bookId, stableChapterId, chapterIndex, formatType, locatorType, " +
+                "locatorData, quoteText, normalizedText, beforeText, afterText, contentHash, createdAt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "evidence-1",
+                "book-1",
+                "chapter-1",
+                0,
+                "EPUB",
+                "chapter_quote",
+                "chapter-1.xhtml",
+                "原文证据",
+                "原文证据",
+                "",
+                "",
+                "quote-hash",
+                1L,
+            ),
+        )
+        before.close()
+
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_23_24,
+            24,
+            true,
+            AppDatabase.MIGRATION_23_24,
+        )
+        val row = db.query(
+            "SELECT charStart, charEnd, sourceContentHash, offsetBasis, offsetSource " +
+                "FROM knowledge_evidence WHERE evidenceId=?",
+            arrayOf("evidence-1"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            EvidenceOffsetSnapshot(
+                start = cursor.getLong(0),
+                end = cursor.getLong(1),
+                sourceHash = cursor.getString(2),
+                basis = cursor.getString(3),
+                source = cursor.getString(4),
+            )
+        }
+        assertEquals(
+            EvidenceOffsetSnapshot(
+                start = 0L,
+                end = 0L,
+                sourceHash = "",
+                basis = KnowledgeEvidenceOffsetBasis.UNKNOWN,
+                source = KnowledgeEvidenceOffsetSource.LEGACY_MISSING,
+            ),
+            row,
+        )
+        db.close()
+    }
+
+    private data class EvidenceOffsetSnapshot(
+        val start: Long,
+        val end: Long,
+        val sourceHash: String,
+        val basis: String,
+        val source: String,
+    )
+
     private companion object {
         const val TEST_DB = "knowledge-migration-test"
         const val TEST_DB_16_17 = "knowledge-migration-test-16-17"
@@ -318,5 +385,6 @@ class KnowledgeDatabaseMigrationTest {
         const val TEST_DB_20_21 = "knowledge-migration-test-20-21"
         const val TEST_DB_21_22 = "knowledge-migration-test-21-22"
         const val TEST_DB_22_23 = "knowledge-migration-test-22-23"
+        const val TEST_DB_23_24 = "knowledge-migration-test-23-24"
     }
 }

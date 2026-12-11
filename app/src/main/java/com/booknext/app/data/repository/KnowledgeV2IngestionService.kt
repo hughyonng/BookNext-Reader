@@ -291,6 +291,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     blockStart = block.startChapterIndex,
                     blockEnd = block.endChapterIndex,
                     blockSummary = writableSummary,
+                    chapterSources = block.chapters.associate { it.index to it.text },
                     blockKind = KnowledgeBlockKind.DIRECT.name,
                     narrator = narrator,
                     summaryKnowledgeType = if (generator.isLocal && !forceEvents) {
@@ -499,6 +500,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = block.startChapterIndex,
             blockEnd = block.endChapterIndex,
             blockSummary = null,
+            chapterSources = mapOf(chapter.index to chapter.text),
             narrator = narrator,
             summaryKnowledgeType = KnowledgeType.EXPLICIT.name,
         )
@@ -858,6 +860,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = block.startChapterIndex,
             blockEnd = block.endChapterIndex,
             blockSummary = null,
+            chapterSources = mapOf(chapter.index to chapter.text),
             summaryKnowledgeType = KnowledgeType.LOCAL_FALLBACK.name,
         )
         return written.ok
@@ -923,6 +926,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = chapter.index,
             blockEnd = chapter.index,
             blockSummary = null,
+            chapterSources = mapOf(chapter.index to chapter.text),
             summaryKnowledgeType = KnowledgeType.EXPLICIT.name,
         )
         return if (written.ok) null else written.message

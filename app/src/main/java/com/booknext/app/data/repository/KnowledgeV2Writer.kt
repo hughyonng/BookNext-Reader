@@ -11,6 +11,8 @@ import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeNamedDraft
 import com.booknext.app.ai.KnowledgeNamePolicy
+import com.booknext.app.ai.KnowledgeQuoteLocator
+import com.booknext.app.ai.KnowledgeQuoteLocationStatus
 import com.booknext.app.data.local.db.CanonicalEntityEntity
 import com.booknext.app.data.local.db.AppDatabase
 import com.booknext.app.data.local.db.ChapterEntityMentionEntity
@@ -35,6 +37,8 @@ import com.booknext.app.data.local.db.KnowledgeEntityType
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
 import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
+import com.booknext.app.data.local.db.KnowledgeEvidenceOffsetBasis
+import com.booknext.app.data.local.db.KnowledgeEvidenceOffsetSource
 import com.booknext.app.data.local.db.KnowledgeFactEntity
 import com.booknext.app.data.local.db.KnowledgeType
 import com.booknext.app.data.local.db.ChapterIdentityEntity
@@ -87,6 +91,7 @@ class KnowledgeV2Writer @Inject constructor(
         blockStart: Int,
         blockEnd: Int,
         blockSummary: String?,
+        chapterSources: Map<Int, String> = emptyMap(),
         blockKind: String = KnowledgeBlockKind.DIRECT.name,
         narrator: KnowledgeNarratorIdentity? = null,
         summaryKnowledgeType: String = KnowledgeType.EXPLICIT.name,
@@ -130,6 +135,7 @@ class KnowledgeV2Writer @Inject constructor(
                 chapter = narratorChapter,
                 type = KnowledgeEntityType.PERSON,
                 values = listOf(narratorDraft),
+                sourceText = chapterSources[narratorChapter.chapterIndex],
                 allEntities = allEntities,
                 aliases = aliases,
                 entitiesToWrite = entitiesToWrite,
@@ -178,7 +184,17 @@ class KnowledgeV2Writer @Inject constructor(
             }
             val summaryEvidence = chapterDraft.summaryEvidence
                 .takeIf { it.isNotBlank() }
-                ?.let { evidence(bookId, chapter, "summary", it) }
+                ?.let {
+                    evidence(
+                        bookId = bookId,
+                        chapter = chapter,
+                        kind = "summary",
+                        quote = it,
+                        proposedStart = null,
+                        proposedEnd = null,
+                        sourceText = chapterSources[chapter.chapterIndex],
+                    )
+                }
                 ?.also { evidences[it.evidenceId] = it }
             val uniqueEvents = chapterDraft.events.distinctBy { event ->
                 ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
@@ -236,7 +252,15 @@ class KnowledgeV2Writer @Inject constructor(
             )
 
             uniqueEvents.forEachIndexed { eventIndex, event ->
-                val ev = evidence(bookId, chapter, "event-$eventIndex", event.quote)
+                val ev = evidence(
+                    bookId = bookId,
+                    chapter = chapter,
+                    kind = "event-$eventIndex",
+                    quote = event.quote,
+                    proposedStart = event.charStart,
+                    proposedEnd = event.charEnd,
+                    sourceText = chapterSources[chapter.chapterIndex],
+                )
                 evidences[ev.evidenceId] = ev
                 val eventId = stableId(
                     "event",
@@ -302,24 +326,36 @@ class KnowledgeV2Writer @Inject constructor(
 
             addNamed(
                 bookId, chapter, KnowledgeEntityType.PERSON, chapterDraft.characters,
+                chapterSources[chapter.chapterIndex],
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
             addNamed(
                 bookId, chapter, KnowledgeEntityType.PLACE, chapterDraft.places,
+                chapterSources[chapter.chapterIndex],
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
             addNamed(
                 bookId, chapter, KnowledgeEntityType.FACTION, chapterDraft.factions,
+                chapterSources[chapter.chapterIndex],
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
             addNamed(
                 bookId, chapter, KnowledgeEntityType.ITEM, qualityItems,
+                chapterSources[chapter.chapterIndex],
                 allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
             )
             itemQuality.decisions.forEach { decision ->
                 val normalized = ChapterIdentityPlanner.normalizeForIdentity(decision.item.name)
                 if (normalized.isBlank()) return@forEach
-                val evidenceEntity = evidence(bookId, chapter, "ITEM-${decision.item.name}", decision.item.evidence)
+                val evidenceEntity = evidence(
+                    bookId = bookId,
+                    chapter = chapter,
+                    kind = "ITEM-${decision.item.name}",
+                    quote = decision.item.evidence,
+                    proposedStart = decision.item.charStart,
+                    proposedEnd = decision.item.charEnd,
+                    sourceText = chapterSources[chapter.chapterIndex],
+                )
                 evidences[evidenceEntity.evidenceId] = evidenceEntity
                 itemDecisionRecords += ItemDecisionRecord(
                     decision = decision,
@@ -419,6 +455,7 @@ class KnowledgeV2Writer @Inject constructor(
         chapter: ChapterIdentityEntity,
         type: KnowledgeEntityType,
         values: List<KnowledgeNamedDraft>,
+        sourceText: String?,
         allEntities: MutableMap<String, CanonicalEntityEntity>,
         aliases: MutableMap<String, EntityAliasEntity>,
         entitiesToWrite: MutableMap<String, CanonicalEntityEntity>,
@@ -518,7 +555,15 @@ class KnowledgeV2Writer @Inject constructor(
                     aliasesToWrite[typedKey] = alias
                 }
             }
-            val ev = evidence(bookId, chapter, "${type.name}-${value.name}", value.evidence)
+            val ev = evidence(
+                bookId = bookId,
+                chapter = chapter,
+                kind = "${type.name}-${value.name}",
+                quote = value.evidence,
+                proposedStart = value.charStart,
+                proposedEnd = value.charEnd,
+                sourceText = sourceText,
+            )
             evidences[ev.evidenceId] = ev
             if (
                 existingAlias != null &&
@@ -572,7 +617,18 @@ class KnowledgeV2Writer @Inject constructor(
         chapter: ChapterIdentityEntity,
         kind: String,
         quote: String,
-    ): KnowledgeEvidenceEntity = KnowledgeEvidenceEntity(
+        proposedStart: Long? = null,
+        proposedEnd: Long? = null,
+        sourceText: String? = null,
+    ): KnowledgeEvidenceEntity {
+        val offset = resolveEvidenceOffset(
+            quote = quote,
+            proposedStart = proposedStart,
+            proposedEnd = proposedEnd,
+            sourceText = sourceText,
+            fallbackHash = chapter.normalizedContentHash,
+        )
+        return KnowledgeEvidenceEntity(
         evidenceId = stableId("evidence", bookId, chapter.stableChapterId, kind, quote),
         bookId = bookId,
         stableChapterId = chapter.stableChapterId,
@@ -583,7 +639,77 @@ class KnowledgeV2Writer @Inject constructor(
         quoteText = quote,
         normalizedText = ChapterIdentityPlanner.normalizeForIdentity(quote),
         contentHash = ChapterIdentityPlanner.sha256(quote),
+        charStart = offset.start,
+        charEnd = offset.end,
+        sourceContentHash = offset.sourceContentHash,
+        offsetBasis = offset.basis,
+        offsetSource = offset.source,
+        )
+    }
+
+    private data class ResolvedEvidenceOffset(
+        val start: Long,
+        val end: Long,
+        val sourceContentHash: String,
+        val basis: String,
+        val source: String,
     )
+
+    private fun resolveEvidenceOffset(
+        quote: String,
+        proposedStart: Long?,
+        proposedEnd: Long?,
+        sourceText: String?,
+        fallbackHash: String,
+    ): ResolvedEvidenceOffset {
+        val sourceHash = sourceText
+            ?.takeIf(String::isNotBlank)
+            ?.let(ChapterIdentityPlanner::sha256)
+            ?: fallbackHash
+        if (proposedStart != null && proposedEnd != null) {
+            val inRange = proposedStart >= 0 &&
+                proposedEnd > proposedStart &&
+                (sourceText == null || proposedEnd <= sourceText.length)
+            val matchesSource = sourceText == null ||
+                sourceText.substring(proposedStart.toInt(), proposedEnd.toInt()) == quote
+            if (inRange && matchesSource) {
+                return ResolvedEvidenceOffset(
+                    start = proposedStart,
+                    end = proposedEnd,
+                    sourceContentHash = sourceHash,
+                    basis = KnowledgeEvidenceOffsetBasis.RAW_CHAPTER,
+                    source = KnowledgeEvidenceOffsetSource.PERSISTED,
+                )
+            }
+        }
+        if (sourceText != null) {
+            val located = KnowledgeQuoteLocator.locate(sourceText, quote)
+            if (located.status == KnowledgeQuoteLocationStatus.UNIQUE) {
+                val range = located.occurrences.single()
+                return ResolvedEvidenceOffset(
+                    start = range.start.toLong(),
+                    end = range.end.toLong(),
+                    sourceContentHash = sourceHash,
+                    basis = KnowledgeEvidenceOffsetBasis.RAW_CHAPTER,
+                    source = KnowledgeEvidenceOffsetSource.QUOTE_LOOKUP_UNIQUE,
+                )
+            }
+            return ResolvedEvidenceOffset(
+                start = 0L,
+                end = 0L,
+                sourceContentHash = sourceHash,
+                basis = KnowledgeEvidenceOffsetBasis.RAW_CHAPTER,
+                source = KnowledgeEvidenceOffsetSource.UNRESOLVED,
+            )
+        }
+        return ResolvedEvidenceOffset(
+            start = 0L,
+            end = 0L,
+            sourceContentHash = sourceHash,
+            basis = KnowledgeEvidenceOffsetBasis.UNKNOWN,
+            source = KnowledgeEvidenceOffsetSource.UNRESOLVED,
+        )
+    }
 
     private fun itemAttributes(
         bookId: String,

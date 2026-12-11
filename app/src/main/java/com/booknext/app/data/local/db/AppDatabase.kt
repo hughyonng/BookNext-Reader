@@ -38,7 +38,7 @@ import androidx.room.RoomDatabase
         ChapterSourceMetaEntity::class,
         EntityAttributeEntity::class,
     ],
-    version = 23,
+    version = 24,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -304,6 +304,32 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(EntityAttributeSchema.CREATE_TABLE)
                 EntityAttributeSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v24：持久化 evidence 字符坐标、坐标基准和来源，旧数据明确标为待回填。 */
+        val MIGRATION_23_24 = object : androidx.room.migration.Migration(23, 24) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `charStart` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `charEnd` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `sourceContentHash` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `offsetBasis` TEXT NOT NULL DEFAULT 'unknown'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `offsetSource` TEXT NOT NULL DEFAULT 'legacy_missing'",
+                )
             }
         }
     }

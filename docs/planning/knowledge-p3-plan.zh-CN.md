@@ -625,6 +625,25 @@ P3-B 应定义为：
 新管线不需要依赖 quote 回查。`rebaseDraft()` 已把偏移校正回整章，只需在
 `KnowledgeV2Writer.evidence()` 写入时持久化已有偏移。
 
+### 7.3.1 evidence offset 实现状态
+
+2026-12-12 已实现第一版：
+
+- 数据库升级到 v24。
+- `knowledge_evidence` 新增：
+  - `charStart`
+  - `charEnd`
+  - `sourceContentHash`
+  - `offsetBasis`
+  - `offsetSource`
+- 新写入优先校验抽取候选偏移与章节原文完全一致，标记 `persisted`。
+- 候选偏移无效时只用 quote 唯一回查，标记 `quote_lookup_unique`。
+- 歧义或缺失标为 `unresolved`，不猜测位置。
+- 旧数据迁移后标为 `legacy_missing`，继续由评测 quote 回查。
+- 写入测试覆盖 persisted 与 quote_lookup_unique 两条路径。
+
+真实设备迁移后，六书实体、事实、事件和 evidence 数量保持不变；P3-A 得到相同结果。
+
 不增加：
 
 - 条件权重。

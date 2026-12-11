@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.booknext.app.ai.KnowledgeChapterDraft
+import com.booknext.app.ai.ChapterIdentityPlanner
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeEvidenceCandidate
 import com.booknext.app.ai.KnowledgeNamedDraft
@@ -17,6 +18,8 @@ import com.booknext.app.data.local.db.EntityMentionStatus
 import com.booknext.app.data.local.db.EntityQualityStatus
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
+import com.booknext.app.data.local.db.KnowledgeEvidenceOffsetBasis
+import com.booknext.app.data.local.db.KnowledgeEvidenceOffsetSource
 import com.booknext.app.data.local.db.KnowledgeType
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -165,6 +168,75 @@ class KnowledgeV2WriterIdempotencyTest {
         val event = database.knowledgeEventGraphDao().eventsVisibleAt(BOOK, 0).single()
         val participants = database.knowledgeEventGraphDao().participantsFor(listOf(event.eventId))
         assertEquals(listOf(narratorEntity.entityId), participants.map { it.entityId })
+    }
+
+    @Test
+    fun persistsValidatedEvidenceOffsetAndUsesUniqueQuoteFallback() = runBlocking {
+        val writer = writer()
+        val identity = identity(0, "chapter-0")
+        val source = "林风拜入青云宗。张师兄带林风熟悉宗门。"
+        database.knowledgeBuildStateDao().upsertIdentities(listOf(identity))
+        val quote = "林风拜入青云宗"
+        val draft = KnowledgeChunkDraft(
+            blockSummary = null,
+            chapters = listOf(
+                KnowledgeChapterDraft(
+                    chapterIndex = 0,
+                    summary = "林风拜入宗门。",
+                    summaryEvidence = quote,
+                    events = listOf(
+                        KnowledgeEvidenceCandidate(
+                            quote = quote,
+                            text = "林风拜入青云宗",
+                            participants = listOf("林风"),
+                            charStart = 0L,
+                            charEnd = quote.length.toLong(),
+                        ),
+                    ),
+                    characters = emptyList(),
+                    places = emptyList(),
+                    factions = emptyList(),
+                    items = emptyList(),
+                ),
+            ),
+        )
+
+        assertTrue(
+            writer.writeBlock(
+                bookId = BOOK,
+                model = "fake",
+                identities = mapOf(0 to identity),
+                draft = draft,
+                blockIndex = 0,
+                blockStart = 0,
+                blockEnd = 0,
+                blockSummary = null,
+                chapterSources = mapOf(0 to source),
+            ).ok,
+        )
+
+        val evidence = database.knowledgeEntityGraphDao().evidenceVisibleAt(BOOK, 0)
+            .filter { it.quoteText == quote }
+        assertEquals(2, evidence.size)
+        val persisted = evidence.single {
+            it.offsetSource == KnowledgeEvidenceOffsetSource.PERSISTED
+        }
+        assertEquals(0L, persisted.charStart)
+        assertEquals(quote.length.toLong(), persisted.charEnd)
+        assertEquals(
+            source.substring(persisted.charStart.toInt(), persisted.charEnd.toInt()),
+            persisted.quoteText,
+        )
+        assertEquals(KnowledgeEvidenceOffsetBasis.RAW_CHAPTER, persisted.offsetBasis)
+        assertEquals(ChapterIdentityPlanner.sha256(source), persisted.sourceContentHash)
+
+        assertTrue(
+            evidence.any {
+                it.offsetSource == KnowledgeEvidenceOffsetSource.QUOTE_LOOKUP_UNIQUE &&
+                    it.charStart == 0L &&
+                    it.charEnd == quote.length.toLong()
+            },
+        )
     }
 
     @Test

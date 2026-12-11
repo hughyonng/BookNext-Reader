@@ -8,6 +8,8 @@ import com.booknext.app.data.repository.KnowledgeQueryAliasExpander
 import com.booknext.app.data.repository.KnowledgeSearchHit
 import com.booknext.app.data.repository.KnowledgeSnapshot
 import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
+import com.booknext.app.data.local.db.KnowledgeEvidenceOffsetBasis
+import com.booknext.app.data.local.db.KnowledgeEvidenceOffsetSource
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -343,7 +345,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
 
             val hitObservations = evidence.map { item ->
                 val chapterText = chapterByIndex[item.chapterIndex]?.text.orEmpty()
-                val location = KnowledgeQuoteLocator.locate(chapterText, item.quoteText)
+                val location = locateEvidence(item, chapterText)
                 val matchingNeeds = case.evidence.filter { need ->
                     need.chapterIndex == item.chapterIndex
                 }
@@ -386,6 +388,37 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             upperRank = upperRank,
             observations = observations.distinctBy { it.evidenceId },
         )
+    }
+
+    private fun locateEvidence(
+        evidence: KnowledgeEvidenceEntity,
+        chapterText: String,
+    ): KnowledgeQuoteLocation {
+        if (
+            evidence.offsetSource == KnowledgeEvidenceOffsetSource.PERSISTED &&
+            evidence.offsetBasis == KnowledgeEvidenceOffsetBasis.RAW_CHAPTER &&
+            evidence.charStart >= 0 &&
+            evidence.charEnd > evidence.charStart &&
+            evidence.charEnd <= chapterText.length
+        ) {
+            val range = KnowledgeTextRange(
+                evidence.charStart.toInt(),
+                evidence.charEnd.toInt(),
+            )
+            if (
+                chapterText.substring(range.start, range.end) == evidence.quoteText &&
+                (
+                    evidence.sourceContentHash.isBlank() ||
+                        evidence.sourceContentHash == ChapterIdentityPlanner.sha256(chapterText)
+                    )
+            ) {
+                return KnowledgeQuoteLocation(
+                    KnowledgeQuoteLocationStatus.UNIQUE,
+                    listOf(range),
+                )
+            }
+        }
+        return KnowledgeQuoteLocator.locate(chapterText, evidence.quoteText)
     }
 
     private fun logSummary(scope: String, results: List<CaseResult>) {

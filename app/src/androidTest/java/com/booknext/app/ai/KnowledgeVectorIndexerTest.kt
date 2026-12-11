@@ -42,8 +42,13 @@ class KnowledgeVectorIndexerTest {
         }
         kotlinx.coroutines.runBlocking {
             vectorStore.deleteBook(bookId)
-            val first = indexer.indexBook(bookId, chapters, identities)
+            val progress = mutableListOf<Pair<Int, Int>>()
+            val first = indexer.indexBook(bookId, chapters, identities) { done, total ->
+                progress += done to total
+            }
             assertTrue(first > 0)
+            assertTrue(progress.isNotEmpty())
+            assertTrue(progress.last().first == progress.last().second)
             assertTrue(indexer.indexBook(bookId, chapters, identities) == 0)
             val query = embedding.embed("基层干部进村核查生产情况")
             val hits = vectorStore.search(

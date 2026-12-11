@@ -24,6 +24,7 @@ class KnowledgeVectorIndexer @Inject constructor(
         bookId: String,
         chapters: List<BookChapter>,
         identities: List<ChapterIdentityEntity>,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): Int = withContext(Dispatchers.IO) {
         if (!settings.enabled.value || chapters.isEmpty()) return@withContext 0
         val model = VectorModels.byId(settings.modelId.value) ?: return@withContext 0
@@ -48,7 +49,11 @@ class KnowledgeVectorIndexer @Inject constructor(
         if (vectorStore.isCurrent(bookId, model.id, model.dimensions, planned.map { it.passageId }.toSet())) {
             return@withContext 0
         }
-        val records = planned.map { passage ->
+        val total = planned.size
+        onProgress?.invoke(0, total)
+        val records = planned.mapIndexed { index, passage ->
+            val vector = embedding.embed(passage.text)
+            onProgress?.invoke(index + 1, total)
             KnowledgeVectorRecord(
                 passageId = passage.passageId,
                 stableChapterId = passage.stableChapterId,
@@ -56,7 +61,7 @@ class KnowledgeVectorIndexer @Inject constructor(
                 modelId = model.id,
                 dimensions = model.dimensions,
                 contentHash = passage.contentHash,
-                embedding = embedding.embed(passage.text),
+                embedding = vector,
             )
         }
         vectorStore.indexBook(bookId, records)

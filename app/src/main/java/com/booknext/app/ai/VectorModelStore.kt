@@ -40,7 +40,7 @@ sealed class VectorModelState {
 /**
  * 向量模型文件的独立下载器。
  *
- * 这里先下载 ONNX 模型和 tokenizer，不把模型放进 APK。模型文件属于可删除索引资产，
+ * 这里下载 GGUF 模型，不把模型放进 APK。模型文件属于可删除索引资产，
  * 与书籍、知识事实分开保存；下载器不触碰 knowledge_search.db 或用户书库。
  */
 @Singleton

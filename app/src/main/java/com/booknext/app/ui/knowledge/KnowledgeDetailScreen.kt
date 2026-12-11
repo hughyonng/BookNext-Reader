@@ -28,6 +28,8 @@ import com.booknext.app.ai.KnowledgeBuildMode
 import com.booknext.app.ai.KnowledgeBuildPhase
 import com.booknext.app.ai.KnowledgeLiveStatus
 import com.booknext.app.ai.KnowledgeProgressFormat
+import com.booknext.app.ai.KnowledgeVectorIndexAvailability
+import com.booknext.app.ai.KnowledgeVectorIndexProgress
 import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.data.local.db.KnowledgePauseReason
 import com.booknext.app.data.local.db.KnowledgeRunEventEntity
@@ -64,6 +66,8 @@ fun KnowledgeDetailScreen(
     val quality by vm.quality.collectAsState()
     val selection by vm.selection.collectAsState()
     val mode by vm.mode.collectAsState()
+    val vectorAvailability by vm.vectorAvailability.collectAsState()
+    val vectorProgress by vm.vectorProgress.collectAsState()
     val events by vm.events.collectAsState()
     val live by KnowledgeLiveStatus.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(KnowledgeDetailTab.OVERVIEW) }
@@ -151,6 +155,10 @@ fun KnowledgeDetailScreen(
                         completedBlocks = completedBlocks,
                         staleBlocks = staleBlocks,
                         canBuild = chapters.isNotEmpty(),
+                        vectorAvailability = vectorAvailability,
+                        vectorProgress = vectorProgress[bookId],
+                        onBuildVector = vm::buildVectorIndex,
+                        onCancelVector = vm::cancelVectorIndex,
                         onToggle = {
                             if (running) {
                                 vm.pause()
@@ -253,6 +261,10 @@ private fun OverviewTab(
     completedBlocks: Int,
     staleBlocks: Int,
     canBuild: Boolean,
+    vectorAvailability: KnowledgeVectorIndexAvailability,
+    vectorProgress: KnowledgeVectorIndexProgress?,
+    onBuildVector: () -> Unit,
+    onCancelVector: () -> Unit,
     onToggle: () -> Unit,
 ) {
     Column(
@@ -323,6 +335,15 @@ private fun OverviewTab(
                 }
             }
         }
+
+        KnowledgeVectorIndexCard(
+            availability = vectorAvailability,
+            progress = vectorProgress,
+            knowledgeRunning = running,
+            canBuild = canBuild,
+            onBuild = onBuildVector,
+            onCancel = onCancelVector,
+        )
     }
 }
 

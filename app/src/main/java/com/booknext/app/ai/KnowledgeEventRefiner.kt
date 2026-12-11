@@ -25,10 +25,6 @@ object KnowledgeEventRefiner {
     private val eventRegex = Regex("""(?is)<EVENT(?:\s+([^>]*?))?>(.*?)</EVENT>""")
     private val noEventsRegex = Regex("""(?is)<NO_EVENTS\s*/>""")
     private val attrRegex = Regex("""([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*["']([^"']*)["']""")
-    private val stateChangeMarkers = Regex(
-        """发现|决定|提出|答应|同意|拒绝|分给|交给|送给|赠送|争夺|抢|偷|藏|毁|打|杀|救|投河|婚事|做媒|承认|追究|暴露|身份|明白|认出|怀疑|证明|离开|返回|封锁|调解|责备|冲突|救上岸|昏迷|死亡|受伤|获得|失去|剩余|散会""",
-    )
-
     fun messages(
         chapterTitle: String,
         chapterSummary: String,
@@ -168,86 +164,22 @@ object KnowledgeEventRefiner {
         chapter: BookChapter,
         chapterSummary: String,
         candidates: List<KnowledgeEvidenceCandidate>,
-        softMax: Int,
         attempt: Int,
     ): Result {
         if (candidates.isEmpty()) {
             return Result(confirmedEmpty = true)
         }
         val initialMessages = messages(chapter.title, chapterSummary, candidates)
-        val first = request(generator, bookTitle, chapter, candidates, initialMessages, attempt, "事件重要性精炼")
-        if (first.failed || first.confirmedEmpty) return first
-        val minimumRecall = if (candidates.size < 6) {
-            1
-        } else {
-            minOf(softMax, maxOf(2, candidates.size / 4))
-        }
-        if (first.events.size >= minimumRecall) return first
-
-        val repairMessages = initialMessages + listOf(
-            ChatMessage("assistant", first.raw),
-            ChatMessage(
-                "user",
-                "上一轮只保留了 ${first.events.size} 个事件，低于本章候选密度的召回底线 $minimumRecall。" +
-                    "请重新输出完整事件列表，补回被遗漏的独立状态变化；不要恢复走路、穿衣、寒暄等微动作，" +
-                    "也不要同时输出旧列表和补充列表。",
-            ),
-        )
-        val repaired = request(
+        return request(
             generator = generator,
             bookTitle = bookTitle,
             chapter = chapter,
             candidates = candidates,
-            messages = repairMessages,
+            messages = initialMessages,
             attempt = attempt,
-            passLabel = "事件召回补漏",
+            passLabel = "事件重要性精炼",
         )
-        if (repaired.failed) return repaired
-        if (repaired.events.size < minimumRecall) {
-            val fallback = heuristicSelect(candidates, softMax)
-            return if (fallback.isNotEmpty()) {
-                Result(
-                    events = fallback,
-                    raw = repaired.raw,
-                    finishReason = repaired.finishReason,
-                    method = "heuristic_fallback",
-                )
-            } else {
-                Result(
-                    events = repaired.events,
-                    failed = true,
-                    raw = repaired.raw,
-                    finishReason = repaired.finishReason,
-                    failureType = KnowledgeCallFailure.EVENT_UNDER_EXTRACTED,
-                    errorMessage = "事件精炼后只有 ${repaired.events.size} 个，低于召回底线 $minimumRecall",
-                )
-            }
-        }
-        return repaired
     }
-
-    fun heuristicSelect(
-        candidates: List<KnowledgeEvidenceCandidate>,
-        softMax: Int,
-    ): List<KnowledgeEvidenceCandidate> = candidates.mapIndexed { index, event ->
-        val text = event.text.trim()
-        var score = when (event.eventType.lowercase()) {
-            "conflict", "discovery", "state_change" -> 4
-            "dialogue" -> 1
-            "travel" -> -1
-            else -> 0
-        }
-        if (stateChangeMarkers.containsMatchIn(text)) score += 3
-        if (event.participants.size >= 2) score += 1
-        if (KnowledgeGoldenEvaluation.isLikelyMicroAction(text, event.participants)) {
-            score -= 5
-        }
-        Triple(event, index, score)
-    }.filter { it.third > 0 }
-        .sortedWith(compareByDescending<Triple<KnowledgeEvidenceCandidate, Int, Int>> { it.third }.thenBy { it.second })
-        .take(softMax.coerceIn(1, 36))
-        .sortedBy { it.second }
-        .map { it.first }
 
     private suspend fun request(
         generator: TextGenerator,

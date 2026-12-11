@@ -436,7 +436,6 @@ object KnowledgeChunkExtractor {
                     chapter = plan.original,
                     chapterSummary = merged.summary,
                     candidates = merged.events,
-                    softMax = density.softMax,
                     attempt = attempt,
                 )
                 if (refined.failed) {
@@ -828,18 +827,6 @@ object KnowledgeChunkExtractor {
                     importance = values["importance"].orEmpty().ifBlank { "NORMAL" }.uppercase(),
                 )
             }.distinctBy { ChapterIdentityPlanner.normalizeForIdentity(it.quote) }.toList()
-            val maximumEvents = (chapter.text.length / 300).coerceIn(6, 16)
-            if (parsed.size > maximumEvents) {
-                category = "event_overflow"
-                error = "事件原句补提取过密：${parsed.size} 条，章节上限 $maximumEvents"
-                return EventCandidateResult(
-                    failed = true,
-                    raw = raw,
-                    finishReason = trace.finishReason,
-                    failureType = KnowledgeCallFailure.PARSE_ERROR,
-                    errorMessage = error,
-                )
-            }
             val noEvents = Regex("""(?is)<NO_EVENTS\s*/>""").containsMatchIn(raw)
             if (parsed.isEmpty() && !noEvents) {
                 category = "parse_error"

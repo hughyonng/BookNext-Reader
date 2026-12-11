@@ -93,8 +93,8 @@ class KnowledgeEventRefinerTest {
     }
 
     @Test
-    fun underExtractionTriggersOneRecallRepairCall() = runBlocking {
-        val many = (1..8).map {
+    fun acceptsSingleValidRefinementWithoutRecallQuota() = runBlocking {
+        val many = (1..12).map {
             KnowledgeEvidenceCandidate("第${it}项重要变化发生", "第${it}项重要变化发生")
         }
         val chapterSource = many.joinToString("。") { it.quote } + "。"
@@ -103,83 +103,39 @@ class KnowledgeEventRefinerTest {
               <EVENT evidence="第1项重要变化发生" participants="甲">第1项变化</EVENT>
             </EVENT_LIST>
         """.trimIndent()
-        val repaired = """
-            <EVENT_LIST>
-              <EVENT evidence="第1项重要变化发生" participants="甲">第1项变化</EVENT>
-              <EVENT evidence="第2项重要变化发生" participants="乙">第2项变化</EVENT>
-              <EVENT evidence="第3项重要变化发生" participants="丙">第3项变化</EVENT>
-            </EVENT_LIST>
-        """.trimIndent()
-        val generator = SequenceGenerator(listOf(first, repaired))
+        val generator = SequenceGenerator(listOf(first))
         val result = KnowledgeEventRefiner.refine(
             generator = generator,
             bookTitle = "测试书",
             chapter = BookChapter(0, "第一章", chapterSource),
             chapterSummary = "本章连续发生多项状态变化。",
             candidates = many,
-            softMax = 5,
             attempt = 1,
         )
         assertFalse(result.failed)
-        assertEquals(3, result.events.size)
-        assertEquals(2, generator.calls)
+        assertEquals(1, result.events.size)
+        assertEquals(1, generator.calls)
     }
 
     @Test
-    fun usesDeterministicFallbackWhenRepairStillUnderExtracts() = runBlocking {
-        val many = (1..12).map {
-            KnowledgeEvidenceCandidate(
-                quote = "发现第${it}条重要线索",
-                text = "发现第${it}条重要线索",
-                eventType = "discovery",
-                participants = listOf("甲", "乙"),
-            )
+    fun acceptsConfirmedNoEventsWithoutForcingTheCandidateCountBack() = runBlocking {
+        val many = (1..8).map {
+            KnowledgeEvidenceCandidate("第${it}项似是而非的动作", "第${it}项似是而非的动作")
         }
         val chapterSource = many.joinToString("。") { it.quote } + "。"
-        val first = """
-            <EVENT_LIST>
-              <EVENT evidence="发现第1条重要线索" participants="甲|乙">发现第1条线索</EVENT>
-            </EVENT_LIST>
-        """.trimIndent()
-        val repaired = """
-            <EVENT_LIST>
-              <EVENT evidence="发现第1条重要线索" participants="甲|乙">发现第1条线索</EVENT>
-              <EVENT evidence="发现第2条重要线索" participants="甲|乙">发现第2条线索</EVENT>
-            </EVENT_LIST>
-        """.trimIndent()
-        val generator = SequenceGenerator(listOf(first, repaired))
+        val generator = SequenceGenerator(listOf("<NO_EVENTS/>"))
         val result = KnowledgeEventRefiner.refine(
             generator = generator,
             bookTitle = "测试书",
             chapter = BookChapter(0, "第一章", chapterSource),
-            chapterSummary = "本章发现多条线索。",
+            chapterSummary = "本章只有普通动作。",
             candidates = many,
-            softMax = 5,
             attempt = 1,
         )
         assertFalse(result.failed)
-        assertEquals("heuristic_fallback", result.method)
-        assertEquals(5, result.events.size)
-        assertEquals(2, generator.calls)
-    }
-
-    @Test
-    fun heuristicRecognizesMicroActionsAfterParticipantPrefix() {
-        val candidates = listOf(
-            KnowledgeEvidenceCandidate(
-                quote = "许琴进入会议室",
-                text = "许琴进入会议室",
-                participants = listOf("许琴"),
-            ),
-            KnowledgeEvidenceCandidate(
-                quote = "许秀云拒绝郑百如复婚",
-                text = "许秀云拒绝郑百如复婚",
-                participants = listOf("许秀云", "郑百如"),
-                eventType = "state_change",
-            ),
-        )
-        val selected = KnowledgeEventRefiner.heuristicSelect(candidates, softMax = 1)
-        assertEquals(listOf("许秀云拒绝郑百如复婚"), selected.map { it.text })
+        assertTrue(result.confirmedEmpty)
+        assertTrue(result.events.isEmpty())
+        assertEquals(1, generator.calls)
     }
 
     private class SequenceGenerator(

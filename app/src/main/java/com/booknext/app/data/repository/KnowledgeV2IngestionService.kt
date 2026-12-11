@@ -11,7 +11,6 @@ import com.booknext.app.ai.KnowledgeChunkExtractor
 import com.booknext.app.ai.KnowledgeChunkPrompts
 import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeEventConfirmationPolicy
-import com.booknext.app.ai.KnowledgeEventDensityPolicy
 import com.booknext.app.ai.KnowledgeEventRefiner
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeCoverageTarget
@@ -616,7 +615,6 @@ class KnowledgeV2IngestionService @Inject constructor(
             val arrayIndex = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
             val original = chapters.getOrNull(arrayIndex) ?: return@forEach
             val source = sourceByIndex[chapterIndex] ?: return@forEach
-            val density = KnowledgeEventDensityPolicy.evaluate(source.text.length, original.events.size)
             val startedAt = System.currentTimeMillis()
             val refined = KnowledgeEventRefiner.refine(
                 generator = generator,
@@ -624,7 +622,6 @@ class KnowledgeV2IngestionService @Inject constructor(
                 chapter = source,
                 chapterSummary = original.summary,
                 candidates = original.events,
-                softMax = density.softMax,
                 attempt = attempt,
             )
             attemptRecorder.recordEventRefinement(

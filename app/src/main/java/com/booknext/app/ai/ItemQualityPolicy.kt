@@ -87,10 +87,10 @@ object ItemQualityPolicy {
     private val keyObjectSuffixes = listOf(
         "玉佩", "印章", "日记本", "笔记本", "笔记", "地图", "钥匙",
         "密信", "遗书", "情书", "离婚书", "证据", "账本", "账册",
-        "拓片", "钿盒", "钿盒子", "金钿小盒", "解药", "灵药",
+        "拓片", "钿盒", "钿盒子", "金钿小盒", "解药", "灵药", "拜上",
     )
     private val keyObjectNames = setOf(
-        "英雄帖", "乔峰拜上", "玉钗",
+        "英雄帖", "玉钗",
     )
 
     fun filter(

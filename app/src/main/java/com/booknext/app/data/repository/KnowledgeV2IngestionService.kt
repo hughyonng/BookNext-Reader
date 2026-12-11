@@ -654,6 +654,16 @@ class KnowledgeV2IngestionService @Inject constructor(
                 return@forEach
             }
             val events = if (refined.confirmedEmpty) emptyList() else refined.events
+            val refinedDensity = KnowledgeEventDensityPolicy.evaluate(
+                source.text.length,
+                events.size,
+            )
+            if (refinedDensity.overdense) {
+                refinementFailure = KnowledgeCallFailure.EVENT_OVERDENSE
+                failed += chapterIndex
+                issues += "章节 $chapterIndex 事件精炼后仍超过密度上限 ${refinedDensity.hardMax}"
+                return@forEach
+            }
             chapters[arrayIndex] = original.copy(
                 events = events,
                 eventsConfirmedEmpty = refined.confirmedEmpty,

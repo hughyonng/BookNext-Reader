@@ -174,13 +174,13 @@ object KnowledgeEventRefiner {
         if (candidates.size <= MAX_CANDIDATES_PER_BATCH) {
             return applyRecallGuard(
                 refineBatch(
-                generator = generator,
-                bookTitle = bookTitle,
-                chapter = chapter,
-                chapterSummary = chapterSummary,
-                candidates = candidates,
-                attempt = attempt,
-                passLabel = "事件重要性精炼",
+                    generator = generator,
+                    bookTitle = bookTitle,
+                    chapter = chapter,
+                    chapterSummary = chapterSummary,
+                    candidates = candidates,
+                    attempt = attempt,
+                    passLabel = "事件重要性精炼",
                 ),
                 candidates,
             )

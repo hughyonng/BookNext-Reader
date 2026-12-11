@@ -139,6 +139,30 @@ class KnowledgeEventRefinerTest {
     }
 
     @Test
+    fun recallGuardRestoresAStrongStateChangeDroppedByTheModel() = runBlocking {
+        val candidate = KnowledgeEvidenceCandidate(
+            quote = "单仲山天灵盖碎裂，死于非命。",
+            text = "乔峰杀死单仲山",
+            participants = listOf("乔峰", "单仲山"),
+            eventType = "conflict",
+        )
+        val generator = SequenceGenerator(listOf("<NO_EVENTS/>"))
+
+        val result = KnowledgeEventRefiner.refine(
+            generator = generator,
+            bookTitle = "测试书",
+            chapter = BookChapter(0, "第一章", candidate.quote),
+            chapterSummary = "乔峰杀死单仲山。",
+            candidates = listOf(candidate),
+            attempt = 1,
+        )
+
+        assertFalse(result.failed)
+        assertEquals(listOf(candidate), result.events)
+        assertEquals("llm_guard", result.method)
+    }
+
+    @Test
     fun largeCandidateSetIsRefinedInBoundedBatches() = runBlocking {
         val many = (1..80).map {
             KnowledgeEvidenceCandidate(

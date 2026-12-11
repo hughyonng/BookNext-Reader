@@ -7,7 +7,7 @@ package com.booknext.app.ai
  */
 object KnowledgeEventRecallGuard {
     private val strongSignals = Regex(
-        """我叫|名叫|姓萧|改名|从今而后|身份|圣使|解药|绳索|退兵|拓片|遗文""",
+        """我叫|名叫|改名|从今而后|身份|圣使|解药|绳索|退兵|拓片|遗文""",
     )
 
     private val irreversibleAndRelationshipSignals = Regex(
@@ -15,7 +15,7 @@ object KnowledgeEventRecallGuard {
     )
 
     private val plotResourceSignals = Regex(
-        """拜上|英雄帖|绝交酒|聚贤庄|带头大哥|段正淳|父母之仇|报此大仇""",
+        """英雄帖|绝交酒|带头大哥|父母之仇|血仇|复仇|报仇|幕后主使|仇人身份""",
     )
 
     fun retain(candidates: List<KnowledgeEvidenceCandidate>): List<KnowledgeEvidenceCandidate> =

@@ -138,10 +138,11 @@ object ItemQualityPolicy {
                 )
             } else {
                 kept += item
+                val keyImportance = keyRole || properObject
                 decisions += ItemQualityDecision(
                     item = item,
                     itemClass = itemClass,
-                    importance = if (eventBound || properObject || keyRole) {
+                    importance = if (keyImportance) {
                         ItemImportance.KEY
                     } else {
                         ItemImportance.NORMAL
@@ -149,9 +150,9 @@ object ItemQualityPolicy {
                     accepted = true,
                     eventBound = eventBound,
                     reason = when {
-                        eventBound -> "被关键剧情动作直接绑定"
                         keyRole -> "名称或说明包含关键作用特征"
                         properObject -> "有专名、书名或剧情物件特征"
+                        eventBound -> "被剧情动作绑定，作为阶段性重要物品保留"
                         else -> "未命中普通物品过滤规则"
                     },
                 )

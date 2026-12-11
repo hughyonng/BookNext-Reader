@@ -52,6 +52,8 @@ class ItemQualityPolicyTest {
         assertEquals(listOf("布包"), result.kept.map { it.name })
         assertTrue(result.filtered.isEmpty())
         assertTrue(result.decisions.single().eventBound)
+        assertEquals(ItemImportance.NORMAL, result.decisions.single().importance)
+        assertTrue(result.decisions.single().reason.contains("阶段性重要物品"))
     }
 
     @Test

@@ -420,7 +420,7 @@ class KnowledgeV2WriterIdempotencyTest {
         val attributes = database.entityAttributeDao().forEntity(BOOK, item.entityId)
             .associate { it.key to it.value }
         assertEquals(EntityQualityStatus.ACCEPTED, attributes[EntityAttributeKey.QUALITY_STATUS])
-        assertEquals("KEY", attributes[EntityAttributeKey.IMPORTANCE])
+        assertEquals("NORMAL", attributes[EntityAttributeKey.IMPORTANCE])
         assertEquals("1", attributes[EntityAttributeKey.SOURCE_CHAPTER])
     }
 
@@ -494,7 +494,7 @@ class KnowledgeV2WriterIdempotencyTest {
         val attributes = database.entityAttributeDao().forEntity(BOOK, item.entityId)
             .associate { it.key to it.value }
         assertEquals(EntityQualityStatus.ACCEPTED, attributes[EntityAttributeKey.QUALITY_STATUS])
-        assertEquals("KEY", attributes[EntityAttributeKey.IMPORTANCE])
+        assertEquals("NORMAL", attributes[EntityAttributeKey.IMPORTANCE])
     }
 
     @Test

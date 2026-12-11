@@ -86,6 +86,47 @@ class KnowledgeSearchIndexerTest {
         kotlinx.coroutines.runBlocking { indexer.deleteBook(bookId) }
     }
 
+    @Test
+    fun snapshotRepairDetectsContentChangesWithTheSameDocumentId() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val indexer = KnowledgeSearchIndexer(context)
+        val bookId = "indexer-content-change"
+        val event = event(bookId, "青云宗旧标题", "青云宗")
+        val corrected = event.copy(
+            title = "灵鹫宫新标题",
+            description = "灵鹫宫",
+        )
+        val snapshot = KnowledgeSnapshot(
+            scope = KnowledgeAccessScope(bookId, maxVisibleChapterIndex = 10),
+            entities = emptyList(),
+            aliases = emptyList(),
+            mentions = emptyList(),
+            evidence = emptyList(),
+            facts = emptyList(),
+            events = listOf(corrected),
+            eventParticipants = emptyList(),
+            eventSources = emptyList(),
+            suspectedLinks = emptyList(),
+            blocks = emptyList(),
+            filteredItems = 0,
+        )
+
+        kotlinx.coroutines.runBlocking {
+            indexer.deleteBook(bookId)
+            indexer.replaceEvents(listOf(event), mapOf(event.eventId to 0))
+            indexer.ensureSnapshotIndexed(snapshot)
+        }
+
+        val results = kotlinx.coroutines.runBlocking {
+            indexer.searchIds(bookId, 10, "青云宗", 10) to
+                indexer.searchIds(bookId, 10, "灵鹫宫", 10)
+        }
+        assertTrue(results.first.isEmpty())
+        assertTrue(results.second.contains(event.eventId))
+
+        kotlinx.coroutines.runBlocking { indexer.deleteBook(bookId) }
+    }
+
     private fun event(bookId: String, title: String, body: String): KnowledgeEventEntity =
         KnowledgeEventEntity(
             eventId = "$bookId-event",

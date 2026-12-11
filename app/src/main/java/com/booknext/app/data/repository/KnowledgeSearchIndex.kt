@@ -110,21 +110,32 @@ class KnowledgeSearchIndexer @Inject constructor(
         }.filter { document ->
             KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}").isNotBlank()
         }
-        val indexedIds = try {
+        val indexedDocuments = try {
             withConnection { c ->
-                c.prepare("SELECT docId FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
+                c.prepare("SELECT docId,title,body FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
                     statement.bindText(1, snapshot.scope.bookId)
-                    buildSet<String> {
-                        while (statement.step()) add(statement.getText(0))
+                    buildMap<String, String> {
+                        while (statement.step()) {
+                            put(
+                                statement.getText(0),
+                                statement.getText(1) + "\u0000" + statement.getText(2),
+                            )
+                        }
                     }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            emptySet<String>()
+            emptyMap()
         }
-        if (indexedIds == documents.mapTo(HashSet()) { it.docId }) return
+        val expectedDocuments = documents.associate { document ->
+            document.docId to (
+                document.title + "\u0000" +
+                    KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}")
+                )
+        }
+        if (indexedDocuments == expectedDocuments) return
         replaceDocuments(documents, deleteBookId = snapshot.scope.bookId)
     }
 

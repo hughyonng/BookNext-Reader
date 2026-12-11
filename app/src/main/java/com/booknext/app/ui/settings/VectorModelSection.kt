@@ -46,7 +46,8 @@ fun VectorModelSection(vm: AiAssistantViewModel) {
     )
     Text(
         "关键词检索继续负责原文和专名，向量模型负责换说法、语义相近的问题。"
-            + "本地 GGUF 和 sqlite-vec 已经接入；启用后，已建立向量索引的书籍会走 FTS + 向量混合检索。",
+            + "向量检索默认关闭；主动开启时推荐 BGE Small，BGE-M3 仅作实验模型。"
+            + "本地 GGUF 和 sqlite-vec 已经接入，建索引可能较慢并消耗电量。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

@@ -139,11 +139,12 @@ class KnowledgePassageSearchService @Inject constructor(
     ): List<KnowledgePassageStoredHit> {
         if (!vectorSettings.enabled.value) return emptyList()
         val model = VectorModels.byId(vectorSettings.modelId.value) ?: return emptyList()
+        val modelKey = vectorSettings.fingerprint(model)
         val embeddingVector = embedding.embed(query)
         if (embeddingVector.isEmpty()) return emptyList()
         val denseHits = vectorStore.search(
             bookId = bookId,
-            modelId = model.id,
+            modelId = modelKey,
             dimensions = model.dimensions,
             query = embeddingVector,
             maxVisibleChapterIndex = maxVisibleChapterIndex,

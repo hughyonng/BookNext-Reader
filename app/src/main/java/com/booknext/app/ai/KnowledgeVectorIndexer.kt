@@ -5,6 +5,7 @@ import com.booknext.app.data.repository.KnowledgeVectorRecord
 import com.booknext.app.data.repository.KnowledgeVectorStore
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -28,8 +29,9 @@ class KnowledgeVectorIndexer @Inject constructor(
     ): Int = withContext(Dispatchers.IO) {
         if (!settings.enabled.value || chapters.isEmpty()) return@withContext 0
         val model = VectorModels.byId(settings.modelId.value) ?: return@withContext 0
+        val modelKey = settings.fingerprint(model)
         val identityByIndex = identities.associateBy { it.chapterIndex }
-        val planned = ArrayList<KnowledgePassage>()
+        val parentPassages = ArrayList<KnowledgePassage>()
         chapters.sortedBy { it.index }.forEach { chapter ->
             val identity = identityByIndex[chapter.index] ?: return@forEach
             val source = ChapterSourceClassifier.classify(chapter)
@@ -39,28 +41,51 @@ class KnowledgeVectorIndexer @Inject constructor(
                 return@forEach
             }
             KnowledgePassageChunker.split(chapter, identity, source.kind).forEach { passage ->
-                planned += passage
+                parentPassages += passage
+            }
+        }
+        if (parentPassages.isEmpty()) {
+            vectorStore.deleteBook(bookId)
+            return@withContext 0
+        }
+        if (vectorStore.isCurrent(bookId, modelKey, model.dimensions, parentPassages.map { it.passageId }.toSet())) {
+            return@withContext 0
+        }
+        val contextTokens = settings.contextTokensFor(model)
+        val hardTokens = (contextTokens * 0.90).roundToInt().coerceIn(1, contextTokens)
+        val targetTokens = (contextTokens * 0.70).roundToInt().coerceIn(1, hardTokens)
+        val budget = KnowledgeEmbeddingChunker.Budget(
+            targetTokens = targetTokens,
+            hardTokens = hardTokens,
+        )
+        val planned = ArrayList<Pair<KnowledgePassage, KnowledgeEmbeddingChunker.Chunk>>()
+        parentPassages.forEach { passage ->
+            KnowledgeEmbeddingChunker.split(passage, budget) { text ->
+                embedding.countTokens(text)
+            }.forEach { chunk ->
+                planned += passage to chunk
             }
         }
         if (planned.isEmpty()) {
             vectorStore.deleteBook(bookId)
             return@withContext 0
         }
-        if (vectorStore.isCurrent(bookId, model.id, model.dimensions, planned.map { it.passageId }.toSet())) {
-            return@withContext 0
-        }
         val total = planned.size
         onProgress?.invoke(0, total)
-        val records = planned.mapIndexed { index, passage ->
-            val vector = embedding.embed(passage.text)
+        val records = planned.mapIndexed { index, (passage, chunk) ->
+            val vector = embedding.embed(chunk.text)
             onProgress?.invoke(index + 1, total)
             KnowledgeVectorRecord(
+                vectorId = chunk.vectorId,
                 passageId = passage.passageId,
                 stableChapterId = passage.stableChapterId,
                 chapterIndex = passage.chapterIndex,
-                modelId = model.id,
+                modelId = modelKey,
                 dimensions = model.dimensions,
-                contentHash = passage.contentHash,
+                contentHash = chunk.contentHash,
+                charStart = chunk.charStart,
+                charEnd = chunk.charEnd,
+                tokenCount = chunk.tokenCount,
                 embedding = vector,
             )
         }

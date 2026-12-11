@@ -19,6 +19,18 @@ class KnowledgeRankFusionTest {
         assertEquals(3, result.size)
     }
 
+    @Test
+    fun weakDenseSignalDoesNotDisplaceStrongFtsTopHit() {
+        val ftsTop = hit("fts-top")
+        val denseTop = hit("dense-top")
+        val result = KnowledgeRankFusion.fuse(
+            fts = listOf(ftsTop),
+            dense = listOf(denseTop),
+            limit = 2,
+        )
+        assertEquals("fts-top", result.first().passageId)
+    }
+
     private fun hit(id: String) = KnowledgePassageStoredHit(
         passageId = id,
         bookId = "book",

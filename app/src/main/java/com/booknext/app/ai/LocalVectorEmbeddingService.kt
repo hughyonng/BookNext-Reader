@@ -22,7 +22,7 @@ class LocalVectorEmbeddingService @Inject constructor(
 ) {
     private val mutex = Mutex()
     private var handle: Long = 0L
-    private var loadedModelId: String = ""
+    private var loadedModelKey: String = ""
 
     suspend fun embed(text: String): FloatArray = withContext(Dispatchers.IO) {
         if (text.isBlank()) return@withContext FloatArray(0)
@@ -30,23 +30,8 @@ class LocalVectorEmbeddingService @Inject constructor(
             ?: throw IllegalStateException("没有选择向量模型")
         if (!store.isReady(option)) throw IllegalStateException("请先下载 ${option.label}")
         mutex.withLock {
-            when (LlamaNative.status) {
-                NativeStatus.MissingLibrary -> throw IllegalStateException("当前安装包不含 llama.cpp embedding 引擎")
-                NativeStatus.UnsupportedCpu -> throw IllegalStateException("当前处理器不支持这个向量模型引擎")
-                NativeStatus.Ready -> Unit
-            }
-            if (handle == 0L || loadedModelId != option.id) {
-                releaseLocked()
-                val threads = LocalModels.llamaThreads(Runtime.getRuntime().availableProcessors())
-                handle = LlamaNative.nativeLoadEmbedding(
-                    path = store.modelFile(option).absolutePath,
-                    nThreads = threads,
-                    nCtx = 512,
-                    clsPooling = option.clsPooling,
-                )
-                loadedModelId = option.id
-            }
-            val vector = LlamaNative.nativeEmbed(handle, text)
+            val loaded = ensureLoadedLocked(option)
+            val vector = LlamaNative.nativeEmbed(loaded, text)
                 ?: throw IllegalStateException("向量模型没有返回 embedding")
             if (vector.size != option.dimensions) {
                 throw IllegalStateException(
@@ -57,18 +42,50 @@ class LocalVectorEmbeddingService @Inject constructor(
         }
     }
 
+    /** 返回包含 CLS/SEP 的真实模型 token 数；调用后复用同一个已加载模型。 */
+    suspend fun countTokens(text: String): Int = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext 0
+        val option = VectorModels.byId(settings.modelId.value)
+            ?: throw IllegalStateException("没有选择向量模型")
+        if (!store.isReady(option)) throw IllegalStateException("请先下载 ${option.label}")
+        mutex.withLock {
+            LlamaNative.nativeCountTokens(ensureLoadedLocked(option), text)
+        }
+    }
+
     fun release() {
         if (handle != 0L) {
             runCatching { LlamaNative.nativeFree(handle) }
         }
         handle = 0L
-        loadedModelId = ""
+        loadedModelKey = ""
+    }
+
+    private fun ensureLoadedLocked(option: VectorModelOption): Long {
+        when (LlamaNative.status) {
+            NativeStatus.MissingLibrary -> throw IllegalStateException("当前安装包不含 llama.cpp embedding 引擎")
+            NativeStatus.UnsupportedCpu -> throw IllegalStateException("当前处理器不支持这个向量模型引擎")
+            NativeStatus.Ready -> Unit
+        }
+        val modelKey = settings.fingerprint(option)
+        if (handle == 0L || loadedModelKey != modelKey) {
+            releaseLocked()
+            val threads = LocalModels.llamaThreads(Runtime.getRuntime().availableProcessors())
+            handle = LlamaNative.nativeLoadEmbedding(
+                path = store.modelFile(option).absolutePath,
+                nThreads = threads,
+                nCtx = settings.contextTokensFor(option),
+                clsPooling = option.clsPooling,
+            )
+            loadedModelKey = modelKey
+        }
+        return handle
     }
 
     private fun releaseLocked() {
         if (handle != 0L) runCatching { LlamaNative.nativeFree(handle) }
         handle = 0L
-        loadedModelId = ""
+        loadedModelKey = ""
     }
 }
 

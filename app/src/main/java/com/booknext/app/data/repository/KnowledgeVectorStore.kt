@@ -18,12 +18,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class KnowledgeVectorRecord(
+    val vectorId: String,
     val passageId: String,
     val stableChapterId: String,
     val chapterIndex: Int,
     val modelId: String,
     val dimensions: Int,
     val contentHash: String,
+    val charStart: Int,
+    val charEnd: Int,
+    val tokenCount: Int,
     val embedding: FloatArray,
 )
 
@@ -73,9 +77,10 @@ class KnowledgeVectorStore @Inject constructor(
                         ).use { insert ->
                             c.prepare("SELECT last_insert_rowid()").use { rowIdQuery ->
                                 c.prepare(
-                                    "INSERT INTO `${KnowledgeSearchSchema.VECTOR_META_TABLE}` " +
-                                        "(passageId,bookId,stableChapterId,chapterIndex,modelId,dimensions,contentHash,vectorRowId,updatedAt) " +
-                                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                                    "INSERT INTO `${KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE}` " +
+                                        "(vectorId,passageId,bookId,stableChapterId,chapterIndex,modelId,dimensions," +
+                                        "contentHash,charStart,charEnd,tokenCount,vectorRowId,updatedAt) " +
+                                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 ).use { meta ->
                                     rows.forEach { row ->
                                         insert.bindText(1, vectorJson(row.embedding))
@@ -84,15 +89,19 @@ class KnowledgeVectorStore @Inject constructor(
                                         rowIdQuery.step()
                                         val vectorRowId = rowIdQuery.getInt(0)
                                         rowIdQuery.reset()
-                                        meta.bindText(1, row.passageId)
-                                        meta.bindText(2, bookId)
-                                        meta.bindText(3, row.stableChapterId)
-                                        meta.bindLong(4, row.chapterIndex.toLong())
-                                        meta.bindText(5, row.modelId)
-                                        meta.bindLong(6, row.dimensions.toLong())
-                                        meta.bindText(7, row.contentHash)
-                                        meta.bindLong(8, vectorRowId.toLong())
-                                        meta.bindLong(9, now)
+                                        meta.bindText(1, row.vectorId)
+                                        meta.bindText(2, row.passageId)
+                                        meta.bindText(3, bookId)
+                                        meta.bindText(4, row.stableChapterId)
+                                        meta.bindLong(5, row.chapterIndex.toLong())
+                                        meta.bindText(6, row.modelId)
+                                        meta.bindLong(7, row.dimensions.toLong())
+                                        meta.bindText(8, row.contentHash)
+                                        meta.bindLong(9, row.charStart.toLong())
+                                        meta.bindLong(10, row.charEnd.toLong())
+                                        meta.bindLong(11, row.tokenCount.toLong())
+                                        meta.bindLong(12, vectorRowId.toLong())
+                                        meta.bindLong(13, now)
                                         meta.step()
                                         meta.reset()
                                     }
@@ -130,7 +139,7 @@ class KnowledgeVectorStore @Inject constructor(
             ensureVectorSchema(c, dimensions)
             val metadata = c.prepare(
                 "SELECT passageId,stableChapterId,chapterIndex,vectorRowId " +
-                    "FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` " +
+                    "FROM `${KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE}` " +
                     "WHERE bookId=? AND modelId=? AND dimensions=? AND chapterIndex<=?",
             ).use { statement ->
                 statement.bindText(1, bookId)
@@ -153,22 +162,20 @@ class KnowledgeVectorStore @Inject constructor(
             ).use { statement ->
                 statement.bindText(1, vectorJson(query))
                 statement.bindLong(2, candidateDepth.coerceAtLeast(limit).toLong())
-                buildList {
-                    while (statement.step()) {
-                        val rowId = statement.getInt(0)
-                        val meta = metadata[rowId] ?: continue
-                        add(
-                            KnowledgeVectorHit(
-                                passageId = meta.first,
-                                bookId = bookId,
-                                stableChapterId = meta.second,
-                                chapterIndex = meta.third,
-                                distance = statement.getDouble(1),
-                            ),
-                        )
-                        if (size >= limit) break
-                    }
+                val hits = LinkedHashMap<String, KnowledgeVectorHit>()
+                while (statement.step() && hits.size < limit) {
+                    val rowId = statement.getInt(0)
+                    val meta = metadata[rowId] ?: continue
+                    if (meta.first in hits) continue
+                    hits[meta.first] = KnowledgeVectorHit(
+                        passageId = meta.first,
+                        bookId = bookId,
+                        stableChapterId = meta.second,
+                        chapterIndex = meta.third,
+                        distance = statement.getDouble(1),
+                    )
                 }
+                hits.values.toList()
             }
         }
     }
@@ -184,7 +191,7 @@ class KnowledgeVectorStore @Inject constructor(
         withConnection { c ->
             ensureMetaSchema(c)
             c.prepare(
-                "SELECT passageId FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` " +
+                "SELECT DISTINCT passageId FROM `${KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE}` " +
                     "WHERE bookId=? AND modelId=? AND dimensions=?",
             ).use { statement ->
                 statement.bindText(1, bookId)
@@ -203,14 +210,17 @@ class KnowledgeVectorStore @Inject constructor(
     }
 
     private fun deleteBookRows(c: SQLiteConnection, bookId: String) {
-        val rows = c.prepare(
-            "SELECT dimensions,vectorRowId FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` WHERE bookId=?",
-        ).use { statement ->
-            statement.bindText(1, bookId)
-            buildList {
-                while (statement.step()) add(statement.getInt(0) to statement.getInt(1))
+        val rows = buildList {
+            listOf(
+                KnowledgeSearchSchema.VECTOR_META_TABLE,
+                KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE,
+            ).forEach { table ->
+                c.prepare("SELECT dimensions,vectorRowId FROM `$table` WHERE bookId=?").use { statement ->
+                    statement.bindText(1, bookId)
+                    while (statement.step()) add(statement.getInt(0) to statement.getInt(1))
+                }
             }
-        }
+        }.distinct()
         rows.groupBy({ it.first }, { it.second }).forEach { (dimensions, rowIds) ->
             val table = KnowledgeSearchSchema.vectorTable(dimensions)
             ensureVectorSchema(c, dimensions)
@@ -222,9 +232,14 @@ class KnowledgeVectorStore @Inject constructor(
                 }
             }
         }
-        c.prepare("DELETE FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` WHERE bookId=?").use {
-            it.bindText(1, bookId)
-            it.step()
+        listOf(
+            KnowledgeSearchSchema.VECTOR_META_TABLE,
+            KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE,
+        ).forEach { table ->
+            c.prepare("DELETE FROM `$table` WHERE bookId=?").use {
+                it.bindText(1, bookId)
+                it.step()
+            }
         }
     }
 
@@ -236,6 +251,33 @@ class KnowledgeVectorStore @Inject constructor(
     private fun ensureMetaSchema(c: SQLiteConnection) {
         c.prepare(KnowledgeSearchSchema.CREATE_VECTOR_META).use { it.step() }
         c.prepare(KnowledgeSearchSchema.CREATE_VECTOR_META_BOOK_INDEX).use { it.step() }
+        c.prepare(KnowledgeSearchSchema.CREATE_VECTOR_CHUNK_META).use { it.step() }
+        c.prepare(KnowledgeSearchSchema.CREATE_VECTOR_CHUNK_META_BOOK_INDEX).use { it.step() }
+        ensureColumn(
+            c,
+            KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE,
+            "tokenCount",
+            "ALTER TABLE `${KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE}` " +
+                "ADD COLUMN `tokenCount` INTEGER NOT NULL DEFAULT 0",
+        )
+    }
+
+    private fun ensureColumn(
+        c: SQLiteConnection,
+        table: String,
+        column: String,
+        addColumnSql: String,
+    ) {
+        var exists = false
+        c.prepare("PRAGMA table_info(`$table`)").use { statement ->
+            while (statement.step()) {
+                if (statement.getText(1) == column) {
+                    exists = true
+                    break
+                }
+            }
+        }
+        if (!exists) c.prepare(addColumnSql).use { it.step() }
     }
 
     private suspend fun <T> withConnection(block: (SQLiteConnection) -> T): T = mutex.withLock {

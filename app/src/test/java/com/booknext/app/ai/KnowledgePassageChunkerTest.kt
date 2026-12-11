@@ -56,9 +56,35 @@ class KnowledgePassageChunkerTest {
     }
 
     @Test
-    fun sentenceBoundaryExtendsOnModerateOverrun() {
-        val text = "甲".repeat(900) + "。" + "乙".repeat(200) + "。"
+    fun sentenceBoundaryIsPreferredInsideHardLimit() {
+        val text = "甲".repeat(580) + "。" + "乙".repeat(400) + "。"
         val chunks = KnowledgePassageChunker.split(chapter(text), identity(chapter(text)))
         assertTrue(chunks.first().text.endsWith("。"))
+    }
+
+    @Test
+    fun shortNaturalParagraphsAreMergedWithoutBeingSplit() {
+        val paragraphs = listOf(
+            "甲".repeat(280) + "。",
+            "乙".repeat(280) + "。",
+            "丙".repeat(280) + "。",
+        )
+        val source = chapter(paragraphs.joinToString("\n"))
+        val chunks = KnowledgePassageChunker.split(source, identity(source))
+        assertEquals(2, chunks.size)
+        assertEquals(paragraphs[0] + "\n" + paragraphs[1], chunks[0].text)
+        assertEquals(paragraphs[2], chunks[1].text)
+    }
+
+    @Test
+    fun oversizedParagraphSplitsOnlyAtSentenceBoundariesWithinHardLimit() {
+        val sentence = "工作组在村里调查生产情况。"
+        val raw = sentence.repeat(120)
+        val source = chapter(raw)
+        val chunks = KnowledgePassageChunker.split(source, identity(source))
+        assertTrue(chunks.size > 1)
+        assertTrue(chunks.all { it.text.length <= KnowledgePassageChunker.MAX_CHARS })
+        assertTrue(chunks.dropLast(1).all { it.text.endsWith("。") })
+        assertTrue(chunks.all { raw.substring(it.charStart, it.charEnd) == it.text })
     }
 }

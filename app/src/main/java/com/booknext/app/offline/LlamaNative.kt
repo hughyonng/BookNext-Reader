@@ -78,6 +78,9 @@ object LlamaNative {
     /** 对一段文本生成 L2 归一化后的 embedding。 */
     external fun nativeEmbed(handle: Long, text: String): FloatArray?
 
+    /** 使用当前 embedding 模型自己的 tokenizer 计数，包含 CLS/SEP 等特殊 token。 */
+    external fun nativeCountTokens(handle: Long, text: String): Int
+
     /** 按完整提示词生成，返回 UTF-8 字节；失败抛 RuntimeException（too_long / decode_failed / cancelled）。现在未使用（保留给以后需要非流式结果的场景），采样参数走编译时默认值。 */
     external fun nativeGenerate(handle: Long, prompt: String, maxTokens: Int): ByteArray?
 

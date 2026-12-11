@@ -10,9 +10,10 @@ object KnowledgeSearchSchema {
     const val PASSAGE_BOOKS = "knowledge_passage_books"
     const val PASSAGE_CHAPTERS = "knowledge_passage_chapters"
     const val VECTOR_META_TABLE = "knowledge_vector_meta"
+    const val VECTOR_CHUNK_META_TABLE = "knowledge_vector_chunks"
     const val VECTOR_TABLE_PREFIX = "knowledge_vectors_"
     const val PASSAGE_SCHEMA_VERSION = 1
-    const val PASSAGE_CHUNKER_VERSION = 1
+    const val PASSAGE_CHUNKER_VERSION = 2
 
     const val CREATE_FTS5 =
         "CREATE VIRTUAL TABLE IF NOT EXISTS `$TABLE` USING fts5(" +
@@ -59,6 +60,18 @@ object KnowledgeSearchSchema {
     const val CREATE_VECTOR_META_BOOK_INDEX =
         "CREATE INDEX IF NOT EXISTS `index_knowledge_vector_meta_book_chapter` " +
             "ON `$VECTOR_META_TABLE` (`bookId`,`chapterIndex`)"
+
+    const val CREATE_VECTOR_CHUNK_META =
+        "CREATE TABLE IF NOT EXISTS `$VECTOR_CHUNK_META_TABLE` (" +
+            "`vectorId` TEXT NOT NULL PRIMARY KEY, `passageId` TEXT NOT NULL, `bookId` TEXT NOT NULL, " +
+            "`stableChapterId` TEXT NOT NULL, `chapterIndex` INTEGER NOT NULL, `modelId` TEXT NOT NULL, " +
+            "`dimensions` INTEGER NOT NULL, `contentHash` TEXT NOT NULL, `charStart` INTEGER NOT NULL, " +
+            "`charEnd` INTEGER NOT NULL, `tokenCount` INTEGER NOT NULL, `vectorRowId` INTEGER NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL)"
+
+    const val CREATE_VECTOR_CHUNK_META_BOOK_INDEX =
+        "CREATE INDEX IF NOT EXISTS `index_knowledge_vector_chunks_book_model_chapter` " +
+            "ON `$VECTOR_CHUNK_META_TABLE` (`bookId`,`modelId`,`dimensions`,`chapterIndex`)"
 
     fun vectorTable(dimensions: Int): String =
         "$VECTOR_TABLE_PREFIX${dimensions.coerceAtLeast(1)}"

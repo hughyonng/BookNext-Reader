@@ -103,7 +103,7 @@ class KnowledgeVectorIndexCoordinator @Inject constructor(
                         it.copy(
                             donePassages = done,
                             totalPassages = total,
-                            message = if (total > 0) "正在编码 $done/$total 段" else "正在生成向量",
+                            message = if (total > 0) "正在编码 $done/$total 个向量块" else "正在生成向量",
                         )
                     }
                 }
@@ -111,7 +111,7 @@ class KnowledgeVectorIndexCoordinator @Inject constructor(
                     it.copy(
                         phase = KnowledgeVectorIndexPhase.DONE,
                         indexedPassages = indexed,
-                        message = if (indexed > 0) "已建立 $indexed 段向量" else "索引已是最新",
+                        message = if (indexed > 0) "已建立 $indexed 个向量块" else "索引已是最新",
                     )
                 }
             } catch (e: CancellationException) {

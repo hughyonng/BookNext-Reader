@@ -20,11 +20,14 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
     fun comparesFtsDenseAndRrfOnIndexedXumaoBook() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val modelStore = VectorModelStore(context)
-        val model = VectorModels.BGE_SMALL_ZH
-        assumeTrue("BGE Small GGUF is not installed", modelStore.isReady(model))
         val settings = VectorSettings(context)
+        val requestedModel = InstrumentationRegistry.getArguments().getString("vectorModel")
+        val model = VectorModels.byId(requestedModel ?: settings.modelId.value)
+            ?: VectorModels.BGE_SMALL_ZH
+        assumeTrue("${model.label} GGUF is not installed", modelStore.isReady(model))
         settings.selectModel(model)
         settings.setEnabled(true)
+        val modelKey = settings.fingerprint(model)
         val embedding = LocalVectorEmbeddingService(modelStore, settings)
         val vectorStore = KnowledgeVectorStore(context)
         val passageStore = KnowledgePassageStore(context)
@@ -35,6 +38,14 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
         val loaded = runCatching { entry.content().load(BOOK_ID) }.getOrNull()
         assumeTrue("Xumao production knowledge index is not available", loaded != null)
         val chapters = requireNotNull(loaded)
+        val identities = ChapterIdentityPlanner.plan(
+            BOOK_ID,
+            entry.buildStates().identitiesFor(BOOK_ID),
+            chapters,
+        )
+        passageStore.indexBook(BOOK_ID, chapters, identities)
+        val indexer = KnowledgeVectorIndexer(vectorStore, embedding, settings)
+        indexer.indexBook(BOOK_ID, chapters, identities)
         val chapterByIndex = chapters.associateBy { it.index }
         val search = KnowledgePassageSearchService(
             store = passageStore,
@@ -52,6 +63,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
             vectorStore = vectorStore,
             embedding = embedding,
             model = model,
+            modelKey = modelKey,
             chapters = chapters,
             chapterByIndex = chapterByIndex,
         )
@@ -63,6 +75,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
             vectorStore = vectorStore,
             embedding = embedding,
             model = model,
+            modelKey = modelKey,
             chapters = chapters,
             chapterByIndex = chapterByIndex,
         )
@@ -83,6 +96,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
         vectorStore: KnowledgeVectorStore,
         embedding: LocalVectorEmbeddingService,
         model: VectorModelOption,
+        modelKey: String,
         chapters: List<BookChapter>,
         chapterByIndex: Map<Int, BookChapter>,
     ): BenchmarkResult {
@@ -98,7 +112,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
                 ftsRanks += rank(
                     hits.map { Location(it.chapterIndex, it.charStart, it.charEnd) },
                     chapterByIndex,
-                    case.gold,
+                    case,
                 )
             }
             ftsLatencies += fts
@@ -107,7 +121,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
                 val queryVector = embedding.embed(case.query)
                 val vectorHits = vectorStore.search(
                     bookId = BOOK_ID,
-                    modelId = model.id,
+                    modelId = modelKey,
                     dimensions = model.dimensions,
                     query = queryVector,
                     maxVisibleChapterIndex = chapters.lastIndex,
@@ -120,7 +134,7 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
                 denseRanks += rank(
                     hits.map { Location(it.chapterIndex, it.charStart, it.charEnd) },
                     chapterByIndex,
-                    case.gold,
+                    case,
                 )
             }
             denseLatencies += dense
@@ -136,13 +150,13 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
                 rrfRanks += rank(
                     result.hits.map { Location(it.chapterIndex, it.charStart, it.charEnd) },
                     chapterByIndex,
-                    case.gold,
+                    case,
                 )
             }
             rrfLatencies += rrf
             Log.i(
                 TAG,
-                "$label query=${case.query} gold=${case.gold} " +
+                "${model.id} $label query=${case.query} gold=${case.gold} " +
                     "fts=${ftsRanks.last()} dense=${denseRanks.last()} rrf=${rrfRanks.last()} " +
                     "ms=$fts/$dense/$rrf",
             )
@@ -151,23 +165,27 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
         val fts = metrics(ftsRanks, ftsLatencies)
         val dense = metrics(denseRanks, denseLatencies)
         val rrf = metrics(rrfRanks, rrfLatencies)
-        Log.i(TAG, "$label FTS $fts")
-        Log.i(TAG, "$label Dense $dense")
-        Log.i(TAG, "$label RRF $rrf")
+        Log.i(TAG, "${model.id} $label FTS $fts")
+        Log.i(TAG, "${model.id} $label Dense $dense")
+        Log.i(TAG, "${model.id} $label RRF $rrf")
         return BenchmarkResult(fts = fts, dense = dense, rrf = rrf)
     }
 
     private fun rank(
         hits: List<Location>,
         chapters: Map<Int, BookChapter>,
-        gold: String,
+        case: QueryCase,
     ): Int {
+        case.expectedChapter?.let { expected ->
+            val chapterRank = hits.indexOfFirst { it.chapterIndex == expected }
+            return if (chapterRank >= 0) chapterRank + 1 else 0
+        }
         val index = hits.indexOfFirst { hit ->
             val text = chapters[hit.chapterIndex]?.text ?: return@indexOfFirst false
             if (hit.start < 0 || hit.end > text.length || hit.end <= hit.start) {
                 return@indexOfFirst false
             }
-            gold in text.substring(hit.start, hit.end)
+            case.gold in text.substring(hit.start, hit.end)
         }
         return if (index >= 0) index + 1 else 0
     }
@@ -186,7 +204,11 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
         )
     }
 
-    private data class QueryCase(val query: String, val gold: String)
+    private data class QueryCase(
+        val query: String,
+        val gold: String,
+        val expectedChapter: Int? = null,
+    )
     private data class Location(val chapterIndex: Int, val start: Int, val end: Int)
     private data class BenchmarkResult(val fts: Metrics, val dense: Metrics, val rrf: Metrics)
     private data class Metrics(
@@ -225,18 +247,18 @@ class KnowledgeHybridRetrievalBenchmarkInstrumentedTest {
             QueryCase("许茂家的几个女儿", "女儿"),
         )
         val PARAPHRASE_QUERIES = listOf(
-            QueryCase("村里人为什么说她暂时不会搬离本地？", "许四姑娘决定不走了"),
-            QueryCase("有人透露前夫在外乡已经另找了对象", "已在二十里外的严家坝“对上了一个象”"),
-            QueryCase("老人过生日时，外乡男方准备上门谈亲事", "就要来赶礼，商量结婚的事"),
-            QueryCase("干部在会上强调要把干活和百姓生计放在重要位置", "我们不应该努力把生产搞上去"),
-            QueryCase("年轻人从一位女干部的话里受到鼓舞", "似乎从颜少春的身上看到了这样的希望"),
-            QueryCase("妹妹想借前姐夫的关系给自己谋升学机会", "如果，四姐真能和他复婚的话"),
-            QueryCase("她拿一本小说当借口离开尴尬饭局", "我借到一本《青春之歌》，你拿去看吧"),
-            QueryCase("她态度坚决，不想搬到别处生活", "我实实的不走，我真不愿意离开这葫芦坝"),
-            QueryCase("妹妹把远方亲人寄来的衣料和消息交给姐姐", "这是八姐寄回来的皮子，要你给爹缝起来"),
-            QueryCase("前夫托人认错想重新在一起，她拒绝并要求保密", "他说他对不起你，过去的事，全是他错了"),
-            QueryCase("父亲阻止孩子立刻给夜里来访的人开门", "老金却一把抓住儿子的手膀"),
-            QueryCase("客人留下包裹，并转告上级干部快进村了", "四姨娘说的，县委的工作组就要到葫芦坝来了"),
+            QueryCase("村里人为什么说她暂时不会搬离本地？", "许四姑娘决定不走了", 6),
+            QueryCase("有人透露前夫在外乡已经另找了对象", "已在二十里外的严家坝“对上了一个象”", 6),
+            QueryCase("老人过生日时，外乡男方准备上门谈亲事", "就要来赶礼，商量结婚的事", 6),
+            QueryCase("干部在会上强调要把干活和百姓生计放在重要位置", "我们不应该努力把生产搞上去", 9),
+            QueryCase("年轻人从一位女干部的话里受到鼓舞", "似乎从颜少春的身上看到了这样的希望", 9),
+            QueryCase("妹妹想借前姐夫的关系给自己谋升学机会", "如果，四姐真能和他复婚的话", 9),
+            QueryCase("她拿一本小说当借口离开尴尬饭局", "我借到一本《青春之歌》，你拿去看吧", 9),
+            QueryCase("她态度坚决，不想搬到别处生活", "我实实的不走，我真不愿意离开这葫芦坝", 12),
+            QueryCase("妹妹把远方亲人寄来的衣料和消息交给姐姐", "这是八姐寄回来的皮子，要你给爹缝起来", 12),
+            QueryCase("前夫托人认错想重新在一起，她拒绝并要求保密", "他说他对不起你，过去的事，全是他错了", 12),
+            QueryCase("父亲阻止孩子立刻给夜里来访的人开门", "老金却一把抓住儿子的手膀", 15),
+            QueryCase("客人留下包裹，并转告上级干部快进村了", "四姨娘说的，县委的工作组就要到葫芦坝来了", 15),
         )
     }
 }

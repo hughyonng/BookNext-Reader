@@ -102,6 +102,7 @@ class AiAssistantViewModel @Inject constructor(
     val vectorEnabled: StateFlow<Boolean> = vectorSettings.enabled
     val vectorAutoIndex: StateFlow<Boolean> = vectorSettings.autoIndex
     val vectorModelId: StateFlow<String> = vectorSettings.modelId
+    val vectorContextTokens: StateFlow<Map<String, Int>> = vectorSettings.contextTokens
     val vectorStates: StateFlow<Map<String, VectorModelState>> = vectorStore.state
     val vectorModels: List<VectorModelOption> = VectorModels.ALL
 
@@ -143,6 +144,8 @@ class AiAssistantViewModel @Inject constructor(
     fun setVectorEnabled(value: Boolean) = vectorSettings.setEnabled(value)
     fun setVectorAutoIndex(value: Boolean) = vectorSettings.setAutoIndex(value)
     fun selectVectorModel(value: VectorModelOption) = vectorSettings.selectModel(value)
+    fun setVectorContextTokens(model: VectorModelOption, value: Int) =
+        vectorSettings.setContextTokens(model, value)
     fun startVectorDownload(value: VectorModelOption) = vectorStore.start(value)
     fun pauseVectorDownload(value: VectorModelOption) = vectorStore.pause(value)
     fun deleteVectorModel(value: VectorModelOption) = vectorStore.delete(value)

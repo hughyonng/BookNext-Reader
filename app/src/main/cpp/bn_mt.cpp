@@ -201,8 +201,9 @@ Java_com_booknext_app_offline_LlamaNative_nativeLoadEmbedding(
 
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t) (n_ctx > 0 ? n_ctx : 512);
-    cp.n_batch = 512;
-    cp.n_ubatch = 512;
+    // embedding 必须让整段文本一次进入同一个 ubatch；上限由用户选择的 n_ctx 控制。
+    cp.n_batch = cp.n_ctx;
+    cp.n_ubatch = cp.n_ctx;
     cp.n_threads = n_threads > 0 ? n_threads : 4;
     cp.n_threads_batch = cp.n_threads;
     cp.embeddings = true;
@@ -236,7 +237,7 @@ Java_com_booknext_app_offline_LlamaNative_nativeEmbed(
     std::vector<llama_token> toks = tokenize(e->vocab, text);
     const int32_t n_ctx = (int32_t) llama_n_ctx(e->ctx);
     if (toks.empty()) { throw_java(env, "empty_text"); return nullptr; }
-    if ((int32_t) toks.size() > n_ctx) toks.resize((size_t) n_ctx);
+    if ((int32_t) toks.size() > n_ctx) { throw_java(env, "text_too_long"); return nullptr; }
     if (llama_decode(e->ctx, llama_batch_get_one(toks.data(), (int32_t) toks.size())) != 0) {
         throw_java(env, "embed_failed");
         return nullptr;
@@ -258,6 +259,17 @@ Java_com_booknext_app_offline_LlamaNative_nativeEmbed(
     jfloatArray result = env->NewFloatArray(dim);
     if (result != nullptr) env->SetFloatArrayRegion(result, 0, dim, out.data());
     return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_booknext_app_offline_LlamaNative_nativeCountTokens(
+    JNIEnv * env, jobject, jlong handle, jstring jtext) {
+    auto * e = reinterpret_cast<Engine *>(handle);
+    if (e == nullptr) { throw_java(env, "load_failed"); return 0; }
+    std::lock_guard<std::mutex> lock(e->busy);
+    const std::string text = to_std(env, jtext);
+    if (text.empty()) return 0;
+    return (jint) tokenize(e->vocab, text).size();
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL

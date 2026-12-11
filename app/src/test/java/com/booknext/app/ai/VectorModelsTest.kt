@@ -10,6 +10,12 @@ class VectorModelsTest {
         assertEquals(512, VectorModels.BGE_SMALL_ZH.dimensions)
         assertEquals(384, VectorModels.MINI_LM.dimensions)
         assertEquals(1024, VectorModels.BGE_M3.dimensions)
+        assertEquals(512, VectorModels.BGE_SMALL_ZH.contextTokens)
+        assertEquals(256, VectorModels.MINI_LM.contextTokens)
+        assertEquals(1024, VectorModels.BGE_M3.contextTokens)
+        assertEquals(512, VectorModels.BGE_SMALL_ZH.maxContextTokens)
+        assertEquals(256, VectorModels.MINI_LM.maxContextTokens)
+        assertEquals(8192, VectorModels.BGE_M3.maxContextTokens)
         assertEquals(
             "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf",
             VectorModels.BGE_M3.modelUrl,

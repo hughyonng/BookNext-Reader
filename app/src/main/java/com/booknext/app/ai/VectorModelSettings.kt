@@ -11,6 +11,8 @@ data class VectorModelOption(
     val id: String,
     val label: String,
     val dimensions: Int,
+    val contextTokens: Int,
+    val maxContextTokens: Int,
     val sizeText: String,
     val sizeBytes: Long,
     val language: String,
@@ -26,6 +28,8 @@ object VectorModels {
         id = "bge-small-zh-v1.5",
         label = "BGE Small ZH v1.5",
         dimensions = 512,
+        contextTokens = 512,
+        maxContextTokens = 512,
         sizeText = "约 26 MB",
         sizeBytes = 26_472_640L,
         language = "中文",
@@ -40,6 +44,8 @@ object VectorModels {
         id = "all-MiniLM-L6-v2",
         label = "all-MiniLM-L6-v2",
         dimensions = 384,
+        contextTokens = 256,
+        maxContextTokens = 256,
         sizeText = "约 25 MB",
         sizeBytes = 25_008_064L,
         language = "英文",
@@ -54,6 +60,8 @@ object VectorModels {
         id = "bge-m3",
         label = "BGE-M3",
         dimensions = 1024,
+        contextTokens = 1_024,
+        maxContextTokens = 8_192,
         sizeText = "约 438 MB（Q4_K_M GGUF）",
         sizeBytes = 437_778_496L,
         language = "多语言",
@@ -80,6 +88,10 @@ class VectorSettings @Inject constructor(
     val autoIndex: StateFlow<Boolean> = _autoIndex
     private val _modelId = MutableStateFlow(prefs.getString("model_id", VectorModels.BGE_SMALL_ZH.id) ?: VectorModels.BGE_SMALL_ZH.id)
     val modelId: StateFlow<String> = _modelId
+    private val _contextTokens = MutableStateFlow(
+        VectorModels.ALL.associate { model -> model.id to storedContextTokens(model) },
+    )
+    val contextTokens: StateFlow<Map<String, Int>> = _contextTokens
 
     fun setEnabled(value: Boolean) {
         prefs.edit().putBoolean("enabled", value).apply()
@@ -94,5 +106,28 @@ class VectorSettings @Inject constructor(
     fun selectModel(model: VectorModelOption) {
         prefs.edit().putString("model_id", model.id).apply()
         _modelId.value = model.id
+    }
+
+    fun contextTokensFor(model: VectorModelOption): Int =
+        _contextTokens.value[model.id] ?: storedContextTokens(model)
+
+    fun setContextTokens(model: VectorModelOption, value: Int) {
+        val clamped = value.coerceIn(MIN_CONTEXT_TOKENS, model.maxContextTokens)
+        prefs.edit().putInt(contextKey(model), clamped).apply()
+        _contextTokens.value = _contextTokens.value + (model.id to clamped)
+    }
+
+    /** 向量索引身份必须包含上下文和分块算法；任一改变后旧向量自动失效。 */
+    fun fingerprint(model: VectorModelOption): String =
+        "${model.id}@ctx${contextTokensFor(model)}@embedv${KnowledgeEmbeddingChunker.VERSION}"
+
+    private fun storedContextTokens(model: VectorModelOption): Int =
+        prefs.getInt(contextKey(model), model.contextTokens)
+            .coerceIn(MIN_CONTEXT_TOKENS, model.maxContextTokens)
+
+    private fun contextKey(model: VectorModelOption): String = "context_tokens_${model.id}"
+
+    private companion object {
+        const val MIN_CONTEXT_TOKENS = 128
     }
 }

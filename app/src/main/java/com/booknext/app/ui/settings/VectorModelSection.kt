@@ -32,8 +32,10 @@ fun VectorModelSection(vm: AiAssistantViewModel) {
     val enabled by vm.vectorEnabled.collectAsState()
     val autoIndex by vm.vectorAutoIndex.collectAsState()
     val selectedId by vm.vectorModelId.collectAsState()
+    val contextTokens by vm.vectorContextTokens.collectAsState()
     val states by vm.vectorStates.collectAsState()
     val selected = vm.vectorModels.firstOrNull { it.id == selectedId } ?: vm.vectorModels.first()
+    val selectedContext = contextTokens[selected.id] ?: selected.contextTokens
     val selectedState = states[selected.id] ?: VectorModelState.NotDownloaded
     val selectedReady = selectedState is VectorModelState.Ready
 
@@ -92,6 +94,57 @@ fun VectorModelSection(vm: AiAssistantViewModel) {
         }
     }
 
+    AppSectionTitle("向量输入参数")
+    Text(
+        "输入上下文影响一段正文能被模型看到多少；输出是固定维度向量，不存在输出 token。"
+            + "修改上下文后，旧向量会自动失效，需要重新建立这本书的向量索引。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(selected.label, style = MaterialTheme.typography.titleSmall)
+            Text(
+                "输出固定 ${selected.dimensions} 维",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("输入上下文", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "$selectedContext tokens · 范围 128～${selected.maxContextTokens}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        vm.setVectorContextTokens(selected, previousStep(selectedContext))
+                    },
+                    enabled = selectedContext > 128,
+                ) { Text("−") }
+                TextButton(
+                    onClick = {
+                        vm.setVectorContextTokens(selected, nextStep(selectedContext, selected.maxContextTokens))
+                    },
+                    enabled = selectedContext < selected.maxContextTokens,
+                ) { Text("+") }
+            }
+            Text(
+                contextNote(selected, selectedContext),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
     AppSectionTitle("本地模型")
     Text(
         "GGUF 模型只保存在手机私有目录，不上传书籍，和离线翻译共用 llama.cpp 运行底座。"
@@ -120,6 +173,36 @@ fun VectorModelSection(vm: AiAssistantViewModel) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 4.dp),
     )
+}
+
+private fun previousStep(current: Int): Int = when {
+    current > 4_096 -> 4_096
+    current > 2_048 -> 2_048
+    current > 1_024 -> 1_024
+    current > 512 -> 512
+    current > 256 -> 256
+    else -> (current - 128).coerceAtLeast(128)
+}
+
+private fun nextStep(current: Int, max: Int): Int = when {
+    current < 256 -> 256
+    current < 512 -> 512
+    current < 1_024 -> 1_024
+    current < 2_048 -> 2_048
+    current < 4_096 -> 4_096
+    current < 8_192 -> 8_192
+    else -> max
+}.coerceAtMost(max)
+
+private fun contextNote(model: VectorModelOption, context: Int): String = when {
+    model.id == "bge-small-zh-v1.5" ->
+        "该模型最大 512，无法像聊天模型一样扩到几千 token；正文会按这个模型的真实 tokenizer 生成安全子块。"
+    model.id == "all-MiniLM-L6-v2" ->
+        "该模型只有 256 token 窗口，适合英文短 passage，不建议用于中文长书检索。"
+    context >= 2_048 ->
+        "长上下文会增加内存和建索引时间；只有 passage 本身很长时才需要。"
+    else ->
+        "BGE-M3 支持更长上下文，但手机端默认 1024 足以容纳 V2 的 400～600 字 passage。"
 }
 
 @Composable

@@ -53,7 +53,7 @@ class KnowledgeVectorIndexerTest {
             val query = embedding.embed("基层干部进村核查生产情况")
             val hits = vectorStore.search(
                 bookId = bookId,
-                modelId = model.id,
+                modelId = settings.fingerprint(model),
                 dimensions = model.dimensions,
                 query = query,
                 maxVisibleChapterIndex = 10,

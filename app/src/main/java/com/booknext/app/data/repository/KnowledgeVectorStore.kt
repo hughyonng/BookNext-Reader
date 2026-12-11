@@ -31,6 +31,13 @@ data class KnowledgeVectorRecord(
     val embedding: FloatArray,
 )
 
+data class KnowledgeVectorChapterChunk(
+    val vectorId: String,
+    val contentHash: String,
+    val charStart: Int,
+    val charEnd: Int,
+)
+
 data class KnowledgeVectorHit(
     val passageId: String,
     val bookId: String,
@@ -206,6 +213,145 @@ class KnowledgeVectorStore @Inject constructor(
         }
     }
 
+    suspend fun chapterChunks(
+        bookId: String,
+        modelId: String,
+        dimensions: Int,
+    ): Map<String, Set<KnowledgeVectorChapterChunk>> = withContext(Dispatchers.IO) {
+        if (!SqliteVecNative.ensureRegistered()) return@withContext emptyMap()
+        withConnection { c ->
+            ensureMetaSchema(c)
+            c.prepare(
+                "SELECT stableChapterId,vectorId,contentHash,charStart,charEnd " +
+                    "FROM `${KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE}` " +
+                    "WHERE bookId=? AND modelId=? AND dimensions=?",
+            ).use { statement ->
+                statement.bindText(1, bookId)
+                statement.bindText(2, modelId)
+                statement.bindLong(3, dimensions.toLong())
+                buildMap<String, MutableSet<KnowledgeVectorChapterChunk>> {
+                    while (statement.step()) {
+                        val chapterId = statement.getText(0)
+                        getOrPut(chapterId) { LinkedHashSet() } += KnowledgeVectorChapterChunk(
+                            vectorId = statement.getText(1),
+                            contentHash = statement.getText(2),
+                            charStart = statement.getInt(3),
+                            charEnd = statement.getInt(4),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun replaceChapters(
+        bookId: String,
+        modelId: String,
+        dimensions: Int,
+        stableChapterIds: Set<String>,
+        records: List<KnowledgeVectorRecord>,
+        purgeOtherModels: Boolean = true,
+    ): Int = withContext(Dispatchers.IO) {
+        if (
+            bookId.isBlank() ||
+            modelId.isBlank() ||
+            dimensions <= 0 ||
+            stableChapterIds.isEmpty()
+        ) {
+            return@withContext 0
+        }
+        if (!SqliteVecNative.ensureRegistered()) {
+            throw IllegalStateException("当前安装包没有注册 sqlite-vec")
+        }
+        val rowsByDimension = records.groupBy { it.dimensions }
+        try {
+            withConnection { c ->
+                c.prepare("BEGIN IMMEDIATE").use { it.step() }
+                try {
+                    val obsoleteRows = buildList {
+                        listOf(
+                            KnowledgeSearchSchema.VECTOR_META_TABLE,
+                            KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE,
+                        ).forEach { table ->
+                            c.prepare(
+                                "SELECT dimensions,vectorRowId,modelId,stableChapterId " +
+                                    "FROM `$table` WHERE bookId=?",
+                            ).use { statement ->
+                                statement.bindText(1, bookId)
+                                while (statement.step()) {
+                                    val rowDimension = statement.getInt(0)
+                                    val rowId = statement.getInt(1)
+                                    val rowModel = statement.getText(2)
+                                    val stableChapterId = statement.getText(3)
+                                    if (
+                                        stableChapterId in stableChapterIds ||
+                                        (purgeOtherModels && rowModel != modelId)
+                                    ) {
+                                        add(rowDimension to rowId)
+                                    }
+                                }
+                            }
+                        }
+                    }.distinct()
+                    obsoleteRows.groupBy({ it.first }, { it.second }).forEach { (rowDimension, rowIds) ->
+                        ensureVectorSchema(c, rowDimension)
+                        val table = KnowledgeSearchSchema.vectorTable(rowDimension)
+                        c.prepare("DELETE FROM `$table` WHERE rowid=?").use { delete ->
+                            rowIds.forEach {
+                                delete.bindLong(1, it.toLong())
+                                delete.step()
+                                delete.reset()
+                            }
+                        }
+                    }
+                    val deleteMetadataSql = buildString {
+                        append("DELETE FROM `")
+                        append(KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE)
+                        append("` WHERE bookId=? AND (stableChapterId IN (")
+                        append(stableChapterIds.joinToString(",") { "?" })
+                        append(")")
+                        if (purgeOtherModels) append(" OR modelId<>?")
+                        append(")")
+                    }
+                    c.prepare(deleteMetadataSql).use { delete ->
+                        var index = 1
+                        delete.bindText(index++, bookId)
+                        stableChapterIds.forEach { delete.bindText(index++, it) }
+                        if (purgeOtherModels) delete.bindText(index, modelId)
+                        delete.step()
+                    }
+                    val deleteLegacyMetadataSql = buildString {
+                        append("DELETE FROM `")
+                        append(KnowledgeSearchSchema.VECTOR_META_TABLE)
+                        append("` WHERE bookId=? AND (stableChapterId IN (")
+                        append(stableChapterIds.joinToString(",") { "?" })
+                        append(")")
+                        if (purgeOtherModels) append(" OR modelId<>?")
+                        append(")")
+                    }
+                    c.prepare(deleteLegacyMetadataSql).use { delete ->
+                        var index = 1
+                        delete.bindText(index++, bookId)
+                        stableChapterIds.forEach { delete.bindText(index++, it) }
+                        if (purgeOtherModels) delete.bindText(index, modelId)
+                        delete.step()
+                    }
+                    insertRecords(c, bookId, rowsByDimension)
+                    c.prepare("COMMIT").use { it.step() }
+                } catch (t: Throwable) {
+                    runCatching { c.prepare("ROLLBACK").use { it.step() } }
+                    throw t
+                }
+            }
+            records.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e("BookNext", "向量章节增量索引写入失败", e)
+            throw e
+        }
+    }
+
     suspend fun deleteBook(bookId: String) = withContext(Dispatchers.IO) {
         if (bookId.isBlank()) return@withContext
         withConnection { c -> deleteBookRows(c, bookId) }
@@ -241,6 +387,53 @@ class KnowledgeVectorStore @Inject constructor(
             c.prepare("DELETE FROM `$table` WHERE bookId=?").use {
                 it.bindText(1, bookId)
                 it.step()
+            }
+        }
+    }
+
+    private fun insertRecords(
+        c: SQLiteConnection,
+        bookId: String,
+        rowsByDimension: Map<Int, List<KnowledgeVectorRecord>>,
+    ) {
+        rowsByDimension.forEach { (dimensions, rows) ->
+            if (rows.isEmpty()) return@forEach
+            ensureVectorSchema(c, dimensions)
+            val table = KnowledgeSearchSchema.vectorTable(dimensions)
+            val now = System.currentTimeMillis()
+            c.prepare("INSERT INTO `$table`(embedding) VALUES(?)").use { insert ->
+                c.prepare("SELECT last_insert_rowid()").use { rowIdQuery ->
+                    c.prepare(
+                        "INSERT INTO `${KnowledgeSearchSchema.VECTOR_CHUNK_META_TABLE}` " +
+                            "(vectorId,passageId,bookId,stableChapterId,chapterIndex,modelId,dimensions," +
+                            "contentHash,charStart,charEnd,tokenCount,vectorRowId,updatedAt) " +
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ).use { meta ->
+                        rows.forEach { row ->
+                            insert.bindText(1, vectorJson(row.embedding))
+                            insert.step()
+                            insert.reset()
+                            rowIdQuery.step()
+                            val vectorRowId = rowIdQuery.getInt(0)
+                            rowIdQuery.reset()
+                            meta.bindText(1, row.vectorId)
+                            meta.bindText(2, row.passageId)
+                            meta.bindText(3, bookId)
+                            meta.bindText(4, row.stableChapterId)
+                            meta.bindLong(5, row.chapterIndex.toLong())
+                            meta.bindText(6, row.modelId)
+                            meta.bindLong(7, row.dimensions.toLong())
+                            meta.bindText(8, row.contentHash)
+                            meta.bindLong(9, row.charStart.toLong())
+                            meta.bindLong(10, row.charEnd.toLong())
+                            meta.bindLong(11, row.tokenCount.toLong())
+                            meta.bindLong(12, vectorRowId.toLong())
+                            meta.bindLong(13, now)
+                            meta.step()
+                            meta.reset()
+                        }
+                    }
+                }
             }
         }
     }

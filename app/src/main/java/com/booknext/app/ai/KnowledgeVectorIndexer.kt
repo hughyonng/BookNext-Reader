@@ -1,6 +1,7 @@
 package com.booknext.app.ai
 
 import com.booknext.app.data.local.db.ChapterIdentityEntity
+import com.booknext.app.data.repository.KnowledgeVectorChapterChunk
 import com.booknext.app.data.repository.KnowledgeVectorRecord
 import com.booknext.app.data.repository.KnowledgeVectorStore
 import javax.inject.Inject
@@ -48,9 +49,6 @@ class KnowledgeVectorIndexer @Inject constructor(
             vectorStore.deleteBook(bookId)
             return@withContext 0
         }
-        if (vectorStore.isCurrent(bookId, modelKey, model.dimensions, parentPassages.map { it.passageId }.toSet())) {
-            return@withContext 0
-        }
         val contextTokens = settings.contextTokensFor(model)
         val hardTokens = (contextTokens * 0.90).roundToInt().coerceIn(1, contextTokens)
         val targetTokens = (contextTokens * 0.70).roundToInt().coerceIn(1, hardTokens)
@@ -60,9 +58,11 @@ class KnowledgeVectorIndexer @Inject constructor(
         )
         val planned = ArrayList<Pair<KnowledgePassage, KnowledgeEmbeddingChunker.Chunk>>()
         parentPassages.forEach { passage ->
-            KnowledgeEmbeddingChunker.split(passage, budget) { text ->
-                embedding.countTokens(text)
-            }.forEach { chunk ->
+            KnowledgeEmbeddingChunker.split(
+                passage = passage,
+                budget = budget,
+                countTokens = { text -> embedding.countTokens(text) },
+            ).forEach { chunk ->
                 planned += passage to chunk
             }
         }
@@ -70,9 +70,36 @@ class KnowledgeVectorIndexer @Inject constructor(
             vectorStore.deleteBook(bookId)
             return@withContext 0
         }
-        val total = planned.size
+        val expectedByChapter = planned
+            .groupBy { (passage, _) -> passage.stableChapterId }
+            .mapValues { (_, values) ->
+                values.map { (_, chunk) ->
+                    KnowledgeVectorChapterChunk(
+                        vectorId = chunk.vectorId,
+                        contentHash = chunk.contentHash,
+                        charStart = chunk.charStart,
+                        charEnd = chunk.charEnd,
+                    )
+                }.toSet()
+            }
+        val existingByChapter = vectorStore.chapterChunks(
+            bookId = bookId,
+            modelId = modelKey,
+            dimensions = model.dimensions,
+        )
+        val changedChapters = (
+            expectedByChapter.keys - existingByChapter.keys +
+                existingByChapter.filter { (chapterId, chunks) ->
+                    expectedByChapter[chapterId] != chunks
+                }.keys
+            ).toSet()
+        if (changedChapters.isEmpty()) return@withContext 0
+        val changedPlanned = planned.filter { (passage, _) ->
+            passage.stableChapterId in changedChapters
+        }
+        val total = changedPlanned.size
         onProgress?.invoke(0, total)
-        val records = planned.mapIndexed { index, (passage, chunk) ->
+        val records = changedPlanned.mapIndexed { index, (passage, chunk) ->
             val vector = embedding.embed(chunk.text)
             onProgress?.invoke(index + 1, total)
             KnowledgeVectorRecord(
@@ -89,7 +116,13 @@ class KnowledgeVectorIndexer @Inject constructor(
                 embedding = vector,
             )
         }
-        vectorStore.indexBook(bookId, records)
+        vectorStore.replaceChapters(
+            bookId = bookId,
+            modelId = modelKey,
+            dimensions = model.dimensions,
+            stableChapterIds = changedChapters,
+            records = records,
+        )
     }
 
     suspend fun deleteBook(bookId: String) = vectorStore.deleteBook(bookId)

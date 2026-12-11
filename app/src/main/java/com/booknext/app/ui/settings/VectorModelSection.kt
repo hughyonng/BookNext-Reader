@@ -44,7 +44,7 @@ fun VectorModelSection(vm: AiAssistantViewModel) {
     )
     Text(
         "关键词检索继续负责原文和专名，向量模型负责换说法、语义相近的问题。"
-            + "当前版本先接入模型下载和设置，sqlite-vec 混合检索接入后才会真正用于问答。",
+            + "本地 GGUF 和 sqlite-vec 已经接入；启用后，已建立向量索引的书籍会走 FTS + 向量混合检索。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -94,7 +94,8 @@ fun VectorModelSection(vm: AiAssistantViewModel) {
 
     AppSectionTitle("本地模型")
     Text(
-        "模型只保存在手机私有目录，不上传书籍。中文书籍优先 BGE Small；BGE-M3 效果更强但体积和内存占用明显更大。",
+        "GGUF 模型只保存在手机私有目录，不上传书籍，和离线翻译共用 llama.cpp 运行底座。"
+            + "中文书籍优先 BGE Small；BGE-M3 效果更强但体积和内存占用明显更大。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

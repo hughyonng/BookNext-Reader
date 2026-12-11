@@ -11,6 +11,7 @@ import com.booknext.app.ai.KnowledgePassage
 import com.booknext.app.ai.KnowledgePassageChunker
 import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.KnowledgeSearchSchema
+import com.booknext.app.data.local.db.SqliteVecNative
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -233,6 +234,37 @@ class KnowledgePassageStore @Inject constructor(
         }
     }
 
+    suspend fun findById(bookId: String, passageId: String): KnowledgePassageStoredHit? =
+        withContext(Dispatchers.IO) {
+            if (bookId.isBlank() || passageId.isBlank()) return@withContext null
+            withConnection { c ->
+                c.prepare(
+                    "SELECT passageId,bookId,stableChapterId,chapterIndex,chapterTitle,sourceKind,sourceHref," +
+                        "charStart,charEnd FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` " +
+                        "WHERE bookId=? AND passageId=? LIMIT 1",
+                ).use { statement ->
+                    statement.bindText(1, bookId)
+                    statement.bindText(2, passageId)
+                    if (!statement.step()) return@use null
+                    val kind = runCatching {
+                        KnowledgeChapterSourceKind.valueOf(statement.getText(5))
+                    }.getOrDefault(KnowledgeChapterSourceKind.UNKNOWN)
+                    KnowledgePassageStoredHit(
+                        passageId = statement.getText(0),
+                        bookId = statement.getText(1),
+                        stableChapterId = statement.getText(2),
+                        chapterIndex = statement.getInt(3),
+                        chapterTitle = statement.getText(4),
+                        sourceKind = kind,
+                        sourceHref = statement.getText(6),
+                        charStart = statement.getInt(7),
+                        charEnd = statement.getInt(8),
+                        score = 0.0,
+                    )
+                }
+            }
+        }
+
     suspend fun deleteBook(bookId: String) = withContext(Dispatchers.IO) {
         withConnection { c ->
             c.prepare("BEGIN IMMEDIATE").use { it.step() }
@@ -354,6 +386,7 @@ class KnowledgePassageStore @Inject constructor(
     }
 
     private suspend fun <T> withConnection(block: (SQLiteConnection) -> T): T = mutex.withLock {
+        SqliteVecNative.ensureRegistered()
         val c = connection ?: BundledSQLiteDriver().open(databaseFile.absolutePath).also { opened ->
             try {
                 ensureSchema(opened)

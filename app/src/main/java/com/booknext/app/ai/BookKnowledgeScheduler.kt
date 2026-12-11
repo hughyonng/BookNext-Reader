@@ -90,6 +90,8 @@ class BookKnowledgeScheduler @Inject constructor(
     private val ingestion: KnowledgeV2IngestionService? = null,
     private val passageStore: KnowledgePassageStore? = null,
     private val chapterSourceMetaDao: ChapterSourceMetaDao? = null,
+    private val vectorIndexer: KnowledgeVectorIndexer? = null,
+    private val vectorSettings: VectorSettings? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -825,6 +827,17 @@ class BookKnowledgeScheduler @Inject constructor(
                 throw e
             } catch (e: Throwable) {
                 android.util.Log.w("BookNext", "建立原文段落索引失败，知识库任务继续", e)
+            }
+        }
+        vectorIndexer?.let { indexer ->
+            if (vectorSettings?.enabled?.value == true) {
+                try {
+                    indexer.indexBook(bookId, chapters, identities)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    android.util.Log.w("BookNext", "建立向量索引失败，FTS 继续可用", e)
+                }
             }
         }
         legacyBackfill?.ensure(bookId)

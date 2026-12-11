@@ -12,11 +12,13 @@ data class VectorModelOption(
     val label: String,
     val dimensions: Int,
     val sizeText: String,
+    val sizeBytes: Long,
     val language: String,
     val note: String,
+    val fileName: String,
     val modelUrl: String,
-    val tokenizerUrl: String,
     val pageUrl: String,
+    val clsPooling: Boolean,
 )
 
 object VectorModels {
@@ -24,36 +26,42 @@ object VectorModels {
         id = "bge-small-zh-v1.5",
         label = "BGE Small ZH v1.5",
         dimensions = 512,
-        sizeText = "约 24 MB",
+        sizeText = "约 26 MB",
+        sizeBytes = 26_472_640L,
         language = "中文",
         note = "中文书籍和日常问答优先，体积小、手机运行更快。",
-        modelUrl = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx",
-        tokenizerUrl = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/tokenizer.json",
-        pageUrl = "https://huggingface.co/Xenova/bge-small-zh-v1.5",
+        fileName = "bge-small-zh-v1.5-q8_0.gguf",
+        modelUrl = "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/main/bge-small-zh-v1.5-q8_0.gguf",
+        pageUrl = "https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf",
+        clsPooling = true,
     )
 
     val MINI_LM = VectorModelOption(
         id = "all-MiniLM-L6-v2",
         label = "all-MiniLM-L6-v2",
         dimensions = 384,
-        sizeText = "约 23 MB",
+        sizeText = "约 25 MB",
+        sizeBytes = 25_008_064L,
         language = "英文",
         note = "英文内容和英文书名优先，跨语言中文效果弱于 BGE。",
-        modelUrl = "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model_quantized.onnx",
-        tokenizerUrl = "https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/tokenizer.json",
-        pageUrl = "https://huggingface.co/Xenova/all-MiniLM-L6-v2",
+        fileName = "all-MiniLM-L6-v2-Q8_0.gguf",
+        modelUrl = "https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF/resolve/main/all-MiniLM-L6-v2-Q8_0.gguf",
+        pageUrl = "https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF",
+        clsPooling = false,
     )
 
     val BGE_M3 = VectorModelOption(
         id = "bge-m3",
         label = "BGE-M3",
         dimensions = 1024,
-        sizeText = "约 543 MB（量化 ONNX）",
+        sizeText = "约 438 MB（Q4_K_M GGUF）",
+        sizeBytes = 437_778_496L,
         language = "多语言",
         note = "语义效果更强但体积和内存占用明显更高，建议 Wi-Fi 下载，手机内存不足时改用 BGE Small。",
-        modelUrl = "https://huggingface.co/Xenova/bge-m3/resolve/main/onnx/model_quantized.onnx",
-        tokenizerUrl = "https://huggingface.co/Xenova/bge-m3/resolve/main/tokenizer.json",
-        pageUrl = "https://huggingface.co/Xenova/bge-m3",
+        fileName = "bge-m3-Q4_K_M.gguf",
+        modelUrl = "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf",
+        pageUrl = "https://huggingface.co/gpustack/bge-m3-GGUF",
+        clsPooling = true,
     )
 
     val ALL = listOf(BGE_SMALL_ZH, MINI_LM, BGE_M3)

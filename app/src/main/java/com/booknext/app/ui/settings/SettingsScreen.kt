@@ -335,6 +335,8 @@ fun LicensesScreen(onBack: () -> Unit) {
         "Apache POI" to "Word 文档 · Apache 2.0",
         "Markwon" to "Markdown · Apache 2.0",
         "Coil" to "图片加载 · Apache 2.0",
+        "llama.cpp" to "本机 AI、离线翻译与向量 embedding · MIT",
+        "sqlite-vec" to "Android 本地向量索引 · MIT / Apache 2.0",
         "AndroidX / Jetpack Compose / Room / Hilt" to "Apache 2.0",
         "LightRead（yzfly/LightRead）" to "PDF 重排与交互设计参考 · AGPL-3.0；BookNext 只借鉴了设计思路和判定规则，没有使用它的代码",
     )

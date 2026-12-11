@@ -1,0 +1,271 @@
+package com.booknext.app.data.repository
+
+import android.content.Context
+import android.util.Log
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.booknext.app.data.local.db.KnowledgeSearchSchema
+import com.booknext.app.data.local.db.SqliteVecNative
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.util.Locale
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+data class KnowledgeVectorRecord(
+    val passageId: String,
+    val stableChapterId: String,
+    val chapterIndex: Int,
+    val modelId: String,
+    val dimensions: Int,
+    val contentHash: String,
+    val embedding: FloatArray,
+)
+
+data class KnowledgeVectorHit(
+    val passageId: String,
+    val bookId: String,
+    val stableChapterId: String,
+    val chapterIndex: Int,
+    val distance: Double,
+)
+
+/**
+ * `knowledge_search.db` 中的 vec0 索引。
+ *
+ * vec0 只保存向量和 rowid；passageId、章节来源和模型身份在普通元数据表中维护，
+ * 以便删书、章节重建和模型切换时能精确清理。
+ */
+@Singleton
+class KnowledgeVectorStore @Inject constructor(
+    @ApplicationContext context: Context,
+) {
+    private val databaseFile = File(context.filesDir, "knowledge_search.db")
+    private val mutex = Mutex()
+    private var connection: SQLiteConnection? = null
+
+    suspend fun indexBook(
+        bookId: String,
+        records: List<KnowledgeVectorRecord>,
+    ): Int = withContext(Dispatchers.IO) {
+        if (bookId.isBlank()) return@withContext 0
+        if (!SqliteVecNative.ensureRegistered()) {
+            throw IllegalStateException("当前安装包没有注册 sqlite-vec")
+        }
+        val byDimension = records.groupBy { it.dimensions }
+        try {
+            withConnection { c ->
+                c.prepare("BEGIN IMMEDIATE").use { it.step() }
+                try {
+                    deleteBookRows(c, bookId)
+                    byDimension.forEach { (dimensions, rows) ->
+                        if (rows.isEmpty()) return@forEach
+                        ensureVectorSchema(c, dimensions)
+                        val table = KnowledgeSearchSchema.vectorTable(dimensions)
+                        val now = System.currentTimeMillis()
+                        c.prepare(
+                            "INSERT INTO `$table`(embedding) VALUES(?)",
+                        ).use { insert ->
+                            c.prepare("SELECT last_insert_rowid()").use { rowIdQuery ->
+                                c.prepare(
+                                    "INSERT INTO `${KnowledgeSearchSchema.VECTOR_META_TABLE}` " +
+                                        "(passageId,bookId,stableChapterId,chapterIndex,modelId,dimensions,contentHash,vectorRowId,updatedAt) " +
+                                        "VALUES(?,?,?,?,?,?,?,?,?)",
+                                ).use { meta ->
+                                    rows.forEach { row ->
+                                        insert.bindText(1, vectorJson(row.embedding))
+                                        insert.step()
+                                        insert.reset()
+                                        rowIdQuery.step()
+                                        val vectorRowId = rowIdQuery.getInt(0)
+                                        rowIdQuery.reset()
+                                        meta.bindText(1, row.passageId)
+                                        meta.bindText(2, bookId)
+                                        meta.bindText(3, row.stableChapterId)
+                                        meta.bindLong(4, row.chapterIndex.toLong())
+                                        meta.bindText(5, row.modelId)
+                                        meta.bindLong(6, row.dimensions.toLong())
+                                        meta.bindText(7, row.contentHash)
+                                        meta.bindLong(8, vectorRowId.toLong())
+                                        meta.bindLong(9, now)
+                                        meta.step()
+                                        meta.reset()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    c.prepare("COMMIT").use { it.step() }
+                } catch (t: Throwable) {
+                    runCatching { c.prepare("ROLLBACK").use { it.step() } }
+                    throw t
+                }
+            }
+            records.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e("BookNext", "向量索引写入失败", e)
+            throw e
+        }
+    }
+
+    suspend fun search(
+        bookId: String,
+        modelId: String,
+        dimensions: Int,
+        query: FloatArray,
+        maxVisibleChapterIndex: Int,
+        limit: Int = 8,
+        candidateDepth: Int = 64,
+    ): List<KnowledgeVectorHit> = withContext(Dispatchers.IO) {
+        if (query.isEmpty() || dimensions <= 0) return@withContext emptyList()
+        if (!SqliteVecNative.ensureRegistered()) return@withContext emptyList()
+        withConnection { c ->
+            ensureVectorSchema(c, dimensions)
+            val metadata = c.prepare(
+                "SELECT passageId,stableChapterId,chapterIndex,vectorRowId " +
+                    "FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` " +
+                    "WHERE bookId=? AND modelId=? AND dimensions=? AND chapterIndex<=?",
+            ).use { statement ->
+                statement.bindText(1, bookId)
+                statement.bindText(2, modelId)
+                statement.bindLong(3, dimensions.toLong())
+                statement.bindLong(4, maxVisibleChapterIndex.toLong())
+                buildMap {
+                    while (statement.step()) {
+                        put(
+                            statement.getInt(3),
+                            Triple(statement.getText(0), statement.getText(1), statement.getInt(2)),
+                        )
+                    }
+                }
+            }
+            val table = KnowledgeSearchSchema.vectorTable(dimensions)
+            c.prepare(
+                "SELECT rowid,distance FROM `$table` " +
+                    "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+            ).use { statement ->
+                statement.bindText(1, vectorJson(query))
+                statement.bindLong(2, candidateDepth.coerceAtLeast(limit).toLong())
+                buildList {
+                    while (statement.step()) {
+                        val rowId = statement.getInt(0)
+                        val meta = metadata[rowId] ?: continue
+                        add(
+                            KnowledgeVectorHit(
+                                passageId = meta.first,
+                                bookId = bookId,
+                                stableChapterId = meta.second,
+                                chapterIndex = meta.third,
+                                distance = statement.getDouble(1),
+                            ),
+                        )
+                        if (size >= limit) break
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun isCurrent(
+        bookId: String,
+        modelId: String,
+        dimensions: Int,
+        passageIds: Set<String>,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (bookId.isBlank() || passageIds.isEmpty()) return@withContext false
+        if (!SqliteVecNative.ensureRegistered()) return@withContext false
+        withConnection { c ->
+            ensureMetaSchema(c)
+            c.prepare(
+                "SELECT passageId FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` " +
+                    "WHERE bookId=? AND modelId=? AND dimensions=?",
+            ).use { statement ->
+                statement.bindText(1, bookId)
+                statement.bindText(2, modelId)
+                statement.bindLong(3, dimensions.toLong())
+                val stored = HashSet<String>()
+                while (statement.step()) stored += statement.getText(0)
+                stored == passageIds
+            }
+        }
+    }
+
+    suspend fun deleteBook(bookId: String) = withContext(Dispatchers.IO) {
+        if (bookId.isBlank()) return@withContext
+        withConnection { c -> deleteBookRows(c, bookId) }
+    }
+
+    private fun deleteBookRows(c: SQLiteConnection, bookId: String) {
+        val rows = c.prepare(
+            "SELECT dimensions,vectorRowId FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` WHERE bookId=?",
+        ).use { statement ->
+            statement.bindText(1, bookId)
+            buildList {
+                while (statement.step()) add(statement.getInt(0) to statement.getInt(1))
+            }
+        }
+        rows.groupBy({ it.first }, { it.second }).forEach { (dimensions, rowIds) ->
+            val table = KnowledgeSearchSchema.vectorTable(dimensions)
+            ensureVectorSchema(c, dimensions)
+            c.prepare("DELETE FROM `$table` WHERE rowid=?").use { delete ->
+                rowIds.forEach {
+                    delete.bindLong(1, it.toLong())
+                    delete.step()
+                    delete.reset()
+                }
+            }
+        }
+        c.prepare("DELETE FROM `${KnowledgeSearchSchema.VECTOR_META_TABLE}` WHERE bookId=?").use {
+            it.bindText(1, bookId)
+            it.step()
+        }
+    }
+
+    private fun ensureVectorSchema(c: SQLiteConnection, dimensions: Int) {
+        ensureMetaSchema(c)
+        c.prepare(KnowledgeSearchSchema.createVectorTable(dimensions)).use { it.step() }
+    }
+
+    private fun ensureMetaSchema(c: SQLiteConnection) {
+        c.prepare(KnowledgeSearchSchema.CREATE_VECTOR_META).use { it.step() }
+        c.prepare(KnowledgeSearchSchema.CREATE_VECTOR_META_BOOK_INDEX).use { it.step() }
+    }
+
+    private suspend fun <T> withConnection(block: (SQLiteConnection) -> T): T = mutex.withLock {
+        SqliteVecNative.ensureRegistered()
+        val c = connection ?: BundledSQLiteDriver().open(databaseFile.absolutePath).also { opened ->
+            try {
+                ensureMetaSchema(opened)
+                connection = opened
+            } catch (t: Throwable) {
+                runCatching { opened.close() }
+                throw t
+            }
+        }
+        try {
+            block(c)
+        } catch (t: Throwable) {
+            runCatching {
+                c.close()
+                connection = null
+            }
+            throw t
+        }
+    }
+
+    private fun vectorJson(values: FloatArray): String = buildString {
+        append('[')
+        values.forEachIndexed { index, value ->
+            if (index > 0) append(',')
+            append(String.format(Locale.ROOT, "%.8f", value))
+        }
+        append(']')
+    }
+}

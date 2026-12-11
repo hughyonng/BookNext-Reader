@@ -62,16 +62,15 @@ class VectorModelStore @Inject constructor(
     val state: StateFlow<Map<String, VectorModelState>> = states
 
     fun modelDir(model: VectorModelOption): File = File(root, model.id)
-    fun modelFile(model: VectorModelOption): File = File(modelDir(model), "model.onnx")
-    private fun tokenizerFile(model: VectorModelOption): File = File(modelDir(model), "tokenizer.json")
+    fun modelFile(model: VectorModelOption): File = File(modelDir(model), model.fileName)
     private fun markerFile(model: VectorModelOption): File = File(modelDir(model), ".ready")
-    private fun partFile(model: VectorModelOption): File = File(modelDir(model), "model.onnx.part")
+    private fun partFile(model: VectorModelOption): File = File(modelDir(model), model.fileName + ".part")
 
     fun isReady(model: VectorModelOption): Boolean =
-        markerFile(model).isFile && modelFile(model).length() > 0 && tokenizerFile(model).length() > 0
+        markerFile(model).isFile && modelFile(model).length() == model.sizeBytes
 
     fun start(model: VectorModelOption) {
-        if (model.modelUrl.isBlank() || model.tokenizerUrl.isBlank()) {
+        if (model.modelUrl.isBlank()) {
             setState(model, VectorModelState.Failed("这个模型缺少下载地址"))
             return
         }
@@ -83,16 +82,8 @@ class VectorModelStore @Inject constructor(
                     model = model,
                     url = model.modelUrl,
                     target = modelFile(model),
-                    stage = "下载模型",
+                    stage = "下载 GGUF 模型",
                     progressStart = 0,
-                    progressEnd = 88,
-                )
-                downloadFile(
-                    model = model,
-                    url = model.tokenizerUrl,
-                    target = tokenizerFile(model),
-                    stage = "下载 tokenizer",
-                    progressStart = 88,
                     progressEnd = 100,
                 )
                 markerFile(model).writeText("ok")

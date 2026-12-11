@@ -32,6 +32,7 @@ class BookRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val knowledgePassageStore: KnowledgePassageStore,
     private val knowledgeSearchIndexer: KnowledgeSearchIndexer,
+    private val knowledgeVectorStore: KnowledgeVectorStore,
 ) {
     // ── Observables ────────────────────────────────────
     fun observeAll(): Flow<List<BookEntity>> = bookDao.observeAll()
@@ -98,6 +99,13 @@ class BookRepository @Inject constructor(
             throw e
         } catch (e: Throwable) {
             android.util.Log.w("BookNext", "清理段落检索索引失败：$bookId", e)
+        }
+        try {
+            knowledgeVectorStore.deleteBook(bookId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            android.util.Log.w("BookNext", "清理向量索引失败：$bookId", e)
         }
         knowledgeSearchIndexer.deleteBook(bookId)
     }

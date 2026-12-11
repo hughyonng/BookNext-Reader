@@ -9,6 +9,8 @@ object KnowledgeSearchSchema {
     const val PASSAGE_TABLE = "knowledge_passages"
     const val PASSAGE_BOOKS = "knowledge_passage_books"
     const val PASSAGE_CHAPTERS = "knowledge_passage_chapters"
+    const val VECTOR_META_TABLE = "knowledge_vector_meta"
+    const val VECTOR_TABLE_PREFIX = "knowledge_vectors_"
     const val PASSAGE_SCHEMA_VERSION = 1
     const val PASSAGE_CHUNKER_VERSION = 1
 
@@ -46,6 +48,24 @@ object KnowledgeSearchSchema {
     const val CREATE_PASSAGE_CHAPTERS_INDEX =
         "CREATE INDEX IF NOT EXISTS `index_knowledge_passage_chapters_book_chapter` " +
             "ON `$PASSAGE_CHAPTERS` (`bookId`,`chapterIndex`)"
+
+    const val CREATE_VECTOR_META =
+        "CREATE TABLE IF NOT EXISTS `$VECTOR_META_TABLE` (" +
+            "`passageId` TEXT NOT NULL, `bookId` TEXT NOT NULL, `stableChapterId` TEXT NOT NULL, " +
+            "`chapterIndex` INTEGER NOT NULL, `modelId` TEXT NOT NULL, `dimensions` INTEGER NOT NULL, " +
+            "`contentHash` TEXT NOT NULL, `vectorRowId` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`passageId`))"
+
+    const val CREATE_VECTOR_META_BOOK_INDEX =
+        "CREATE INDEX IF NOT EXISTS `index_knowledge_vector_meta_book_chapter` " +
+            "ON `$VECTOR_META_TABLE` (`bookId`,`chapterIndex`)"
+
+    fun vectorTable(dimensions: Int): String =
+        "$VECTOR_TABLE_PREFIX${dimensions.coerceAtLeast(1)}"
+
+    fun createVectorTable(dimensions: Int): String =
+        "CREATE VIRTUAL TABLE IF NOT EXISTS `${vectorTable(dimensions)}` USING vec0(" +
+            "embedding float[${dimensions.coerceAtLeast(1)}] distance_metric=cosine)"
 
     const val DROP = "DROP TABLE IF EXISTS `$TABLE`"
 

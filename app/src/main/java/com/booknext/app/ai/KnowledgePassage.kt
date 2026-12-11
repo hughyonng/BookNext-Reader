@@ -34,6 +34,8 @@ data class KnowledgeRetrievalTrace(
     val mode: String,
     val elapsedMs: Long,
     val ftsCandidates: Int,
+    val denseCandidates: Int = 0,
+    val fusedCandidates: Int = 0,
     val returned: Int,
     val maxVisibleChapterIndex: Int,
     val degraded: Boolean = false,

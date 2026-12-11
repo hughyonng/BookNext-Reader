@@ -11,8 +11,10 @@ class VectorModelsTest {
         assertEquals(384, VectorModels.MINI_LM.dimensions)
         assertEquals(1024, VectorModels.BGE_M3.dimensions)
         assertEquals(
-            "https://huggingface.co/Xenova/bge-m3/resolve/main/onnx/model_quantized.onnx",
+            "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf",
             VectorModels.BGE_M3.modelUrl,
         )
+        assertEquals("bge-small-zh-v1.5-q8_0.gguf", VectorModels.BGE_SMALL_ZH.fileName)
+        assertEquals(437_778_496L, VectorModels.BGE_M3.sizeBytes)
     }
 }

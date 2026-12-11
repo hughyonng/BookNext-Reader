@@ -32,6 +32,7 @@ import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.KnowledgePassageStore
 import com.booknext.app.data.repository.KnowledgeSearchIndexer
+import com.booknext.app.data.repository.KnowledgeVectorStore
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
@@ -122,6 +123,7 @@ object DatabaseModule {
         @ApplicationContext ctx: Context,
         knowledgePassageStore: KnowledgePassageStore,
         knowledgeSearchIndexer: KnowledgeSearchIndexer,
+        knowledgeVectorStore: KnowledgeVectorStore,
     ): BookRepository = BookRepository(
         bookDao,
         bookFileService,
@@ -129,6 +131,7 @@ object DatabaseModule {
         ctx,
         knowledgePassageStore,
         knowledgeSearchIndexer,
+        knowledgeVectorStore,
     )
 
     @Provides @Singleton

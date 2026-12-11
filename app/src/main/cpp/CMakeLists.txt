@@ -41,8 +41,13 @@ endif()
 
 add_subdirectory("${LLAMA_DIR}" llama-build EXCLUDE_FROM_ALL)
 
+set(SQLITE_VEC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite-vec")
+add_library(sqlite_vec STATIC "${SQLITE_VEC_DIR}/sqlite-vec.c")
+target_include_directories(sqlite_vec PRIVATE "${SQLITE_VEC_DIR}")
+set_target_properties(sqlite_vec PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+
 add_library(bnmt SHARED bn_mt.cpp)
-target_link_libraries(bnmt PRIVATE llama ggml android log)
+target_link_libraries(bnmt PRIVATE llama ggml sqlite_vec android log)
 target_compile_options(bnmt PRIVATE -O2 -fvisibility=hidden)
 # 去掉没用到的符号，减小安装包
 target_link_options(bnmt PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)

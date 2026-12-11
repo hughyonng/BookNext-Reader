@@ -72,6 +72,12 @@ object LlamaNative {
     /** 加载模型，返回句柄；失败抛 RuntimeException（消息是 load_failed / ctx_failed） */
     external fun nativeLoad(path: String, nThreads: Int, nCtx: Int): Long
 
+    /** 加载 embedding GGUF；[clsPooling] 为 true 用 CLS，否则用 mean pooling。 */
+    external fun nativeLoadEmbedding(path: String, nThreads: Int, nCtx: Int, clsPooling: Boolean): Long
+
+    /** 对一段文本生成 L2 归一化后的 embedding。 */
+    external fun nativeEmbed(handle: Long, text: String): FloatArray?
+
     /** 按完整提示词生成，返回 UTF-8 字节；失败抛 RuntimeException（too_long / decode_failed / cancelled）。现在未使用（保留给以后需要非流式结果的场景），采样参数走编译时默认值。 */
     external fun nativeGenerate(handle: Long, prompt: String, maxTokens: Int): ByteArray?
 

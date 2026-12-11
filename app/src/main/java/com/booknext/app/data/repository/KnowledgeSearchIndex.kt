@@ -8,6 +8,7 @@ import com.booknext.app.data.local.db.KnowledgeBlockEntity
 import com.booknext.app.data.local.db.KnowledgeEventEntity
 import com.booknext.app.data.local.db.KnowledgeFactEntity
 import com.booknext.app.data.local.db.KnowledgeSearchSchema
+import com.booknext.app.data.local.db.SqliteVecNative
 import com.booknext.app.ai.KnowledgeNamePolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -234,6 +235,7 @@ class KnowledgeSearchIndexer @Inject constructor(
     }
 
     private suspend fun <T> withConnection(block: (SQLiteConnection) -> T): T = mutex.withLock {
+        SqliteVecNative.ensureRegistered()
         val c = connection ?: BundledSQLiteDriver().open(databaseFile.absolutePath).also { opened ->
             try {
                 ensureFtsSchema(opened)

@@ -265,17 +265,17 @@ object KnowledgeEventRefiner {
     ): Result {
         if (result.failed) return result
         val retained = KnowledgeEventRecallGuard.retain(candidates)
-        if (retained.isEmpty()) return result
-        val events = (result.events + retained)
+        val guarded = (result.events + retained)
             .distinctBy {
                 ChapterIdentityPlanner.normalizeForIdentity(it.text) + "\u0000" +
                     ChapterIdentityPlanner.normalizeForIdentity(it.quote)
             }
             .sortedBy { it.charStart }
+        val events = KnowledgeEventSceneConsolidator.consolidate(guarded)
         return result.copy(
             events = events,
-            confirmedEmpty = false,
-            method = "${result.method}_guard",
+            confirmedEmpty = events.isEmpty(),
+            method = result.method + if (retained.isEmpty()) "_scene" else "_guard_scene",
         )
     }
 

@@ -159,7 +159,7 @@ class KnowledgeEventRefinerTest {
 
         assertFalse(result.failed)
         assertEquals(listOf(candidate), result.events)
-        assertEquals("llm_guard", result.method)
+        assertEquals("llm_guard_scene", result.method)
     }
 
     @Test
@@ -198,7 +198,7 @@ class KnowledgeEventRefinerTest {
             attempt = 1,
         )
         assertFalse(result.failed)
-        assertEquals("llm_batched", result.method)
+        assertEquals("llm_batched_scene", result.method)
         assertEquals(6, result.events.size)
         assertEquals(3, generator.calls)
     }
@@ -224,7 +224,7 @@ class KnowledgeEventRefinerTest {
             attempt = 1,
         )
         assertFalse(result.errorMessage.orEmpty(), result.failed)
-        assertEquals("llm_batched", result.method)
+        assertEquals("llm_batched_scene", result.method)
         assertTrue(result.confirmedEmpty)
         assertTrue(result.events.isEmpty())
         assertEquals(4, generator.calls)

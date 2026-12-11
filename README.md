@@ -11,6 +11,7 @@ This is not a gamified language-learning app. It is built for readers who want d
 ![Kotlin 2.3](https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white)
 ![Readium 3.1.2](https://img.shields.io/badge/Readium-3.1.2-2563EB)
 ![Cloud and On-Device AI](https://img.shields.io/badge/AI-Cloud%20%2B%20On--Device-8B5CF6)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 ---
 
@@ -232,4 +233,10 @@ Planned work:
 
 ## License
 
-This repository does not currently include a top-level `LICENSE` file. Until a license is selected, default copyright rules apply, and the project should not be described as formally open source.
+Copyright 2026 BookNext Reader contributors.
+
+BookNext Reader is licensed under the [Apache License, Version 2.0](LICENSE).
+
+Third-party components and model-distribution terms are summarized in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The summary does not replace
+the original license texts shipped with those projects.

@@ -683,19 +683,30 @@ class KnowledgeV2IngestionService @Inject constructor(
             issues += "章节 $chapterIndex 事件精炼：${original.events.size}→${events.size}"
         }
 
-        val allResolved = failed.isEmpty()
+        val outputFailureType = when {
+            result.formatMismatch -> KnowledgeCallFailure.FORMAT
+            result.finishReason.equals("length", ignoreCase = true) ->
+                KnowledgeCallFailure.OUTPUT_TRUNCATED
+            else -> null
+        }
+        val allResolved = failed.isEmpty() && outputFailureType == null
         val failureType = if (allResolved) {
             KnowledgeCallFailure.NONE
         } else {
             refinementFailure
+                ?: outputFailureType
                 ?: result.failureType.takeIf { it != KnowledgeCallFailure.NONE }
                 ?: KnowledgeCallFailure.EVENT_OVERDENSE
+        }
+        val failedChapterIds = if (failed.isEmpty() && outputFailureType != null) {
+            result.failedChapterIds
+        } else {
+            failed
         }
         val distinctIssues = issues.distinct()
         return result.copy(
             draft = draft.copy(chapters = chapters, issues = distinctIssues),
-            failed = !allResolved || result.formatMismatch ||
-                result.finishReason.equals("length", ignoreCase = true),
+            failed = !allResolved,
             errorMessage = distinctIssues.takeIf { it.isNotEmpty() }?.joinToString("；"),
             resultCategory = if (allResolved) {
                 "success_with_refinement"
@@ -703,7 +714,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                 KnowledgeRetryPolicy.category(failureType)
             },
             failureType = failureType,
-            failedChapterIds = failed,
+            failedChapterIds = failedChapterIds,
             droppedEvents = result.droppedEvents + removedEvents,
             chapterStates = chapterStates,
             eventStates = eventStates,

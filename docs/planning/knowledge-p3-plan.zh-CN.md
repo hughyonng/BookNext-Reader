@@ -1,6 +1,6 @@
 # BookNext Knowledge P3 综合方案
 
-> 状态：讨论稿；Q1～Q7 已收到外部答复，待项目方冻结，不作为编码指令
+> 状态：讨论稿；Q1～Q11 已收到外部答复，待项目方冻结，不作为编码指令
 > 日期：2026-12-12  
 > 当前阶段：P3-A 基线完成，P3-B 尚未开始  
 > 当前代码分支：`codex/knowledge-attempts`  
@@ -466,6 +466,89 @@ P3-B 应定义为：
 - event evidence 偏移量与章节正文的对应关系。
 - 分节改写后 evidence 是否可能漂移的说明。
 
+### 6.6 Q8～Q11 外部答复的收敛结果
+
+#### Q8：别名字组的组成
+
+- 别名收益组保留约 20 道核心题。
+- 另加约 10 道“硬负例”：含人名和“叫/称/名字/称呼”等字面，但答案不是名字。
+- 硬负例从普通事实题配额中匀出，总题量仍控制在约 145 题。
+- 别名收益组只判断是否存在明显收益。
+- 误触发伤害率不在收益组内计算，而在所有被门控触发的题上计算。
+- 误触发目标为 0；若 n 道触发题均无伤害，95% 伤害率上界约为 `3/n`。
+
+#### Q9：名字问法
+
+区分两种机制：
+
+| 情形 | 试验 |
+|---|---|
+| 题面使用非规范别名 | 只补规范名 |
+| 题面使用规范名且询问名字本身 | 补 1 个题面未出现、置信度最高的别名 |
+
+补充原则：
+
+- 若题面已使用规范名，“只补规范名”是空操作。
+- 选择别名时必须使用预先写死的确定性规则，例如按全书出现频次、置信度和排除题面已有名称，不允许人工逐题挑选。
+- 现有“乔峰改名”数据点测的是“追加全部别名”，不能推出“只补一个别名”也有害。
+
+#### Q10：定位级 evidence 判定
+
+代码核实结果：
+
+- `KnowledgeEvidenceEntity.locatorType = "chapter_quote"`。
+- `locatorData` 当前只保存 `sourceHref`。
+- 事件 evidence 没有持久化 `charStart/charEnd`。
+- 事件与命名候选在分节抽取时带有章内字符偏移，分节结果在合并前已经 rebase 回整章坐标。
+- 写库阶段当前丢弃了这些事件/evidence 偏移。
+
+因此定位级评测不能直接读取现存 evidence offset，必须二选一：
+
+1. 评测时按 `stableChapterId + quoteText` 在原章正文中回查唯一位置。
+2. 升级 evidence schema 保存 offset，并回填已有数据。
+
+回查时必须：
+
+- 断言金标偏移处的正文仍等于 anchor。
+- 校验 quote 在章节中的唯一性。
+- 对非唯一 quote 标记为无法确定性定位，不静默选择第一个。
+- 校验 `contentHash` 或规范化文本，防止分节和重排漂移。
+
+重叠指标：
+
+- 同章：只作诊断。
+- 邻近：evidence 与金标 span 字符距离 ≤600，主指标候选。
+- 任意重叠：主指标候选。
+- evidence 被金标包含 ≥80%：精确定位指标。
+- evidence 覆盖金标 ≥50%：只对较长 evidence 有意义的辅助指标。
+
+主指标建议为“任意重叠或邻近”，其余分层报告，不压成一个分数。
+
+一个事件有多个 `EventSource` 时：
+
+- 任一 source 满足即算事件命中。
+- 同时报告最佳 source 的距离。
+
+#### Q11：题目 schema 修正
+
+调整为：
+
+- `post_hoc` 下沉到每个 acceptable span 的 `status ∈ {pre, post_hoc}`；主指标只用 pre。
+- `chapter_group` 不手填，使用并查集从共享章节自动生成连通分量。
+- 新增 `combine ∈ {all, any_of}`，默认 `all`。
+- 新增 `alias_trigger_expected`，用于区分门控误触发和漏触发。
+- 新增 `question_origin ∈ {human, llm_reviewed}`，避免 LLM 生成题复用原文措辞抬高 FTS。
+- 新增可选 `answer_keys` 和 `forbidden_answer_keys`，用于 P3-B 回答级评测。
+- 新增 `annotation_version`、`annotator`、`reviewed_by`。
+- 新增每章 `source_hash` / `content_hash`，配合同章 anchor 断言。
+- 自动派生 `lexical_overlap`、`n_conditions`、`chapter_position_bucket`。
+
+不增加：
+
+- 条件权重。
+- 人为部分得分权重。
+- 重复表达 `visible_through + acceptable_spans` 的章节范围字段。
+
 ---
 
 ## 7. 拟议综合方案
@@ -475,7 +558,7 @@ P3-B 应定义为：
 目标规模初稿：
 
 - 开发集约 100 题，hold-out 约 45 题。
-- 别名题单独成组，约 20 题。
+- 别名收益题约 20 道，另加约 10 道门控硬负例。
 - 其中 30～40 道双证据或多跳题，覆盖 2 证据与 3 证据两档。
 - 每个 `(书, 章节)` 最多 2 题。
 - 至少 40% 金标位于全书前 30% 之后。
@@ -499,14 +582,30 @@ P3-B 应定义为：
 | question_type | 事实、关系、因果、物品、别名、多证据 |
 | required_conditions | 必答条件的合取集合 |
 | acceptable_spans | 每个条件内的可接受原文 span 集合 |
+| combine | `all` 或 `any_of`，默认 `all` |
 | required_entities | 回答必需实体 |
 | required_relations | 关系或状态变化条件 |
 | visible_through | 防剧透上限 |
 | forbidden_spans | 不应出现的内容 |
+| answer_keys | P3-B 可接受回答文本（可选） |
+| forbidden_answer_keys | P3-B 禁止回答内容（可选） |
 | gold_source | 人工标注来源 |
-| chapter_group | hold-out 章节分组 ID |
+| chapter_group | 由共享章节自动生成的分组 ID |
 | split | dev / test / holdout |
-| post_hoc | 是否为看到系统输出后追加的非主指标标注 |
+| alias_trigger_expected | 门控是否应触发 |
+| question_origin | human / llm_reviewed |
+| annotation_version | 标注准则版本 |
+| annotator / reviewed_by | 标注与复核信息 |
+| source_hash | 防止正文重排导致金标漂移 |
+| lexical_overlap | 自动派生的题面/gold bigram 重合率 |
+| n_conditions | 自动派生的条件数/跳数 |
+| chapter_position_bucket | 自动派生的全书位置分层 |
+
+`acceptable_spans` 内每个 span 必须带：
+
+- `status: pre | post_hoc`
+- `spans`
+- 可选的章节、条件 ID 和注释
 
 评测指标：
 
@@ -561,6 +660,23 @@ P3-B 应定义为：
 2. support：事件/事实是否包含回答所需条件。
 
 原文 passage 与知识库事件应分别计分，再计算组合结果，避免用一个总分掩盖路线差异。
+
+locator 当前实现约束：
+
+- 现存 evidence 没有保存事件偏移，只有章节和 quote。
+- 第一阶段按 `stableChapterId + quoteText` 在章节中回查唯一位置。
+- 回查不到唯一位置时标为 indeterminate，不进入主命中。
+- 第二阶段再考虑把 `charStart/charEnd` 写入 evidence schema。
+
+定位指标：
+
+- `same_chapter`：诊断。
+- `nearby_600`：evidence 与 gold 距离 ≤600。
+- `any_overlap`：主指标候选。
+- `evidence_contained_80`：精确定位。
+- `evidence_covers_gold_50`：辅助。
+
+事件有多个 source 时，任一 source 命中即命中，同时报告最佳 source 距离。
 
 ### 7.4 事件质量
 
@@ -777,15 +893,20 @@ P3-B 应定义为：
 - Q5：事件精度与召回共用聚类章节样本；P3-B 使用池化输出。
 - Q6：生产配置线与能力上限线同时运行，分开报告。
 - Q7：下一轮外部审查先看 P3-A 评测，再看别名链路，最后看事件覆盖。
+- Q8：别名收益题 20 道 + 硬负例 10 道，误触发率在所有触发题上统计。
+- Q9：非规范别名补规范名；规范名名字问法补 1 个题面未出现的高置信别名。
+- Q10：定位指标拆为同章、邻近、任意重叠、包含和覆盖率分层指标。
+- Q11：schema 增加 span 级 post_hoc、combine、门控预期、题目来源、回答金标和标注元信息。
 
 ### 11.2 项目方仍需确认
 
-1. 是否正式接受当前题量、章节分层和 20% 双标注人工成本。
-2. 别名新增 bigram 预算的初始值，需在 schema 草稿和试点题上确定。
-3. 覆盖审计的初始尾部字数、比例和触发率阈值。
-4. P3-B 第三个模型选择，以及能力上限线使用的 hold-out 子集规模。
-5. 是否把最终回答引用正确率和无依据断言率正式纳入 P3-B 主验收。
-6. 何时将本文档从讨论稿转为冻结版。
+1. 是否正式接受约 145 题、章节分层和 20% 双标注人工成本。
+2. 现存 evidence 的定位方案：评测时 quote 回查，还是升级 schema 并回填 offset。
+3. 别名新增 bigram 预算的初始值，以及“高置信别名”的确定性排序规则。
+4. 覆盖审计的初始尾部字数、比例和触发率阈值。
+5. P3-B 第三个模型选择，以及能力上限线使用的 hold-out 子集规模。
+6. 是否把最终回答引用正确率和无依据断言率正式纳入 P3-B 主验收。
+7. 何时将本文档从讨论稿转为冻结版。
 
 ---
 
@@ -817,9 +938,10 @@ P3-B 应定义为：
 
 ## 13. 下一步
 
-1. 根据 Q1～Q7 起草题目 schema 草稿，不开始批量标注。
+1. 根据 Q1～Q11 起草题目 schema 草稿，不开始批量标注。
 2. 先准备 P3-A 评测器、18 题金标和 event evidence 结构，供外部复审。
-3. 用现有真实配对不一致率校正样本量和可分辨效应。
-4. 项目方确认第 11.2 节剩余事项。
-5. 把本文件标记为“冻结版”。
-6. 按 Phase 1 开始建立扩展金标和定位级评测。
+3. 验证现有 quote 能否在章节内唯一回查到可靠 offset。
+4. 用现有真实配对不一致率校正样本量和可分辨效应。
+5. 项目方确认第 11.2 节剩余事项。
+6. 把本文件标记为“冻结版”。
+7. 按 Phase 1 开始建立扩展金标和定位级评测。

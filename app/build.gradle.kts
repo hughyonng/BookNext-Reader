@@ -254,6 +254,9 @@ dependencies {
     // 本机 AI（第 3 轮第 8 项）：谷歌 LiteRT-LM，在手机上跑 Gemma 4（模型在 App 里下载或自己导入，不打进安装包）
     implementation(libs.litertlm.android)
 
+    // 离线神经语音（TTS/ASR）：官方 Android 运行时，模型在 App 内按需下载
+    implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+
     // DataStore
     implementation(libs.datastore.preferences)
 

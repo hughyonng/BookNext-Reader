@@ -18,6 +18,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.booknext.app.voice.MeloTtsState
 
 /** 朗读参数（只用手机系统自带的朗读引擎，不联网） */
 data class TtsState(
@@ -134,6 +135,11 @@ fun TtsSettingsDialog(
     ttsState: TtsState,
     onTtsStateChange: (TtsState) -> Unit,
     onOpenTtsSettings: () -> Unit,
+    neuralState: MeloTtsState,
+    useNeural: Boolean,
+    onUseNeural: (Boolean) -> Unit,
+    onDownloadVoice: () -> Unit,
+    onDeleteVoice: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -159,6 +165,49 @@ fun TtsSettingsDialog(
                     Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("打开系统朗读设置")
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                Text("离线神经语音", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "MeloTTS 中文/英文离线语音，INT8 模型约 61 MB，MIT 许可。下载后不再依赖网络。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "当前真机生成速度约为播放耗时的 1.2 倍，长篇朗读可能停顿；系统朗读仍是默认保底。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                when (neuralState) {
+                    MeloTtsState.NotDownloaded -> {
+                        OutlinedButton(onClick = onDownloadVoice, modifier = Modifier.fillMaxWidth()) {
+                            Text("下载 MeloTTS 离线语音")
+                        }
+                    }
+                    is MeloTtsState.Downloading -> {
+                        val fraction = if (neuralState.total <= 0) 0f else {
+                            neuralState.downloaded.toFloat() / neuralState.total
+                        }
+                        LinearProgressIndicator(
+                            progress = { fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "正在下载 ${(fraction * 100).toInt()}%",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    MeloTtsState.Ready -> {
+                        SwitchRow("使用 MeloTTS 离线语音", useNeural, onUseNeural)
+                        TextButton(onClick = onDeleteVoice) { Text("删除离线语音模型") }
+                    }
+                    is MeloTtsState.Failed -> {
+                        Text(neuralState.message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                        OutlinedButton(onClick = onDownloadVoice, modifier = Modifier.fillMaxWidth()) {
+                            Text("重新下载")
+                        }
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 TtsParamSliders(ttsState, onTtsStateChange)

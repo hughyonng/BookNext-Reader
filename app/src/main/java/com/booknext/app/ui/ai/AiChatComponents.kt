@@ -364,8 +364,12 @@ fun AiChatConversation(
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                             putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出要发送的内容")
+                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                         }
-                        runCatching { voicePicker.launch(intent) }
+                        runCatching {
+                            voicePicker.launch(Intent.createChooser(intent, "选择语音识别应用"))
+                        }
                             .onFailure { Toast.makeText(ctx, "这台手机没有可用的语音识别", Toast.LENGTH_SHORT).show() }
                     }) { Icon(Icons.Default.Mic, "语音输入") }
                     FilledIconButton(

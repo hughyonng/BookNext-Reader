@@ -155,6 +155,11 @@ fun ReaderToolbarOverlay(
     ttsState: TtsState = TtsState(),
     onTtsStateChange: (TtsState) -> Unit = {},
     onOpenTtsSettings: () -> Unit = {},
+    ttsNeuralState: com.booknext.app.voice.MeloTtsState = com.booknext.app.voice.MeloTtsState.NotDownloaded,
+    ttsUseNeural: Boolean = false,
+    onTtsUseNeural: (Boolean) -> Unit = {},
+    onDownloadTtsVoice: () -> Unit = {},
+    onDeleteTtsVoice: () -> Unit = {},
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
     onBilingualModeChange: (BilingualMode) -> Unit = {},
     onBilingualOnlineProviderChange: (String) -> Boolean = { false },
@@ -425,6 +430,9 @@ fun ReaderToolbarOverlay(
 
             if (showTtsSettings) {
                 TtsSettingsDialog(ttsState = ttsState, onTtsStateChange = onTtsStateChange, onOpenTtsSettings = onOpenTtsSettings,
+                    neuralState = ttsNeuralState, useNeural = ttsUseNeural,
+                    onUseNeural = onTtsUseNeural, onDownloadVoice = onDownloadTtsVoice,
+                    onDeleteVoice = onDeleteTtsVoice,
                     onDismiss = { showTtsSettings = false })
             }
             if (showSearch) {

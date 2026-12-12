@@ -125,6 +125,11 @@ fun TxtReaderScreen(
     ttsState: TtsState = TtsState(),
     onTtsStateChange: (TtsState) -> Unit = {},
     onOpenTtsSettings: () -> Unit = {},
+    ttsNeuralState: com.booknext.app.voice.MeloTtsState = com.booknext.app.voice.MeloTtsState.NotDownloaded,
+    ttsUseNeural: Boolean = false,
+    onTtsUseNeural: (Boolean) -> Unit = {},
+    onDownloadTtsVoice: () -> Unit = {},
+    onDeleteTtsVoice: () -> Unit = {},
     onSetCoverFromScreenshot: (bookId: String, filePath: String) -> Unit = { _, _ -> },
     ttsLoading: Boolean = false,
 ) {
@@ -438,6 +443,11 @@ fun TxtReaderScreen(
             ttsState = ttsState,
             onTtsStateChange = onTtsStateChange,
             onOpenTtsSettings = onOpenTtsSettings,
+            ttsNeuralState = ttsNeuralState,
+            ttsUseNeural = ttsUseNeural,
+            onTtsUseNeural = onTtsUseNeural,
+            onDownloadTtsVoice = onDownloadTtsVoice,
+            onDeleteTtsVoice = onDeleteTtsVoice,
             onSetCoverFromScreenshot = onSetCoverFromScreenshot,
         )
 

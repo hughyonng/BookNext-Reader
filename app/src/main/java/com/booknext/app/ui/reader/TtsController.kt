@@ -1,11 +1,19 @@
 package com.booknext.app.ui.reader
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.booknext.app.data.local.prefs.ReaderPrefs
+import com.booknext.app.voice.MeloTtsEngine
+import com.booknext.app.voice.MeloTtsModelManager
+import com.booknext.app.voice.MeloTtsPreferences
+import com.booknext.app.voice.MeloTtsState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,17 +22,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import java.lang.ref.WeakReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 朗读：只用手机系统自带的朗读引擎（Android TextToSpeech），不联网。
+ * 朗读：优先使用可下载的 MeloTTS 离线神经语音；模型未启用时回退手机系统 TTS。
  * 语速、音调、音量保存在本机，改了之后下一句开始生效。
  */
 @Singleton
 class TtsController @Inject constructor(
     private val readerPrefs: ReaderPrefs,
+    private val neuralTts: MeloTtsEngine,
+    private val neuralModels: MeloTtsModelManager,
+    private val neuralPrefs: MeloTtsPreferences,
     @ApplicationContext private val context: Context,
 ) {
     private val _playing = MutableStateFlow(false)
@@ -76,8 +89,12 @@ class TtsController @Inject constructor(
     val pitch: StateFlow<Float> = _pitch
     private val _volume = MutableStateFlow(1.0f)
     val volume: StateFlow<Float> = _volume
+    val useNeural: StateFlow<Boolean> = neuralPrefs.enabled
+    val neuralState: StateFlow<MeloTtsState> = neuralTts.state
 
     private var localTts: TextToSpeech? = null
+    private var neuralJob: Job? = null
+    private var neuralTrack: AudioTrack? = null
     private var ttsGeneration = 0L
     private var localTtsEngines: List<String>? = null
     private var activityRef: WeakReference<android.app.Activity>? = null
@@ -102,6 +119,25 @@ class TtsController @Inject constructor(
 
     fun setHighlight(on: Boolean) { _highlight.value = on; uiPrefs.edit().putBoolean("highlight", on).apply() }
     fun setFollow(on: Boolean) { _follow.value = on; uiPrefs.edit().putBoolean("follow", on).apply() }
+
+    fun setUseNeural(on: Boolean) {
+        val enabled = on && neuralTts.isReady()
+        neuralPrefs.setEnabled(enabled)
+        if (!enabled) {
+            stopNeural()
+        }
+    }
+
+    fun downloadNeuralVoice() = neuralModels.download()
+
+    fun deleteNeuralVoice() {
+        stopNeural()
+        setUseNeural(false)
+        neuralTts.close()
+        neuralModels.delete()
+    }
+
+    fun refreshNeuralVoice() = neuralModels.refresh()
 
     fun setActivity(activity: android.app.Activity) {
         activityRef = WeakReference(activity)
@@ -162,6 +198,7 @@ class TtsController @Inject constructor(
         if (!_playing.value) return
         ttsGeneration++
         localTts?.stop()
+        stopNeural()
         _paused.value = true
         _playing.value = false
         _loading.value = false
@@ -175,6 +212,7 @@ class TtsController @Inject constructor(
     fun stop() {
         ttsGeneration++
         localTts?.stop()
+        stopNeural()
         _loading.value = false
         _playing.value = false
         _paused.value = false
@@ -220,6 +258,7 @@ class TtsController @Inject constructor(
         stop()
         localTts?.shutdown()
         localTts = null
+        neuralTts.close()
     }
 
     private fun startLocal(list: List<String>, from: Int) {
@@ -234,6 +273,10 @@ class TtsController @Inject constructor(
         localTts?.stop()
         localTts?.shutdown()
         localTts = null
+        if (neuralPrefs.enabled.value && neuralTts.isReady()) {
+            startNeural(list, from, gen)
+            return
+        }
 
         val engines = localTtsEngines ?: run {
             val list = mutableListOf<String>()
@@ -258,6 +301,82 @@ class TtsController @Inject constructor(
         val actCtx = activityRef?.get()
         val ctxList = if (actCtx != null) listOf(context, actCtx) else listOf(context)
         tryEngines(engines, ctxList, 0, 0, gen)
+    }
+
+    private fun startNeural(list: List<String>, from: Int, gen: Long) {
+        stopNeural()
+        chunks = list
+        chunkIndex = from
+        lastStartIdx = -1
+        _paused.value = false
+        _playing.value = true
+        _loading.value = true
+        neuralJob = internalScope.launch(Dispatchers.IO) {
+            try {
+                for (idx in from until list.size) {
+                    if (gen != ttsGeneration) return@launch
+                    chunkIndex = idx
+                    _loading.value = false
+                    onChunkStart(idx, gen)
+                    val audio = neuralTts.generate(list[idx], _rate.value)
+                    if (gen != ttsGeneration) return@launch
+                    if (audio.samples.isEmpty()) continue
+                    val minBuffer = AudioTrack.getMinBufferSize(
+                        audio.sampleRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_FLOAT,
+                    ).coerceAtLeast(4096)
+                    val track = AudioTrack(
+                        AudioAttributes.Builder()
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .build(),
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .setSampleRate(audio.sampleRate)
+                            .build(),
+                        minBuffer,
+                        AudioTrack.MODE_STREAM,
+                        AudioManager.AUDIO_SESSION_ID_GENERATE,
+                    )
+                    neuralTrack = track
+                    track.setVolume(_volume.value)
+                    track.play()
+                    var offset = 0
+                    while (offset < audio.samples.size && gen == ttsGeneration) {
+                        val count = minOf(4096, audio.samples.size - offset)
+                        val written = track.write(audio.samples, offset, count, AudioTrack.WRITE_BLOCKING)
+                        if (written <= 0) break
+                        offset += written
+                    }
+                    runCatching { track.stop() }
+                    track.release()
+                    if (neuralTrack === track) neuralTrack = null
+                }
+                if (gen == ttsGeneration) onSessionDone(gen)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.e("TtsController", "离线神经语音失败", e)
+                if (gen == ttsGeneration) {
+                    _playing.value = false
+                    _loading.value = false
+                }
+            }
+        }
+    }
+
+    private fun stopNeural() {
+        neuralJob?.cancel()
+        neuralJob = null
+        neuralTrack?.let { track ->
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+        neuralTrack = null
     }
 
     private fun tryEngines(engines: List<String>, ctxs: List<Context>, eIdx: Int, cIdx: Int, gen: Long) {

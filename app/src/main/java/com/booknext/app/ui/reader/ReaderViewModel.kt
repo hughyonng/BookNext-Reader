@@ -434,7 +434,12 @@ class ReaderViewModel @Inject constructor(
     val ttsRate: StateFlow<Float> get() = ttsController.rate
     val ttsPitch: StateFlow<Float> get() = ttsController.pitch
     val ttsVolume: StateFlow<Float> get() = ttsController.volume
+    val ttsNeuralState get() = ttsController.neuralState
+    val ttsUseNeural get() = ttsController.useNeural
     fun setTtsState(s: TtsState) = ttsController.setParams(s.rate, s.pitch, s.volume)
+    fun setTtsUseNeural(on: Boolean) = ttsController.setUseNeural(on)
+    fun downloadTtsVoice() = ttsController.downloadNeuralVoice()
+    fun deleteTtsVoice() = ttsController.deleteNeuralVoice()
     fun openTtsSettings() = ttsController.openTtsSettings()
     fun startTts(text: String) = ttsController.start(text)
     fun stopTts() = ttsController.stop()

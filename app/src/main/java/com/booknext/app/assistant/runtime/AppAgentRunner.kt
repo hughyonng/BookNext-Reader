@@ -71,7 +71,11 @@ class AppAgentRunner @Inject constructor(
     ): Flow<AppAgentEvent> = flow {
         emit(AppAgentEvent.Started(protocol.name, generator.label))
         val session = sessionState.state.value
-        val tools = registry.available(session.surface)
+        val tools = LocalToolFacePolicy.select(
+            tools = registry.available(session.surface),
+            local = generator.isLocal,
+            question = question,
+        )
         val transcript = ArrayList(history)
         val seen = mutableSetOf<String>()
         var lastError: String? = null

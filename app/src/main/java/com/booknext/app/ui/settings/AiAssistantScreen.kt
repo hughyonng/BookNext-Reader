@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,6 +54,9 @@ import com.booknext.app.ui.ai.AiModelSelector
 import com.booknext.app.ui.ai.KnowledgeBuildModeSelector
 import com.booknext.app.ui.common.AppUi
 import com.booknext.app.ui.reader.openUrl
+import com.booknext.app.voice.MeloTtsModelManager
+import com.booknext.app.voice.MeloTtsPreferences
+import com.booknext.app.voice.MeloTtsState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,6 +72,8 @@ class AiAssistantViewModel @Inject constructor(
     private val knowledge: BookKnowledgeScheduler,
     private val vectorSettings: VectorSettings,
     private val vectorStore: VectorModelStore,
+    private val neuralTtsModels: MeloTtsModelManager,
+    private val neuralTtsPrefs: MeloTtsPreferences,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     /** 解读面板里的指令（内置 + 自建） */
@@ -105,6 +111,18 @@ class AiAssistantViewModel @Inject constructor(
     val vectorContextTokens: StateFlow<Map<String, Int>> = vectorSettings.contextTokens
     val vectorStates: StateFlow<Map<String, VectorModelState>> = vectorStore.state
     val vectorModels: List<VectorModelOption> = VectorModels.ALL
+    val neuralTtsState: StateFlow<MeloTtsState> = neuralTtsModels.state
+    val ttsUseNeural: StateFlow<Boolean> = neuralTtsPrefs.enabled
+
+    fun downloadNeuralTts() = neuralTtsModels.download()
+    fun deleteNeuralTts() {
+        neuralTtsPrefs.setEnabled(false)
+        neuralTtsModels.delete()
+    }
+    fun setTtsUseNeural(value: Boolean) {
+        val enabled = value && neuralTtsModels.isReady()
+        neuralTtsPrefs.setEnabled(enabled)
+    }
 
     fun keyOf(p: AiProvider): String = settings.key(p.id)
 
@@ -189,13 +207,14 @@ class AiAssistantViewModel @Inject constructor(
 private enum class AiSettingsTab(val label: String) {
     ONLINE("在线 AI"),
     LOCAL("本机模型"),
+    VOICE("语音模型"),
     KNOWLEDGE("知识库"),
     VECTOR("向量"),
     TRANSLATE("翻译"),
     INSTRUCTIONS("解读指令"),
 }
 
-/** 我的 → 设置 → AI 助手：在线 AI、本机模型、翻译、解读指令四个页签。 */
+/** 我的 → 设置 → AI 助手：在线 AI、本机模型、语音模型、知识库等页签。 */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewModel()) {
@@ -212,6 +231,8 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     val customProviders by vm.customProviders.collectAsState()
     val knowledgeSelection by vm.knowledgeSelection.collectAsState()
     val knowledgeBuildMode by vm.knowledgeBuildMode.collectAsState()
+    val neuralTtsState by vm.neuralTtsState.collectAsState()
+    val ttsUseNeural by vm.ttsUseNeural.collectAsState()
     // 正在编辑的指令：null = 没在编辑；id 为 null = 新建
     var editing by remember { mutableStateOf<Pair<String?, Pair<String, String>>?>(null) }
     val ctx = LocalContext.current
@@ -479,6 +500,21 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     LocalModelSection()
+                    Spacer(Modifier.height(24.dp))
+                }
+
+                AiSettingsTab.VOICE -> Column(
+                    Modifier.weight(1f).verticalScroll(pageScroll)
+                        .padding(horizontal = AppUi.PagePadding, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    NeuralVoiceSection(
+                        state = neuralTtsState,
+                        useNeural = ttsUseNeural,
+                        onDownload = vm::downloadNeuralTts,
+                        onDelete = vm::deleteNeuralTts,
+                        onUseNeural = vm::setTtsUseNeural,
+                    )
                     Spacer(Modifier.height(24.dp))
                 }
 
@@ -751,12 +787,14 @@ private fun TuningStepper(
 @Composable
 private fun AiSettingsTabs(selected: AiSettingsTab, onSelect: (AiSettingsTab) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+        ) {
             AiSettingsTab.entries.forEach { tab ->
                 val active = tab == selected
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .widthIn(min = 82.dp)
                         .selectable(selected = active, role = Role.Tab) { onSelect(tab) }
                         .padding(top = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

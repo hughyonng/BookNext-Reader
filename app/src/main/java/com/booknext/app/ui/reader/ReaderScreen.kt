@@ -57,6 +57,8 @@ fun ReaderScreen(
     val ttsRate by viewModel.ttsRate.collectAsState()
     val ttsPitch by viewModel.ttsPitch.collectAsState()
     val ttsVolume by viewModel.ttsVolume.collectAsState()
+    val ttsNeuralState by viewModel.ttsNeuralState.collectAsState()
+    val ttsUseNeural by viewModel.ttsUseNeural.collectAsState()
     val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
     val ttsPaused by viewModel.ttsPaused.collectAsState()
     val ttsFromHere by viewModel.ttsFromHere.collectAsState()
@@ -325,6 +327,11 @@ fun ReaderScreen(
                                     ttsState = ttsState,
                                     onTtsStateChange = onTtsStateChange,
                                     onOpenTtsSettings = { viewModel.openTtsSettings() },
+                                    ttsNeuralState = ttsNeuralState,
+                                    ttsUseNeural = ttsUseNeural,
+                                    onTtsUseNeural = viewModel::setTtsUseNeural,
+                                    onDownloadTtsVoice = viewModel::downloadTtsVoice,
+                                    onDeleteTtsVoice = viewModel::deleteTtsVoice,
                                     onSetCoverFromScreenshot = onSetCover,
                                     onTranslateText = onTranslateText,
                                     onDictionaryLookup = onDictionaryLookup,
@@ -427,6 +434,11 @@ fun ReaderScreen(
                             ttsState = ttsState,
                             onTtsStateChange = onTtsStateChange,
                             onOpenTtsSettings = { viewModel.openTtsSettings() },
+                            ttsNeuralState = ttsNeuralState,
+                            ttsUseNeural = ttsUseNeural,
+                            onTtsUseNeural = viewModel::setTtsUseNeural,
+                            onDownloadTtsVoice = viewModel::downloadTtsVoice,
+                            onDeleteTtsVoice = viewModel::deleteTtsVoice,
                             onSetCoverFromScreenshot = onSetCover,
                             ttsLoading = ttsLoading,
                         )

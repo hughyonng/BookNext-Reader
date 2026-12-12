@@ -1,0 +1,59 @@
+package com.booknext.app.voice
+
+import android.content.Context
+import android.util.Log
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.k2fsa.sherpa.onnx.OfflineTts
+import com.k2fsa.sherpa.onnx.getOfflineTtsConfig
+import java.io.File
+import kotlin.math.abs
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Manual benchmark for the AISHELL-3 Chinese-only candidate. The test is
+ * skipped unless its files have been staged in the app-private model directory.
+ */
+@RunWith(AndroidJUnit4::class)
+class Aishell3TtsSmokeTest {
+    @Test
+    fun chineseNumberTextProducesFiniteAudio() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dir = File(context.filesDir, "local_tts/aishell3")
+        val model = File(dir, "vits-aishell3.int8.onnx")
+        assumeTrue("AISHELL-3 model is not installed", model.isFile)
+        val config = getOfflineTtsConfig(
+            modelDir = dir.absolutePath,
+            modelName = model.name,
+            lexicon = "lexicon.txt",
+            ruleFsts = listOf("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
+                .joinToString(",") { File(dir, it).absolutePath },
+            numThreads = 4,
+        )
+        val engine = OfflineTts(config = config)
+        try {
+            val text = "第1024章，他在2026年12月花了35.8元，买了一本指南。"
+            repeat(2) { run ->
+                val startedAt = System.nanoTime()
+                val audio = engine.generate(text = text, sid = 10, speed = 1.0f)
+                val generationSeconds = (System.nanoTime() - startedAt) / 1_000_000_000.0
+                val audioSeconds = audio.samples.size.toDouble() / audio.sampleRate
+                Log.i(
+                    "Aishell3TtsSmokeTest",
+                    "run=$run sampleRate=${audio.sampleRate} samples=${audio.samples.size} " +
+                        "audioSeconds=$audioSeconds generationSeconds=$generationSeconds " +
+                        "rtf=${generationSeconds / audioSeconds}",
+                )
+                assertTrue("No audio was generated", audio.samples.isNotEmpty())
+                assertTrue("Invalid sample rate: ${audio.sampleRate}", audio.sampleRate > 0)
+                assertTrue("Generated audio contains NaN or Infinity", audio.samples.all(Float::isFinite))
+                assertTrue("Generated audio is silent", audio.samples.any { abs(it) > 1e-6f })
+            }
+        } finally {
+            engine.release()
+        }
+    }
+}

@@ -1,7 +1,7 @@
 # BookNext AI 助手改造计划 v2.1
 
 > 日期：2026-12-12
-> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3、P1-B、P2 已完成；下一步 P3
+> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3、P1-B、P2、P3-A 已完成；下一步 P3-B 离线语音输入
 > 根包：`com.booknext.app`
 > 目标：把 AI 助手做成“以读书伙伴为核心、带受控执行能力的本地优先 App Agent”
 
@@ -1016,15 +1016,36 @@ KnowledgePassageSearchService.searchKnowledgeOnly(...)
 - 完整 JVM 单测 973 项通过；AndroidTest 源码编译、Debug APK 构建通过。
 - `3.0.387` 真机验证：主题修改先弹确认卡，确认后从“素白”改为“宣纸”，撤销后恢复原设置；无 `FATAL EXCEPTION`。
 
-### P3：本机 Agent 与语音
+### P3-A：本机工具面、离线 TTS 与系统语音入口
 
-- LiteRT-LM `ToolSet` 适配。
-- Gemma 4 中文单步/多步评测。
-- 小工具面动态裁剪。
-- FunctionGemma 中文评测只在 Gemma 4 不达标时启动。
-- sherpa-onnx 离线语音输入评估。
-- 当前语音按钮使用 Android `RecognizerIntent`，在不少手机上实际落到谷歌语音，离线或网络受限时不可用。
-- 后续增加离线语音输入，优先评估 sherpa-onnx + 中文 SenseVoice/Paraformer，并保留系统语音作为可选回退。
+状态：**已完成（2026-12-12）**。
+
+- `LocalToolFacePolicy`：云端仍拿完整工具集；本机模型只拿最多 8 个相关工具，核心为搜书、最近阅读、打开书和 `book.ask`。
+- 语音输入按钮改用 `Intent.createChooser`，请求 `EXTRA_PREFER_OFFLINE`；是否能离线工作由设备上已安装的识别器决定。
+- 引入固定的 `sherpa-onnx 2.0.4` AAR：
+  - 58,117,176 字节。
+  - SHA256 `1A0408DD0B315E20C2F7A340476C56E5581E923F44E0DC38E9F7750640905EFC`。
+- 新增“语音模型”设置页，与“本机模型”分开；支持下载、启用和删除 MeloTTS。
+- MeloTTS 使用单独下载的模型文件，不打进 APK；文件总大小 60,591,049 字节（界面按约 61 MB 表述）。包内 LICENSE 为 MIT。
+- `sherpa-onnx 2.0.4` 的本地 JNI 明确包含“自 v1.12.15 起不需要 dict/dictDir”的实现和 `MeloTtsLexicon`，所以 MeloTTS 当前不下载 `dict/`。
+- MeloTTS 真机验证通过：
+  - 44100 Hz，中文、数字、英文混读均能生成有限且非静音的 PCM。
+  - 阅读页可初始化、播放、暂停、继续和停止，无 JNI 崩溃。
+  - 4 线程纯中文 RTF 约 1.17，中英混读约 1.18；功能正确，但追不上实时播放，长篇会停顿。因此页面明确提示性能限制，不把它当作已达标的主朗读引擎。
+- AISHELL-3 作为低资源中文候选完成真机预审：
+  - 主模型 39,870,124 字节，完整文件约 42 MB。
+  - 模型卡 `apache-2.0`。
+  - 4 线程 RTF 约 0.41，但输出为 8000 Hz，且英文会跳过。仅保留为低资源实验候选，暂不默认开放。
+
+### P3-B：内置离线语音输入
+
+状态：**待实施**。
+
+- 当前设备只安装了 Google 语音识别；实测 Google 返回“目前不支持语音搜索功能”，说明仅改系统 Intent 不能解决离线输入。
+- 候选：`SenseVoice-Small` + `Silero VAD`，模型与 VAD 独立下载。
+- SenseVoice 权重使用 FunASR Model Open Source License 1.1，不是 Apache-2.0；页面必须保留模型名和署名。
+- 需要完成麦克风权限、`AudioRecord`、VAD 分段、识别、取消与错误回退。
+- SenseVoice/Paraformer 没有原生热词偏置；书名、人名纠错在应用层用拼音或编辑距离后处理。
 
 ### P4：主动性与系统能力
 
@@ -1084,6 +1105,15 @@ KnowledgePassageSearchService.searchKnowledgeOnly(...)
 9. 正文里包含伪造工具指令时不执行。
 10. 非法工具名和参数被拒绝。
 11. 工具卡可取消、恢复且不重复。
+
+### 12.6 P3 语音
+
+- MeloTTS 模型下载中断后能续传；已有完整主模型时只补缺失文件，不重复下载主模型。
+- 中文、数字和中英混读输出非空、无 NaN、无静音。
+- 阅读页播放、暂停、继续和停止后，`AudioTrack` 均能释放。
+- 记录不同线程数的 RTF，不把“能生成”误判为“能实时连续朗读”。
+- 系统没有可用离线识别器时，界面必须明确说明，而不是把识别失败伪装成无响应。
+- P3-B 接入后，至少验证 5 秒、15 秒和 30 秒录音，以及取消、静音和嘈杂环境。
 
 ---
 

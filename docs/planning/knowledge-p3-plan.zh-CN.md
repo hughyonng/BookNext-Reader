@@ -706,6 +706,92 @@ Pilot 说明：
 - 人为部分得分权重。
 - 重复表达 `visible_through + acceptable_spans` 的章节范围字段。
 
+#### 7.3.3.1 本次四个仓库的源码级复核
+
+2026-12-12 已将 Logseq、AppFlowy、AFFiNE 和思源笔记的稀疏仓库移到
+`G:\code\BookNext Reader对话记录\可借鉴的项目`，并补齐与本项目瓶颈相关的源码模块。
+
+| 项目 | 当前复核提交 | 许可 | 最相关源码 | 对 BookNext 的价值 |
+|---|---|---|---|---|
+| Logseq | `da0ec28` | AGPL-3.0 | 稳定 `block/uuid`、`:block/refs`、`:block/path-refs`、linked/unlinked references、搜索索引增量失效 | 学习“引用是显式关系，且引用者、别名和层级变化要一起重建索引”；不复制实现 |
+| AppFlowy | `8fcee27` | AGPL-3.0 | Rust 本地 Tantivy 文档检索、搜索取消、`sqlite-vec` 按对象替换并删除陈旧 fragment、待索引队列 | 学习搜索编排和增量清理；当前不需要引入 Rust/Tantivy |
+| AFFiNE | `6de1c73` | MIT；`packages/backend` 与 `packages/common/native` 另有许可 | 块级索引 schema、`docId + blockId + parentBlockId`、多值 `ref`/`refDocId`、CJK bigram、BM25 词频和位置范围、反向链接聚合 | 与当前“多证据、块级引用、定位覆盖”最直接相关；MIT 目录可依法移植并保留声明 |
+| 思源笔记 | `b490d02` | AGPL-3.0 | `blocks_fts` 多字段外部内容索引、`refs` 定义块/引用块关系表、精确匹配先于截断、持久化索引恢复队列 | 学习中文 FTS 字段边界、引用表和可恢复索引；不复制实现 |
+
+**许可边界**
+
+- Logseq、AppFlowy、思源笔记为 AGPL-3.0。只作为架构和算法参考，独立实现，不把实现代码复制进
+  BookNext 主应用。
+- AFFiNE 根目录为 MIT，但 `packages/backend` 和 `packages/common/native` 存在额外许可。
+  只有确认位于 MIT 覆盖范围的代码才允许移植，并在仓库保留版权和许可声明。
+
+**源码事实与 BookNext 对照**
+
+1. **AFFiNE 的索引单位是块，不是文档摘要。**
+   `packages/common/nbstore/src/storage/indexer/schema.ts` 为每个块保存
+   `docId + blockId + content + parentBlockId`，并把引用目标保存成 `refDocId` 和多值 `ref`
+   （其中包含目标 `blockIds`）。`doc-backlinks.ts` 直接按 `refDocId` 聚合反向链接。
+   BookNext 已有稳定 `eventId`、`evidenceId`、`passageId` 和 `event_sources`，但知识库 FTS
+   当前索引的是事实谓词、事件归纳文本和阶段摘要，没有把 evidence quote 本身作为可检索文档，
+   这是知识库路线命中率偏低时最值得先补的结构差异。
+
+2. **AFFiNE 的全文索引保留词频和字符范围。**
+   `packages/common/nbstore/src/impls/idb/indexer/` 中，CJK 使用 bigram，倒排索引保存 term
+   frequency、字段长度和命中的 `[start, end]`，再用 BM25 排序并生成高亮范围。
+   BookNext 的 passage FTS 已经保存 passage 的 `charStart/charEnd`，但知识库事实/事件索引只以
+   `docId` 排序，没有 evidence 级范围命中和多 evidence 引用返回。
+
+3. **Logseq 把引用扩展与索引失效建立在显式关系上。**
+   `deps/db/src/logseq/db/common/reference.cljs` 的 linked references 会合并别名、父级路径引用和
+   子树引用；`src/main/frontend/worker/search.cljs` 在改名、别名、层级或引用变化时重新计算受影响的
+   引用者和后代块。BookNext 已有 `event_links`、`event_participants` 和实体提及，但没有把这些关系
+   作为“第二个缺失条件”的确定性候选扩展入口。
+
+4. **思源把引用表与全文索引解耦。**
+   `kernel/sql/database.go` 将块正文、名称、别名、标签、备注等拆成 FTS 字段；
+   `kernel/sql/block_ref.go`、`kernel/sql/upsert.go` 与 `kernel/sql/queue.go` 维护
+   `def_block_id / def_block_root_id / block_id / root_id` 引用边；引用重建和 FTS 重建互不依赖。
+   BookNext 已经有条件级金标和 evidence offset，可借鉴的是把“引用边、检索文档、原始正文”保持为
+   三个可独立重建的层，而不是继续把更多语义压进事件描述文本。
+
+5. **思源和 AppFlowy 都持久化索引任务，但 BookNext 当前不需要重做这一层。**
+   思源使用可按检查点清理的文件队列恢复 `upsert/delete/refs/vector` 操作；AppFlowy 使用待索引对象表，
+   并按 `(workspace_id, object_id)` 替换向量 fragment、删除陈旧 fragment。
+   BookNext 的 passage 已按 `stableChapterId + signature` 增量替换，向量也已按章节、内容 Hash
+   和字符范围增量更新。因此这一步只吸收“删除陈旧记录、记录操作来源”的原则，不新增通用任务框架。
+
+**Borrow / Implement / Reject 结论**
+
+| 结论 | 项目/机制 | BookNext 动作 | 理由 |
+|---|---|---|---|
+| 立即实现候选 | AFFiNE 块级索引与多值引用 | 新增 evidence-first 检索文档，字段至少包含 `evidenceId`、`eventId`、`stableChapterId`、`quoteText`、参与者别名、`charStart/charEnd` | 直接针对知识库路线只命中 3/18、evidence 同章 7/18 的缺口；不改事件抽取和向量模型 |
+| 立即实现候选 | AFFiNE/思源的角色分离 | 事实/事件继续作为“支持对象”，evidence quote 作为“可检索与可引用对象”，检索命中 evidence 后再回指事件 | 避免“事件描述是否逐字包含 anchor”混同定位能力和支持能力 |
+| 条件性实现 | Logseq 的引用路径扩展 | 只在多证据题已有第一个条件命中、第二个条件缺失时，沿共享实体、participant 或 `event_links` 扩展候选 | 可测试、可回退；不做全局多跳，不把 GraphRAG 提前引入 |
+| 条件性实现 | 思源的 exact-match-before-limit | 在新开发集上做独立 A/B；已有 title/body 字段权重实验无效，不能重复叠加 | 需要一个明确开关，不能用组合改动宣称有效 |
+| 暂缓 | AppFlowy Rust/Tantivy 本地检索 | 继续使用 SQLite FTS5；只参考取消、批处理和清理语义 | Android 引入 Rust 索引层会显著增加构建和包体成本，当前瓶颈不是索引吞吐 |
+| 暂缓 | 通用增量任务框架 | 保留现有章节级增量与状态机 | 现有 P2 回归已证明按章节增量可用，重建框架没有当前收益 |
+| 拒绝 | 全量别名追加 | 维持默认关闭，只做信息增益门控实验 | 现有 A/B 已造成事实和因果题退化 |
+| 拒绝 | 直接复制 AGPL 实现 | 只独立实现架构思想 | 会改变主应用许可边界 |
+| 拒绝 | 为当前 6 道多证据题继续调查询分解或图谱 | 等扩到 30～40 道多证据题再决策 | 一题变化就是 16.7 个百分点，无法归因 |
+
+**下一轮唯一建议先做的 A/B：evidence-first 检索**
+
+当前 `KnowledgeSearchIndexer` 对事实、事件和摘要建立文档，`KnowledgeSearchService` 再从这些生成
+文本中搜索。这个设计能表达知识，但不能保证用户问题直接命中 evidence 原文。首个候选应当保持所有
+现有路径不变，仅新增一条评测用 evidence 检索通道：
+
+1. 一条 evidence 一个 FTS 文档，保存 quote、章节标题、参与者规范名/别名和所属事件标题。
+2. 命中 evidence 后解析 `event_sources`，按 `eventId` 聚合，并返回该事件的全部 evidence，
+   不再只取 `sequence` 最小的一个 source。
+3. 事实直接以 `evidenceId` 回指；事件以 `eventId + evidenceIds` 回指。
+4. 基线组继续使用现有知识库搜索；实验组只把 evidence-first 结果作为额外通道，不替换 passage
+   检索，也不启用向量。
+5. 在 baseline 18 题与 pilot 18 题上同时报告：知识库 anchor locator、同章、unique overlap、
+   条件覆盖和完整覆盖；扩题后再看 hold-out。
+
+预期收益必须表现为知识库路线 evidence locator 或多证据条件覆盖的提升，而不是只提高“事件描述
+看起来相似”的分数。若 baseline 和 pilot 都没有方向性改善，该通道不进入生产。
+
 ---
 
 ## 7. 拟议综合方案
@@ -969,6 +1055,7 @@ locator 当前实现约束：
 - 有界别名替换。
 - 有界双查询。
 - 上下文继承查询分解。
+- evidence-first 知识检索：原文 evidence 作为可检索单位，事实/事件作为回指对象。
 
 只有样本足够后才决定生产方案。
 
@@ -1006,6 +1093,7 @@ locator 当前实现约束：
 | 定位级评测 | 新增 event evidence overlap evaluator |
 | 支持级条件 | 扩展 QA case 的 required entities/relations/state 字段 |
 | 检索 A/B | `KnowledgeSearchService`、`KnowledgeQueryAliasExpander`、查询构造与后续分解器 |
+| evidence-first 检索 | `KnowledgeSearchIndexer`、`KnowledgeSearchService`、`KnowledgeQaEvidenceEvaluator`；优先只加评测通道 |
 | 事件覆盖 | `KnowledgeEventCoveragePolicy`、`KnowledgeEventRefiner` |
 | 事件抽样报告 | diagnostics 报告与固定结果表 |
 | P3-B | instrumentation benchmark、报告生成和模型配置快照 |

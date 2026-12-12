@@ -1,7 +1,7 @@
 # BookNext AI 助手改造计划 v2.1
 
 > 日期：2026-12-12
-> 状态：方案定稿，尚未开始修改业务源码
+> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2 已完成；下一步 P1-A3
 > 根包：`com.booknext.app`
 > 目标：把 AI 助手做成“以读书伙伴为核心、带受控执行能力的本地优先 App Agent”
 
@@ -808,12 +808,16 @@ P1 不开放写设置、改书架或知识库启停。
 
 ### P1-A2：原生工具调用适配器
 
+状态：**已完成（2026-12-12）**。提交：`1be452f feat(ai): add native tool calling adapter`。
+
 新建：
 
 ```text
 assistant/protocol/NativeToolCallAgentProtocol.kt
 assistant/protocol/ToolCapabilityStore.kt
+ai/ToolCallAssembler.kt
 ai/ToolCallingGenerator.kt
+ai/ToolCallingSseParser.kt
 ```
 
 修改：
@@ -830,6 +834,20 @@ ai/RequestGateway.kt
 - 非流式 `message.tool_calls`。
 - `GatewayGenerator` 转发工具能力，不能吞掉。
 - 同一工具注册表在两种协议下结果一致。
+
+完成结果：
+
+- `AiClient.requestBody` 只在原生协议请求里加入 `tools`、`tool_choice=auto` 和 `parallel_tool_calls=false`，普通聊天和既有生成请求保持原样。
+- 流式 `delta.tool_calls` 按 `index` 聚合；`id` 使用最后到达的有效值，函数名使用最后一个有效值，arguments 按分片顺序追加；只有收到完整响应或 `finish_reason` 后才生成可执行调用。
+- 非流式 `message.tool_calls` 和流式工具调用共用同一套参数模型与 `ToolArgsValidator`。
+- `NativeToolCallAgentProtocol` 每次只接受一个工具请求；多调用、缺少函数名、arguments 不是 JSON 对象时直接拒绝，不执行任何工具。
+- `ToolCapabilityStore` 以“服务商 + 地址 + 模型 + 协议版本”为键，缓存 7 天；只有服务端明确表示不支持工具时才记录 `UNSUPPORTED`，网络错误不会形成永久负缓存。
+- 原生路径明确不支持时，自动回退到 `TextJsonAgentProtocol`；已缓存不支持时不再重复发送原生请求。
+- `CloudGenerator` 和 `GatewayGenerator` 都会保留原生工具能力，统一请求网关不会在包装后把能力吞掉。
+- 新增工具分片聚合、非流式/流式解析、请求体、能力缓存、原生协议回退、参数校验和网关转发测试。
+- 完整 JVM 单测共 954 项通过；AndroidTest 源码编译、Debug APK 构建通过。
+- `3.0.378` 真机覆盖安装和冷启动通过，进程存活，无 `FATAL EXCEPTION`。
+- 本轮未把 Runner 接到主页聊天 UI；工具时间线、确认卡和消息持久化仍属于 P1-A3。
 
 `openai-kotlin` 的 `ChatMessageAssembler` 已提供可直接对照的算法：
 

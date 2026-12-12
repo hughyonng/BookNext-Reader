@@ -92,8 +92,9 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 chapters = chapters,
                 expandAliases = true,
             )
+            val queryPlan = KnowledgeContextualQueryPlanner.plan(snapshot, case.question)
             val subqueries = if (case.conditionCount > 1) {
-                decomposeQuestion(case.question).map { query ->
+                queryPlan.parts.map { query ->
                     knowledgeSearch.searchPassages(
                         snapshot = snapshot,
                         query = query,
@@ -121,6 +122,8 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                     "conditions=${result.matchedConditions}/${case.conditionCount} " +
                     "productionEvidence=${result.productionEvidenceMatchedConditions}/${case.conditionCount} " +
                     "decomposedEvidence=${result.subqueryMatchedConditions}/${case.conditionCount} " +
+                    "queryParts=${queryPlan.parts.joinToString(" || ")} " +
+                    "inheritedSubjects=${queryPlan.inheritedSubjects.joinToString("|")} " +
                     "aliasExpected=${case.aliasTriggerExpected} aliasExpanded=${expanded.expanded} " +
                     "aliasEntities=${expanded.matchedEntityIds.size} " +
                     "knowledgeRank=${result.knowledgeRank} " +
@@ -133,7 +136,19 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                     "knowledgeSources=${result.knowledgeSources} " +
                     "knowledgeTop=${result.knowledgeTop} " +
                     "aliasPassageTop=${result.aliasPassageTop} " +
-                    "productionPassageTop=${result.productionPassageTop}",
+                    "productionPassageTop=${result.productionPassageTop} " +
+                    "productionTrace=${productionPassage.trace.mode}/" +
+                    "${productionPassage.trace.elapsedMs}ms/" +
+                    "fts=${productionPassage.trace.ftsCandidates}/" +
+                    "dense=${productionPassage.trace.denseCandidates}/" +
+                    "returned=${productionPassage.trace.returned}/" +
+                    "degraded=${productionPassage.trace.degraded} " +
+                    "aliasTrace=${aliasPassage.trace.mode}/" +
+                    "${aliasPassage.trace.elapsedMs}ms/" +
+                    "fts=${aliasPassage.trace.ftsCandidates}/" +
+                    "dense=${aliasPassage.trace.denseCandidates}/" +
+                    "returned=${aliasPassage.trace.returned}/" +
+                    "degraded=${aliasPassage.trace.degraded}",
             )
             result
         }
@@ -233,14 +248,6 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             }
         }
     }
-
-    private fun decomposeQuestion(question: String): List<String> =
-        question
-            .split('，', ',', '；', ';')
-            .map(String::trim)
-            .map { it.removeSuffix("？").removeSuffix("?") }
-            .filter { it.length >= 2 }
-            .distinct()
 
     private fun logSummary(scope: String, results: List<KnowledgeQaCaseResult>) {
         if (results.isEmpty()) {

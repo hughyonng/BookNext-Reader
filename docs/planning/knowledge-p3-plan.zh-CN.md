@@ -680,6 +680,26 @@ Pilot 说明：
 - 18 道 pilot 仍太小，不允许据此决定别名门控或查询分解。
 - 下一步应先做 schema 人工审查，再扩到 100 dev + 45 hold-out。
 
+### 7.3.3 开源方案吸收结果
+
+已落地并验证：
+
+- **LlamaIndex SubQuestion 模式**：实现确定性的上下文查询计划，子问题继承人物主语。
+- **Xtriever stage report 模式**：每个问题记录生产检索、别名检索、候选数和降级状态。
+- **LightRAG Gleaning 模式**：现有 `KnowledgeEventCoveragePolicy` + 尾部定向补抽已经覆盖其主要思路，不重复实现。
+
+首轮结果：
+
+- baseline 结果保持不变。
+- pilot 的 decomposedConditions 仍为 2/7。
+- 查询计划没有产生可测增益。
+- 因此查询计划只保留在评测中，不进入生产。
+- Xtriever 式 trace 保留，用于定位阶段损失。
+
+这条结果验证了一个原则：
+
+> 开源结构可以借用，但必须以现有六书数据和 pilot 结果作为准入门槛。
+
 不增加：
 
 - 条件权重。

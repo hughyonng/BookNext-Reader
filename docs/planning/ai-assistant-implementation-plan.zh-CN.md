@@ -1,7 +1,7 @@
 # BookNext AI 助手改造计划 v2.1
 
 > 日期：2026-12-12
-> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2 已完成；下一步 P1-A3
+> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3 已完成；下一步 P1-B
 > 根包：`com.booknext.app`
 > 目标：把 AI 助手做成“以读书伙伴为核心、带受控执行能力的本地优先 App Agent”
 
@@ -881,11 +881,12 @@ BookNext 可以独立实现同样语义，不引入该库。
 
 ### P1-A3：界面与 JSON 持久化
 
+状态：**已完成（2026-12-12）**。提交：`a66aa8a feat(ai): connect assistant chat and hide tool diagnostics`。
+
 新建：
 
 ```text
 ai/ChatToolTimeline.kt
-ui/ai/ToolTimelineCards.kt
 ```
 
 修改：
@@ -898,11 +899,26 @@ ui/ai/AiChatScreen.kt
 
 功能：
 
-- 工具调用卡、结果卡、错误卡、候选点选卡。
-- 确认卡显示工具名、目标和变更前后值。
+- 工具调用、结果和错误只写入本地聊天 JSON 供排障，不在普通聊天界面展示。
+- 只有必须由用户决策时才临时显示确认卡或候选卡，操作结束后不留在聊天流里。
+- 确认卡显示操作目标和变更前后值，不展示内部工具名或调试信息。
 - 进程重建后按 `callId` 恢复。
 - 旧 JSON 可读。
 - 会话污染状态可恢复。
+
+完成结果：
+
+- 主页助手的纯文本消息接入 `AppAgentRunner`；带附件消息继续走原通用聊天，不改变多模态链路。
+- 工具调用、结果、拒绝、确认状态和候选书目写入聊天 JSON，旧 JSON 缺少新字段时按空值兼容。
+- 会话最多到过的出境级别随 `SavedChat` 持久化，重新打开历史后恢复会话污染状态。
+- 工具时间线不在普通聊天页面展示；聊天页只保留用户问题、最终回答、错误和必要操作入口，调试数据仍可从本地 JSON 读取。
+- `app.openBookByTitle` 支持按书名/作者一次完成查找和打开；真实 ID 打开前会校验书籍存在。
+- 原生工具名映射为 OpenAI 兼容的安全名称，再映射回应用内部工具名。
+- 相同工具/参数和本轮重复书籍导航会被静默抑制，不进入聊天时间线。
+- 当前 AI 来源、服务商 ID、模型和引擎显示名进入会话快照，避免把当前聊天模型与本书知识库模型混淆。
+- 最终回答被约束为只描述本轮问题和本轮工具结果。
+- 完整 JVM 单测 963 项通过；AndroidTest 源码编译、Debug APK 构建通过。
+- `3.0.384` 真机覆盖安装、历史对话恢复和工具信息隐藏验证通过，无 `FATAL EXCEPTION`。
 
 ### P1-B：主助手问书
 
@@ -978,6 +994,8 @@ KnowledgePassageSearchService.searchKnowledgeOnly(...)
 - 小工具面动态裁剪。
 - FunctionGemma 中文评测只在 Gemma 4 不达标时启动。
 - sherpa-onnx 离线语音输入评估。
+- 当前语音按钮使用 Android `RecognizerIntent`，在不少手机上实际落到谷歌语音，离线或网络受限时不可用。
+- 后续增加离线语音输入，优先评估 sherpa-onnx + 中文 SenseVoice/Paraformer，并保留系统语音作为可选回退。
 
 ### P4：主动性与系统能力
 

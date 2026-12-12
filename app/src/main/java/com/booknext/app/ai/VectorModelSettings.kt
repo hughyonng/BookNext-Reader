@@ -127,7 +127,8 @@ class VectorSettings @Inject constructor(
 
     /** 向量索引身份必须包含上下文和分块算法；任一改变后旧向量自动失效。 */
     fun fingerprint(model: VectorModelOption): String {
-        val base = "${model.id}@ctx${contextTokensFor(model)}@embedv${KnowledgeEmbeddingChunker.VERSION}"
+        val base = "${model.id}@ctx${contextTokensFor(model)}" +
+            "@embedv${KnowledgeEmbeddingChunker.VERSION}"
         return if (model.documentPrefix.isBlank()) {
             base
         } else {

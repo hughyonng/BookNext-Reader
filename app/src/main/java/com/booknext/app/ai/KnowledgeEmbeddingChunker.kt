@@ -32,7 +32,7 @@ object KnowledgeEmbeddingChunker {
         val tokenCount: Int,
     )
 
-    private data class Unit(val start: Int, val end: Int)
+    internal data class Unit(val start: Int, val end: Int)
 
     private const val HARD_SENTENCE_END = "。！？!?；;…\n"
 
@@ -77,7 +77,7 @@ object KnowledgeEmbeddingChunker {
         }
     }
 
-    private fun chunk(
+    internal fun chunk(
         passage: KnowledgePassage,
         absoluteStart: Int,
         absoluteEnd: Int,
@@ -106,10 +106,11 @@ object KnowledgeEmbeddingChunker {
         )
     }
 
-    private suspend fun buildUnits(
+    internal suspend fun buildUnits(
         text: String,
         hardTokens: Int,
         countTokens: suspend (String) -> Int,
+        sentenceFirst: Boolean = false,
     ): List<Unit> {
         val out = ArrayList<Unit>()
         var cursor = 0
@@ -125,6 +126,7 @@ object KnowledgeEmbeddingChunker {
                     start = start,
                     end = end,
                     hardTokens = hardTokens,
+                    sentenceFirst = sentenceFirst,
                     countTokens = countTokens,
                     out = out,
                 )
@@ -138,10 +140,11 @@ object KnowledgeEmbeddingChunker {
         start: Int,
         end: Int,
         hardTokens: Int,
+        sentenceFirst: Boolean,
         countTokens: suspend (String) -> Int,
         out: MutableList<Unit>,
     ) {
-        if (countTokens(text.substring(start, end)) <= hardTokens) {
+        if (!sentenceFirst && countTokens(text.substring(start, end)) <= hardTokens) {
             out += Unit(start, end)
             return
         }

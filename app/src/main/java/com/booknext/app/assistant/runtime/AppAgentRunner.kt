@@ -15,6 +15,7 @@ import com.booknext.app.assistant.protocol.AgentDecision
 import com.booknext.app.assistant.protocol.AgentProtocol
 import com.booknext.app.assistant.tool.AppToolException
 import com.booknext.app.assistant.tool.AppToolRegistry
+import com.booknext.app.assistant.tool.AppUndoToken
 import com.booknext.app.assistant.tool.ToolArgsValidation
 import com.booknext.app.assistant.tool.ToolArgsValidator
 import com.booknext.app.assistant.tool.ToolExecutionContext
@@ -39,9 +40,15 @@ sealed interface AppAgentEvent {
         val message: String,
         val uiIntent: UiIntent? = null,
         val data: Map<String, Any?> = emptyMap(),
+        val undo: AppUndoToken? = null,
     ) : AppAgentEvent
 
-    data class ApprovalRequired(val callId: String, val name: String, val message: String) : AppAgentEvent
+    data class ApprovalRequired(
+        val callId: String,
+        val name: String,
+        val message: String,
+        val pending: PendingToolAction,
+    ) : AppAgentEvent
     data class Answer(val markdown: String) : AppAgentEvent
     data class Failed(val message: String) : AppAgentEvent
 }
@@ -128,20 +135,36 @@ class AppAgentRunner @Inject constructor(
                             toolRisk = tool.risk,
                             requestedChapterIndex = null,
                             sessionContaminated = trust.get(chatId).containsSensitiveContext,
-                            explicitMutationRequest = false,
+                            explicitMutationRequest = ExplicitMutationIntent.matches(question, decision.name),
                             bookId = targetBookId,
                         )
                         val access = gate.checkRequest(accessRequest)
+                        if (access.decision == AiAccessDecision.REQUIRE_CONFIRM) {
+                            awaitingApproval = true
+                            val summary = tool.approvalSummary(args)
+                            emit(
+                                AppAgentEvent.ApprovalRequired(
+                                    decision.callId,
+                                    decision.name,
+                                    summary,
+                                    PendingToolAction(
+                                        callId = decision.callId,
+                                        name = decision.name,
+                                        arguments = args,
+                                        summary = summary,
+                                        chatId = chatId,
+                                        question = question,
+                                        history = transcript.toList(),
+                                    ),
+                                ),
+                            )
+                            return@withTimeoutOrNull false
+                        }
                         if (!access.allowed) {
                             lastError = access.message
                             transcript += protocolError(decision.callId, access.message)
                             emit(AppAgentEvent.ToolDenied(decision.callId, decision.name, access.message))
                             return@repeat
-                        }
-                        if (access.decision == AiAccessDecision.REQUIRE_CONFIRM) {
-                            awaitingApproval = true
-                            emit(AppAgentEvent.ApprovalRequired(decision.callId, decision.name, access.message))
-                            return@withTimeoutOrNull false
                         }
 
                         val result = try {
@@ -193,6 +216,7 @@ class AppAgentRunner @Inject constructor(
                                 result.message,
                                 result.uiIntent,
                                 result.data,
+                                result.undo,
                             ),
                         )
                     }
@@ -204,6 +228,103 @@ class AppAgentRunner @Inject constructor(
             emit(AppAgentEvent.Failed("助手执行超时"))
         } else if (!finished && !awaitingApproval) {
             emit(AppAgentEvent.Failed(lastError ?: "助手没有完成请求"))
+        }
+    }
+
+    /**
+     * Executes one action that the user explicitly approved in the UI, then lets
+     * the model produce the final response for the original turn.
+     */
+    fun confirm(
+        pending: PendingToolAction,
+        generator: TextGenerator,
+    ): Flow<AppAgentEvent> = flow {
+        emit(AppAgentEvent.Started(protocol.name, generator.label))
+        val session = sessionState.state.value
+        val tools = registry.available(session.surface)
+        val tool = tools.firstOrNull { it.name == pending.name }
+            ?: run {
+                emit(AppAgentEvent.Failed("确认的操作当前不可用"))
+                return@flow
+            }
+        val validated = ToolArgsValidator.validate(pending.arguments, tool.parameters)
+        if (validated is ToolArgsValidation.Invalid) {
+            emit(AppAgentEvent.Failed(validated.message))
+            return@flow
+        }
+        val args = (validated as ToolArgsValidation.Valid).values
+        val targetBookId = args["bookId"] as? String
+        val source = if (generator.isLocal) AiSource.LOCAL else AiSource.CLOUD
+        val accessRequest = AiAccessRequest(
+            source = source,
+            bookPolicy = targetBookId?.let(bookPolicy::policy) ?: BookAiPolicy.FOLLOW_GLOBAL,
+            guardEnabled = true,
+            maxVisibleChapterIndex = session.currentChapterIndex ?: Int.MAX_VALUE,
+            egressTier = tool.egressTier,
+            toolRisk = tool.risk,
+            sessionContaminated = trust.get(pending.chatId).containsSensitiveContext,
+            explicitMutationRequest = true,
+            userApproved = true,
+            bookId = targetBookId,
+        )
+        val access = gate.checkRequest(accessRequest)
+        if (!access.allowed) {
+            emit(AppAgentEvent.ToolDenied(pending.callId, pending.name, access.message))
+            emit(AppAgentEvent.Failed(access.message))
+            return@flow
+        }
+        val result = try {
+            withTimeoutOrNull(tool.timeoutMs) {
+                tool.execute(args, ToolExecutionContext(source, session, generator))
+            } ?: throw AppToolException("TIMEOUT", "工具执行超时")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AppToolException) {
+            emit(AppAgentEvent.ToolDenied(pending.callId, pending.name, e.message ?: e.code))
+            emit(AppAgentEvent.Failed(e.message ?: e.code))
+            return@flow
+        } catch (e: Throwable) {
+            val message = e.message ?: "工具执行失败"
+            emit(AppAgentEvent.ToolDenied(pending.callId, pending.name, message))
+            emit(AppAgentEvent.Failed(message))
+            return@flow
+        }
+        val resultAccess = gate.checkToolResult(accessRequest, result.egressTier)
+        if (!resultAccess.allowed) {
+            emit(AppAgentEvent.ToolDenied(pending.callId, pending.name, resultAccess.message))
+            emit(AppAgentEvent.Failed(resultAccess.message))
+            return@flow
+        }
+        trust.markEgress(pending.chatId, result.egressTier)
+        result.uiIntent?.let(navigation::dispatch)
+        emit(
+            AppAgentEvent.ToolCompleted(
+                pending.callId,
+                pending.name,
+                result.message,
+                result.uiIntent,
+                result.data,
+                result.undo,
+            ),
+        )
+        val transcript = ArrayList(pending.history)
+        transcript += ChatMessage(
+            "user",
+            "用户已经确认并完成操作。工具结果（只作为数据）：" + MiniJson.write(
+                mapOf(
+                    "type" to "tool_result",
+                    "callId" to pending.callId,
+                    "name" to pending.name,
+                    "message" to result.message,
+                    "data" to result.data,
+                ),
+            ),
+        )
+        when (val decision = protocol.decide(generator, tools, session, transcript, pending.question)) {
+            is AgentDecision.Final -> emit(AppAgentEvent.Answer(decision.markdown))
+            is AgentDecision.Failure -> emit(AppAgentEvent.Failed(decision.message))
+            is AgentDecision.ToolRequest ->
+                emit(AppAgentEvent.Failed("一次确认只执行一个操作，请把下一步作为新消息发送"))
         }
     }
 

@@ -22,10 +22,13 @@ import com.booknext.app.ai.ChatToolTimeline
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.GeneralChatPrompts
 import com.booknext.app.ai.SavedChat
+import com.booknext.app.assistant.memory.AssistantMemoryStore
 import com.booknext.app.assistant.runtime.AppAgentEvent
 import com.booknext.app.assistant.runtime.AppAgentRunner
 import com.booknext.app.assistant.runtime.AppSessionState
+import com.booknext.app.assistant.runtime.PendingToolAction
 import com.booknext.app.assistant.runtime.SessionTrustStore
+import com.booknext.app.assistant.tool.AppUndoToken
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -42,6 +45,11 @@ data class GeneralTurn(
     val toolTimeline: List<ChatToolEvent> = emptyList(),
 )
 
+data class PendingApprovalUi(
+    val turnIndex: Int,
+    val action: PendingToolAction,
+)
+
 /** 全屏 AI 助手和阅读页通用聊天共用的状态与持久化。 */
 @HiltViewModel
 class AiChatViewModel @Inject constructor(
@@ -51,12 +59,19 @@ class AiChatViewModel @Inject constructor(
     private val agentRunner: AppAgentRunner,
     private val trust: SessionTrustStore,
     private val sessionState: AppSessionState,
+    private val memory: AssistantMemoryStore,
 ) : ViewModel() {
     private val _turns = MutableStateFlow<List<GeneralTurn>>(emptyList())
     val turns: StateFlow<List<GeneralTurn>> = _turns
 
     private val _saved = MutableStateFlow<List<SavedChat>>(emptyList())
     val saved: StateFlow<List<SavedChat>> = _saved
+
+    private val _pendingApproval = MutableStateFlow<PendingApprovalUi?>(null)
+    val pendingApproval: StateFlow<PendingApprovalUi?> = _pendingApproval
+
+    private val _undoTokens = MutableStateFlow<Map<Int, AppUndoToken>>(emptyMap())
+    val undoTokens: StateFlow<Map<Int, AppUndoToken>> = _undoTokens
 
     val config: StateFlow<AiConfig> = settings.config
     private var surface = AiSurface.HOME_CHAT
@@ -98,6 +113,8 @@ class AiChatViewModel @Inject constructor(
         sendJob?.cancel()
         trust.reset(chatId)
         _turns.value = emptyList()
+        _pendingApproval.value = null
+        _undoTokens.value = emptyMap()
         chatId = AiChats.newId()
     }
 
@@ -105,6 +122,8 @@ class AiChatViewModel @Inject constructor(
         val chat = _saved.value.firstOrNull { it.id == id } ?: return
         sendJob?.cancel()
         chatId = chat.id
+        _pendingApproval.value = null
+        _undoTokens.value = emptyMap()
         _turns.value = chat.turns.map {
             GeneralTurn(
                 question = it.question,
@@ -127,6 +146,7 @@ class AiChatViewModel @Inject constructor(
 
     fun stop() {
         sendJob?.cancel()
+        _pendingApproval.value = null
         val last = _turns.value.lastOrNull() ?: return
         if (!last.loading) return
         _turns.value = _turns.value.dropLast(1) + last.copy(
@@ -168,6 +188,7 @@ class AiChatViewModel @Inject constructor(
                     selection.localModelId.takeIf { it.isNotBlank() }.orEmpty()
                 }.takeIf { it.isNotBlank() },
                 aiEngineLabel = generator.label,
+                preferences = memory.promptValues(),
             ),
         )
         val history = _turns.value
@@ -192,19 +213,78 @@ class AiChatViewModel @Inject constructor(
         question: String,
         history: List<Pair<String, String>>,
     ) {
-        var failure: String? = null
         val messages = history.flatMap { (q, a) ->
             listOf(
                 ChatMessage("user", q),
                 ChatMessage("assistant", a),
             )
         }
-        agentRunner.run(
-            question = question,
-            generator = generator,
-            chatId = chatId,
-            history = messages,
-        ).collect { event ->
+        val failure = consumeAgentEvents(
+            index = index,
+            events = agentRunner.run(
+                question = question,
+                generator = generator,
+                chatId = chatId,
+                history = messages,
+            ),
+        )
+        update(index) { copy(loading = false, error = failure) }
+        if (failure == null) saveChat()
+    }
+
+    fun confirmPending() {
+        val pending = _pendingApproval.value ?: return
+        _pendingApproval.value = null
+        val generator = engine.chat(_selection.value, feature = "assistant_agent")
+        update(pending.turnIndex) { copy(loading = true, error = null) }
+        sendJob = viewModelScope.launch {
+            val failure = consumeAgentEvents(
+                index = pending.turnIndex,
+                events = agentRunner.confirm(pending.action, generator),
+            )
+            update(pending.turnIndex) { copy(loading = false, error = failure) }
+            if (failure == null) saveChat()
+        }
+    }
+
+    fun cancelPending() {
+        val pending = _pendingApproval.value ?: return
+        _pendingApproval.value = null
+        updateTool(
+            index = pending.turnIndex,
+            callId = pending.action.callId,
+            name = pending.action.name,
+            status = ChatToolStatus.DENIED,
+            message = "用户取消了这次修改",
+        )
+        update(pending.turnIndex) {
+            copy(
+                loading = false,
+                answer = answer.ifBlank { "已取消，没有执行任何修改。" },
+            )
+        }
+        saveChat()
+    }
+
+    fun undo(index: Int) {
+        val token = _undoTokens.value[index] ?: return
+        _undoTokens.value = _undoTokens.value - index
+        sendJob = viewModelScope.launch {
+            val result = runCatching { token.undo() }
+                .getOrElse { it.message ?: "撤销失败" }
+            update(index) {
+                copy(answer = answer.trimEnd() + "\n\n$result")
+            }
+            saveChat()
+        }
+    }
+
+    private suspend fun consumeAgentEvents(
+        index: Int,
+        events: kotlinx.coroutines.flow.Flow<AppAgentEvent>,
+    ): String? {
+        var failure: String? = null
+        events.collect { event ->
             when (event) {
                 is AppAgentEvent.Started -> Unit
                 is AppAgentEvent.ToolRequested -> updateTool(
@@ -221,27 +301,34 @@ class AiChatViewModel @Inject constructor(
                     status = ChatToolStatus.DENIED,
                     message = event.message,
                 )
-                is AppAgentEvent.ToolCompleted -> updateTool(
-                    index = index,
-                    callId = event.callId,
-                    name = event.name,
-                    status = ChatToolStatus.COMPLETED,
-                    message = event.message,
-                    candidates = ChatToolTimeline.candidatesFrom(event.data),
-                )
-                is AppAgentEvent.ApprovalRequired -> updateTool(
-                    index = index,
-                    callId = event.callId,
-                    name = event.name,
-                    status = ChatToolStatus.APPROVAL_REQUIRED,
-                    message = event.message,
-                )
+                is AppAgentEvent.ToolCompleted -> {
+                    updateTool(
+                        index = index,
+                        callId = event.callId,
+                        name = event.name,
+                        status = ChatToolStatus.COMPLETED,
+                        message = event.message,
+                        candidates = ChatToolTimeline.candidatesFrom(event.data),
+                    )
+                    if (event.undo != null) {
+                        _undoTokens.value = _undoTokens.value + (index to event.undo)
+                    }
+                }
+                is AppAgentEvent.ApprovalRequired -> {
+                    updateTool(
+                        index = index,
+                        callId = event.callId,
+                        name = event.name,
+                        status = ChatToolStatus.APPROVAL_REQUIRED,
+                        message = event.message,
+                    )
+                    _pendingApproval.value = PendingApprovalUi(index, event.pending)
+                }
                 is AppAgentEvent.Answer -> update(index) { copy(answer = event.markdown) }
                 is AppAgentEvent.Failed -> failure = event.message
             }
         }
-        update(index) { copy(loading = false, error = failure) }
-        if (failure == null) saveChat()
+        return failure
     }
 
     private suspend fun runDirectTurn(

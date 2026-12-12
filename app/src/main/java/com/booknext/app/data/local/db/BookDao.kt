@@ -74,6 +74,9 @@ interface BookDao {
     @Query("UPDATE books SET isFavorite = NOT isFavorite WHERE bookId = :id")
     suspend fun toggleFavorite(id: String)
 
+    @Query("UPDATE books SET isFavorite = :favorite WHERE bookId = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean)
+
     @Query("UPDATE books SET coverPath = :path, hasCover = 1, coverColor = NULL WHERE bookId = :id")
     suspend fun updateCoverPath(id: String, path: String)
 

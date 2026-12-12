@@ -42,10 +42,7 @@ class AiAccessGate @Inject constructor() {
             if (!request.explicitMutationRequest) {
                 return deny(AiAccessCode.WRITE_NOT_EXPLICIT, "用户本轮没有明确要求修改")
             }
-            if (
-                request.toolRisk == ToolRisk.BATCH_MUTATION ||
-                request.sessionContaminated
-            ) {
+            if (!request.userApproved) {
                 return AiAccessResult(
                     AiAccessDecision.REQUIRE_CONFIRM,
                     AiAccessCode.WRITE_REQUIRES_CONFIRM,

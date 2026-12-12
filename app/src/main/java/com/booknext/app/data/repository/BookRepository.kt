@@ -52,6 +52,7 @@ class BookRepository @Inject constructor(
         deleteKnowledgeIndex(bookId)
     }
     suspend fun toggleFavorite(bookId: String) = bookDao.toggleFavorite(bookId)
+    suspend fun setFavorite(bookId: String, favorite: Boolean) = bookDao.setFavorite(bookId, favorite)
     suspend fun updateCategory(bookId: String, category: String) = bookDao.updateCategory(bookId, category)
     suspend fun getByCategory(category: String): List<BookEntity> = bookDao.getByCategory(category)
     suspend fun updateCoverPath(bookId: String, path: String) = bookDao.updateCoverPath(bookId, path)

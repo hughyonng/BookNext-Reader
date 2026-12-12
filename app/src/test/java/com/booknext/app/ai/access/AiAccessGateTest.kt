@@ -59,9 +59,13 @@ class AiAccessGateTest {
         val requested = gate.checkRequest(
             request(risk = ToolRisk.SAFE_MUTATION, explicit = true),
         )
+        val approved = gate.checkRequest(
+            request(risk = ToolRisk.SAFE_MUTATION, explicit = true, approved = true),
+        )
 
         assertEquals(AiAccessCode.WRITE_NOT_EXPLICIT, notRequested.code)
-        assertTrue(requested.allowed)
+        assertEquals(AiAccessDecision.REQUIRE_CONFIRM, requested.decision)
+        assertTrue(approved.allowed)
     }
 
     @Test
@@ -97,6 +101,7 @@ class AiAccessGateTest {
         guard: Boolean = true,
         contaminated: Boolean = false,
         explicit: Boolean = false,
+        approved: Boolean = false,
     ) = AiAccessRequest(
         source = source,
         bookPolicy = policy,
@@ -107,6 +112,7 @@ class AiAccessGateTest {
         requestedChapterIndex = requestedChapter,
         sessionContaminated = contaminated,
         explicitMutationRequest = explicit,
+        userApproved = approved,
         bookId = "book",
     )
 }

@@ -161,6 +161,8 @@ fun AiChatConversation(
     emptyBody: String = "可以聊书，也可以让我帮你找书、打开书籍、查看阅读进度或知识库状态。书籍内容仍按防剧透与授权规则处理。",
 ) {
     val turns by vm.turns.collectAsState()
+    val pendingApproval by vm.pendingApproval.collectAsState()
+    val undoTokens by vm.undoTokens.collectAsState()
     val listState = rememberLazyListState()
     var input by remember { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
@@ -248,7 +250,7 @@ fun AiChatConversation(
                     },
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                itemsIndexed(turns) { _, turn ->
+                itemsIndexed(turns) { turnIndex, turn ->
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
                             shape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp),
@@ -276,6 +278,11 @@ fun AiChatConversation(
                                             clipboard.setText(AnnotatedString(turn.answer))
                                             Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()
                                         }) { Icon(Icons.Default.ContentCopy, "复制回答", modifier = Modifier.size(18.dp)) }
+                                        undoTokens[turnIndex]?.let { undo ->
+                                            TextButton(onClick = { vm.undo(turnIndex) }) {
+                                                Text(undo.label)
+                                            }
+                                        }
                                         Text(
                                             turn.engine,
                                             style = MaterialTheme.typography.labelSmall,
@@ -381,6 +388,23 @@ fun AiChatConversation(
         FullscreenAnswerDialog(
             turn = latest,
             onClose = { fullscreen = false },
+        )
+    }
+    pendingApproval?.let { pending ->
+        AlertDialog(
+            onDismissRequest = vm::cancelPending,
+            title = { Text("需要确认") },
+            text = { Text(pending.action.summary) },
+            confirmButton = {
+                TextButton(onClick = vm::confirmPending) {
+                    Text("确认执行")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::cancelPending) {
+                    Text("取消")
+                }
+            },
         )
     }
 }

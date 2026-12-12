@@ -5,6 +5,9 @@ import com.booknext.app.assistant.tools.KnowledgeStatusTools
 import com.booknext.app.assistant.tools.LibraryTools
 import com.booknext.app.assistant.tools.NavigationTools
 import com.booknext.app.assistant.tools.BookQaTools
+import com.booknext.app.assistant.tools.LibraryWriteTools
+import com.booknext.app.assistant.tools.MemoryTools
+import com.booknext.app.assistant.tools.ReaderStyleTools
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,12 +21,18 @@ class AppToolRegistry private constructor(
         navigation: NavigationTools,
         knowledge: KnowledgeStatusTools,
         bookQa: BookQaTools,
+        libraryWrite: LibraryWriteTools,
+        readerStyle: ReaderStyleTools,
+        memory: MemoryTools,
     ) : this(
         definitionsOf(
             library.definitions +
                 navigation.definitions +
                 knowledge.definitions +
-                bookQa.definitions,
+                bookQa.definitions +
+                libraryWrite.definitions +
+                readerStyle.definitions +
+                memory.definitions,
         ),
     )
 

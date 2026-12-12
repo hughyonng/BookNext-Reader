@@ -31,6 +31,7 @@ data class AppSessionSnapshot(
     val aiProviderId: String? = null,
     val aiModel: String? = null,
     val aiEngineLabel: String? = null,
+    val preferences: Map<String, String> = emptyMap(),
 ) {
     fun promptValue(): Map<String, Any?> = buildMap {
         put("surface", surface.name)
@@ -45,6 +46,7 @@ data class AppSessionSnapshot(
         aiProviderId?.let { put("aiProviderId", it) }
         aiModel?.let { put("aiModel", it) }
         aiEngineLabel?.let { put("aiEngineLabel", it) }
+        if (preferences.isNotEmpty()) put("preferences", preferences)
     }
 }
 

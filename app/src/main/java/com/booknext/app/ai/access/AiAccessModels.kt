@@ -46,6 +46,7 @@ data class AiAccessRequest(
     val requestedChapterIndex: Int? = null,
     val sessionContaminated: Boolean = false,
     val explicitMutationRequest: Boolean = false,
+    val userApproved: Boolean = false,
     val bookId: String? = null,
 )
 

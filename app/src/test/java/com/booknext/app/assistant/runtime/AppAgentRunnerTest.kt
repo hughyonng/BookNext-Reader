@@ -16,6 +16,7 @@ import com.booknext.app.assistant.tool.AppToolDefinition
 import com.booknext.app.assistant.tool.AppToolException
 import com.booknext.app.assistant.tool.AppToolRegistry
 import com.booknext.app.assistant.tool.AppToolResult
+import com.booknext.app.assistant.tool.AppUndoToken
 import com.booknext.app.assistant.tool.ToolParameterSpec
 import com.booknext.app.assistant.tool.ToolValueType
 import kotlinx.coroutines.flow.Flow
@@ -190,25 +191,81 @@ class AppAgentRunnerTest {
         assertEquals("这本书还没有阅读进度", (events.last() as AppAgentEvent.Failed).message)
     }
 
+    @Test
+    fun safeMutationWaitsForConfirmationThenExecutesAndOffersUndo() = runBlocking {
+        var executed = 0
+        var undone = 0
+        val tool = AppToolDefinition(
+            name = "app.setReaderStyle",
+            description = "style",
+            parameters = emptyList(),
+            risk = ToolRisk.SAFE_MUTATION,
+            egressTier = EgressTier.T0,
+            approvalSummary = { "是否把字号调大？" },
+        ) { _, _ ->
+            executed++
+            AppToolResult(
+                message = "已调大字号",
+                egressTier = EgressTier.T0,
+                changedState = true,
+                undo = AppUndoToken("u1", "撤销字号修改") {
+                    undone++
+                    "已恢复字号"
+                },
+            )
+        }
+        val protocol = FakeProtocol(
+            listOf(
+                AgentDecision.ToolRequest("c1", "app.setReaderStyle", emptyMap()),
+                AgentDecision.Final("字号已调整"),
+            ),
+        )
+        val agent = runner(protocol, listOf(tool))
+
+        val first = agent.run(
+            question = "把字号调大一点",
+            generator = FakeGenerator(),
+            chatId = "chat",
+        ).toList()
+        assertEquals(0, executed)
+        assertTrue("expected approval, events=$first", first.any { it is AppAgentEvent.ApprovalRequired })
+        val approval = first.filterIsInstance<AppAgentEvent.ApprovalRequired>().single()
+        assertEquals("是否把字号调大？", approval.message)
+
+        val second = agent.confirm(approval.pending, FakeGenerator()).toList()
+        assertEquals(1, executed)
+        assertEquals("字号已调整", (second.last() as AppAgentEvent.Answer).markdown)
+        val completed = second.filterIsInstance<AppAgentEvent.ToolCompleted>().single()
+        completed.undo!!.undo()
+        assertEquals(1, undone)
+    }
+
     private suspend fun run(
         decisions: List<AgentDecision>,
         tools: List<AppToolDefinition>,
         navigation: AppNavigationBus = AppNavigationBus(),
+        question: String = "test",
     ): List<AppAgentEvent> {
-        val session = AppSessionState()
-        val runner = AppAgentRunner(
-            registry = AppToolRegistry(tools),
-            protocol = FakeProtocol(decisions),
-            gate = AiAccessGate(),
-            navigation = navigation,
-            sessionState = session,
-            trust = SessionTrustStore(),
-            bookPolicy = object : BookPolicySource {
-                override fun policy(bookId: String): BookAiPolicy = BookAiPolicy.FOLLOW_GLOBAL
-            },
-        )
-        return runner.run("test", FakeGenerator(), "chat").toList()
+        return runner(FakeProtocol(decisions), tools, navigation)
+            .run(question, FakeGenerator(), "chat")
+            .toList()
     }
+
+    private fun runner(
+        protocol: AgentProtocol,
+        tools: List<AppToolDefinition>,
+        navigation: AppNavigationBus = AppNavigationBus(),
+    ): AppAgentRunner = AppAgentRunner(
+        registry = AppToolRegistry(tools),
+        protocol = protocol,
+        gate = AiAccessGate(),
+        navigation = navigation,
+        sessionState = AppSessionState(),
+        trust = SessionTrustStore(),
+        bookPolicy = object : BookPolicySource {
+            override fun policy(bookId: String): BookAiPolicy = BookAiPolicy.FOLLOW_GLOBAL
+        },
+    )
 
     private class FakeProtocol(
         decisions: List<AgentDecision>,

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -124,7 +125,7 @@ class GatewayGenerator(
     private val feature: String,
     private val bookKey: String,
     private val firstChunkTimeoutMs: Long = 10_000L,
-) : TextGenerator {
+) : TextGenerator, ToolCallingGenerator {
     override val label: String get() = inner.label
     override val cacheTag: String get() = inner.cacheTag
     override val isLocal: Boolean get() = inner.isLocal
@@ -134,6 +135,12 @@ class GatewayGenerator(
     override val knowledgeBatchSize: Int get() = inner.knowledgeBatchSize
     override val knowledgeConcurrency: Int get() = inner.knowledgeConcurrency
     override val knowledgeOutputTokensPerChapter: Int get() = inner.knowledgeOutputTokensPerChapter
+
+    private val toolInner: ToolCallingGenerator?
+        get() = (inner as? ToolCallingGenerator)?.takeIf { it.supportsToolCalling }
+
+    override val supportsToolCalling: Boolean get() = toolInner != null
+    override val toolTargetKey: String? get() = toolInner?.toolTargetKey
 
     override suspend fun complete(
         messages: List<ChatMessage>,
@@ -203,6 +210,53 @@ class GatewayGenerator(
                 continue
             }
             break
+        }
+    }
+
+    override fun streamWithTools(
+        messages: List<ChatMessage>,
+        tools: List<AiToolSpec>,
+        maxTokens: Int?,
+        temperature: Double?,
+    ): Flow<AiToolStreamChunk> {
+        val delegate = toolInner
+            ?: return flowOf(
+                AiToolStreamChunk.Failed(
+                    "当前模型或请求包装层不支持原生工具调用",
+                    unsupported = true,
+                ),
+            )
+        return channelFlow {
+            val record = RequestLog.start(feature, bookKey, inner.label, inner.cacheTag)
+            var gotText = false
+            try {
+                delegate.streamWithTools(messages, tools, maxTokens, temperature).collect { chunk ->
+                    when (chunk) {
+                        is AiToolStreamChunk.Text -> {
+                            if (!gotText) {
+                                gotText = true
+                                RequestLog.markFirstText(record)
+                            }
+                            send(chunk)
+                        }
+                        is AiToolStreamChunk.Completed -> {
+                            RequestLog.finish(record, "done", gotText = gotText)
+                            send(chunk)
+                        }
+                        is AiToolStreamChunk.Failed -> {
+                            RequestLog.finish(record, "failed", chunk.message, gotText)
+                            send(chunk)
+                        }
+                        is AiToolStreamChunk.Delta -> send(chunk)
+                    }
+                }
+            } catch (e: CancellationException) {
+                RequestLog.finish(record, "cancelled", gotText = gotText)
+                throw e
+            } catch (e: Throwable) {
+                RequestLog.finish(record, "failed", e.message, gotText)
+                throw e
+            }
         }
     }
 }

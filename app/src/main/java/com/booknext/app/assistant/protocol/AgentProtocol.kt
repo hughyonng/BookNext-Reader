@@ -4,6 +4,11 @@ import com.booknext.app.ai.ChatMessage
 import com.booknext.app.ai.TextGenerator
 import com.booknext.app.assistant.runtime.AppSessionSnapshot
 import com.booknext.app.assistant.tool.AppToolDefinition
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
 
 sealed interface AgentDecision {
     data class Final(val markdown: String) : AgentDecision
@@ -27,4 +32,14 @@ interface AgentProtocol {
         history: List<ChatMessage>,
         question: String,
     ): AgentDecision
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class AgentProtocolModule {
+    @Binds
+    @Singleton
+    abstract fun bindAgentProtocol(
+        protocol: NativeToolCallAgentProtocol,
+    ): AgentProtocol
 }

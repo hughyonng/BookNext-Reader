@@ -61,7 +61,7 @@ class CloudGenerator(
     override val label: String,
     override val cacheTag: String,
     private val knowledgeTuning: KnowledgeTuning = KnowledgeTuning.defaultsFor(provider),
-) : TextGenerator {
+) : TextGenerator, ToolCallingGenerator {
     override val inputCharLimit: Int get() = knowledgeTuning.inputCharLimit
     override val outputTokenLimit: Int get() = knowledgeTuning.outputTokenLimit
     override val knowledgeBlockChapters: Int get() = knowledgeTuning.blockChapters
@@ -71,6 +71,18 @@ class CloudGenerator(
 
     override fun stream(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Flow<AiChunk> =
         client.stream(target, messages, maxTokens, temperature)
+
+    override val supportsToolCalling: Boolean = true
+    override val toolTargetKey: String =
+        "${provider.id}|${target.baseUrl}|${target.model}|native-tools-v1"
+
+    override fun streamWithTools(
+        messages: List<ChatMessage>,
+        tools: List<AiToolSpec>,
+        maxTokens: Int?,
+        temperature: Double?,
+    ): Flow<AiToolStreamChunk> =
+        client.streamWithTools(target, messages, tools, maxTokens, temperature)
 
     override suspend fun complete(messages: List<ChatMessage>, maxTokens: Int?, temperature: Double?): Result<String> =
         try {

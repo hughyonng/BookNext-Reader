@@ -210,7 +210,7 @@ class AiClient @Inject constructor(base: OkHttpClient) {
 
     fun requestBody(
         model: String, messages: List<ChatMessage>, stream: Boolean, maxTokens: Int? = null, temperature: Double = 0.4,
-        thinkingBody: String = "",
+        thinkingBody: String = "", tools: List<AiToolSpec>? = null,
     ): String {
         val m = LinkedHashMap<String, Any?>()
         m["model"] = model
@@ -238,6 +238,20 @@ class AiClient @Inject constructor(base: OkHttpClient) {
         m["stream"] = stream
         m["temperature"] = temperature
         if (maxTokens != null) m["max_tokens"] = maxTokens
+        if (!tools.isNullOrEmpty()) {
+            m["tools"] = tools.map { tool ->
+                mapOf(
+                    "type" to "function",
+                    "function" to mapOf(
+                        "name" to tool.name,
+                        "description" to tool.description,
+                        "parameters" to tool.parameters,
+                    ),
+                )
+            }
+            m["tool_choice"] = "auto"
+            m["parallel_tool_calls"] = false
+        }
         AiThinkingBody.parse(thinkingBody).forEach { (key, value) -> m[key] = value }
         return MiniJson.write(m)
     }
@@ -338,6 +352,138 @@ class AiClient @Inject constructor(base: OkHttpClient) {
             if (!call.isCanceled()) trySend(AiChunk.Failed(AiErrors.fromException(e), false))
           }
           close()
+        }
+        awaitClose { call.cancel() }
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * Native OpenAI-compatible function calling.
+     *
+     * Tool-call deltas are assembled until a complete response or finish reason arrives.
+     * The caller must not execute a tool before receiving [AiToolStreamChunk.Completed].
+     */
+    fun streamWithTools(
+        t: Target,
+        messages: List<ChatMessage>,
+        tools: List<AiToolSpec>,
+        maxTokens: Int? = null,
+        temperature: Double? = null,
+    ): Flow<AiToolStreamChunk> = callbackFlow {
+        val trace = currentCoroutineContext()[KnowledgeCallTrace]
+        val call: Call? = try {
+            if (t.model.isBlank()) throw AiException("还没有填模型名")
+            if (tools.isEmpty()) throw AiException("没有可用的工具")
+            client.newCall(
+                request(
+                    t,
+                    "/chat/completions",
+                    requestBody(
+                        t.model,
+                        messages,
+                        true,
+                        maxTokens,
+                        temperature = temperature ?: 0.4,
+                        thinkingBody = t.thinkingBody,
+                        tools = tools,
+                    ),
+                ),
+            )
+        } catch (e: Throwable) {
+            trySend(AiToolStreamChunk.Failed(AiErrors.fromException(e)))
+            null
+        }
+        if (call == null) {
+            close()
+            awaitClose { }
+            return@callbackFlow
+        }
+
+        launch(Dispatchers.IO) {
+            try {
+                val response = call.execute()
+                response.use { r ->
+                    if (!r.isSuccessful) {
+                        val body = r.body?.string() ?: ""
+                        trace?.let { KnowledgeCallLogger.transport(it, r.code, null, null, null) }
+                        trySend(
+                            AiToolStreamChunk.Failed(
+                                message = AiErrors.fromHttp(r.code, body),
+                                unsupported = ToolCallSupport.isUnsupportedResponse(r.code, body),
+                            ),
+                        )
+                        return@use
+                    }
+
+                    val src = r.body?.source() ?: throw AiException("服务没有返回内容")
+                    val contentType = r.header("Content-Type") ?: ""
+                    if (contentType.contains("application/json")) {
+                        val all = src.readUtf8()
+                        val root = MiniJson.parseOrNull(all)
+                        val finishReason = MiniJson.str(MiniJson.path(root, "choices", 0, "finish_reason"))
+                        val promptTokens = (MiniJson.path(root, "usage", "prompt_tokens") as? Number)?.toInt()
+                        val completionTokens = (MiniJson.path(root, "usage", "completion_tokens") as? Number)?.toInt()
+                        trace?.let {
+                            KnowledgeCallLogger.transport(
+                                it,
+                                r.code,
+                                promptTokens,
+                                completionTokens,
+                                finishReason,
+                            )
+                        }
+                        if (root == null) {
+                            trySend(AiToolStreamChunk.Failed("服务返回的 JSON 不完整"))
+                        } else if (MiniJson.path(root, "error") != null) {
+                            trySend(
+                                AiToolStreamChunk.Failed(
+                                    "服务返回错误：" + AiErrors.extractMessage(all),
+                                    unsupported = ToolCallSupport.isUnsupportedResponse(r.code, all),
+                                ),
+                            )
+                        } else {
+                            trySend(AiToolStreamChunk.Completed(OpenAiToolCallParser.response(root)))
+                        }
+                        return@use
+                    }
+
+                    trace?.let { KnowledgeCallLogger.transport(it, r.code, null, null, null) }
+                    val parser = ToolCallingSseParser()
+                    var ended = false
+                    while (!ended) {
+                        val line = try {
+                            src.readUtf8Line()
+                        } catch (e: IOException) {
+                            if (call.isCanceled()) null else {
+                                trySend(parser.close())
+                                ended = true
+                                null
+                            }
+                        } ?: break
+                        val chunks = parser.feed(line)
+                        chunks.forEach { chunk ->
+                            trySend(chunk)
+                            if (chunk is AiToolStreamChunk.Completed || chunk is AiToolStreamChunk.Failed) {
+                                ended = true
+                            }
+                        }
+                    }
+                    if (!ended) trySend(parser.close())
+                    trace?.let {
+                        KnowledgeCallLogger.transport(
+                            it,
+                            r.code,
+                            parser.promptTokens,
+                            parser.completionTokens,
+                            parser.finishReason,
+                        )
+                    }
+                }
+            } catch (e: Throwable) {
+                if (!call.isCanceled()) {
+                    trySend(AiToolStreamChunk.Failed(AiErrors.fromException(e)))
+                }
+            }
+            close()
         }
         awaitClose { call.cancel() }
     }.flowOn(Dispatchers.IO)

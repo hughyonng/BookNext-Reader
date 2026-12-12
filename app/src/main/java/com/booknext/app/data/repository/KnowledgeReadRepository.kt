@@ -5,6 +5,9 @@ import com.booknext.app.ai.SpoilerGuard
 import com.booknext.app.data.local.db.CanonicalEntityEntity
 import com.booknext.app.data.local.db.ChapterEntityMentionEntity
 import com.booknext.app.data.local.db.EntityAliasEntity
+import com.booknext.app.data.local.db.EntityAttributeDao
+import com.booknext.app.data.local.db.EntityAttributeKey
+import com.booknext.app.data.local.db.EntityQualityStatus
 import com.booknext.app.data.local.db.EntitySuspectedLinkEntity
 import com.booknext.app.data.local.db.EventParticipantEntity
 import com.booknext.app.data.local.db.EventSourceEntity
@@ -31,6 +34,7 @@ data class KnowledgeSnapshot(
     val eventSources: List<EventSourceEntity>,
     val suspectedLinks: List<EntitySuspectedLinkEntity>,
     val blocks: List<KnowledgeBlockEntity>,
+    val filteredItems: Int,
 )
 
 /**
@@ -41,6 +45,7 @@ class KnowledgeReadRepository @Inject constructor(
     private val entityDao: KnowledgeEntityGraphDao,
     private val eventDao: KnowledgeEventGraphDao,
     private val dependencyDao: KnowledgeDependencyDao,
+    private val entityAttributeDao: EntityAttributeDao,
 ) {
     suspend fun snapshot(scope: KnowledgeAccessScope): KnowledgeSnapshot {
         val maxChapter = if (scope.guardEnabled) scope.maxVisibleChapterIndex else Int.MAX_VALUE
@@ -80,6 +85,11 @@ class KnowledgeReadRepository @Inject constructor(
         val sources = if (eventIds.isEmpty()) emptyList() else eventDao.sourcesFor(eventIds)
         val suspected = entityDao.suspectedVisibleAt(scope.bookId, maxChapter)
         val blocks = dependencyDao.blocksVisibleAt(scope.bookId, maxChapter)
+        val filteredItems = entityAttributeDao.countByValue(
+            scope.bookId,
+            EntityAttributeKey.QUALITY_STATUS,
+            EntityQualityStatus.FILTERED_QUALITY,
+        )
         return KnowledgeSnapshot(
             scope = scope,
             entities = entities,
@@ -92,6 +102,7 @@ class KnowledgeReadRepository @Inject constructor(
             eventSources = sources,
             suspectedLinks = suspected,
             blocks = blocks,
+            filteredItems = filteredItems,
         )
     }
 

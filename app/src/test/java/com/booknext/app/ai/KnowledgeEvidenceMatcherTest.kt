@@ -22,6 +22,25 @@ class KnowledgeEvidenceMatcherTest {
     }
 
     @Test
+    fun nearVerbatimEventEvidenceIsAlignedBackToContiguousSource() {
+        val source = "四姑娘听到这里，霍地站起身来，脸色煞白，撇过脸去。她随后走出小屋。"
+        val match = KnowledgeEvidenceMatcher.verifyEventEvidence(
+            source,
+            "四姑娘霍地站起身来，脸色煞白，撇过脸去",
+        )
+        assertTrue(match.found)
+        assertTrue(match.approximate)
+        assertEquals("四姑娘听到这里，霍地站起身来，脸色煞白，撇过脸去", match.originalQuote)
+    }
+
+    @Test
+    fun approximateEventEvidenceRejectsDifferentNarrativeClaim() {
+        val source = "林风拜入青云宗，成为外门弟子。"
+        val match = KnowledgeEvidenceMatcher.verifyEventEvidence(source, "林风成为宗门掌门")
+        assertFalse(match.found)
+    }
+
+    @Test
     fun entityNameLocatorUsesNameAndSentence() {
         val source = "前文。林风拜入青云宗，成为外门弟子。后文。"
         val match = KnowledgeEvidenceMatcher.locateName(source, "林风")

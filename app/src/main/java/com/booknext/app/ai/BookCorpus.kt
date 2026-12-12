@@ -121,6 +121,27 @@ object BookCorpus {
 
     /** 去掉 HTML 标签后剩下的实体（&nbsp; &#8220; 等）还原成字符，合并空白 */
     fun cleanText(raw: String): String {
+        return decodeEntities(raw).replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * 知识库正文专用：保留自然段分隔，只合并段内水平空白。
+     *
+     * 阅读器原来使用的 [cleanText] 会把换行全部压成空格，导致章节结构消失；
+     * 知识 passage 分块因此无法识别自然段。这里保留单个换行作为原子段边界，
+     * 连续空行最多保留一个，避免把整章当成一个超长段落。
+     */
+    fun cleanTextPreservingParagraphs(raw: String): String {
+        var t = decodeEntities(raw)
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        t = t.replace(Regex("[\\t\\u000B\\f\\u00A0 ]+"), " ")
+        t = t.replace(Regex(" *\\n *"), "\n")
+        t = t.replace(Regex("\\n{3,}"), "\n\n")
+        return t.trim()
+    }
+
+    private fun decodeEntities(raw: String): String {
         var t = raw
         for ((k, v) in ENTITIES) t = t.replace(k, v)
         t = Regex("&#(x?[0-9a-fA-F]+);").replace(t) { m ->
@@ -128,7 +149,7 @@ object BookCorpus {
             val code = if (s.startsWith("x") || s.startsWith("X")) s.substring(1).toIntOrNull(16) else s.toIntOrNull()
             if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else ""
         }
-        return t.replace(Regex("\\s+"), " ").trim()
+        return t
     }
 
     /** 把每一章切成约 [size] 字的小段，尽量在句末断开 */

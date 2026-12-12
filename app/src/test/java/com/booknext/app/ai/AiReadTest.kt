@@ -42,6 +42,15 @@ class BookCorpusTest {
         assertEquals("", BookCorpus.cleanText("   "))
     }
 
+    @Test fun knowledgeTextKeepsParagraphBoundaries() {
+        assertEquals(
+            "第一段 & 说明\n\n第二段 “引文”",
+            BookCorpus.cleanTextPreservingParagraphs(
+                "  第一段 &amp;   说明 \r\n\r\n\r\n 第二段 &ldquo;引文&rdquo;  ",
+            ),
+        )
+    }
+
     @Test fun splitKeepsAllTextAndBreaksAtSentenceEnd() {
         val text = "一二三四五六七八九。".repeat(100)
         val ps = BookCorpus.split(listOf(BookChapter(0, "", text)), 360)

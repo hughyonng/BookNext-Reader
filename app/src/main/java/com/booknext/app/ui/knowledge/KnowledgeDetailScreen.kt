@@ -28,6 +28,8 @@ import com.booknext.app.ai.KnowledgeBuildMode
 import com.booknext.app.ai.KnowledgeBuildPhase
 import com.booknext.app.ai.KnowledgeLiveStatus
 import com.booknext.app.ai.KnowledgeProgressFormat
+import com.booknext.app.ai.KnowledgeVectorIndexAvailability
+import com.booknext.app.ai.KnowledgeVectorIndexProgress
 import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.data.local.db.KnowledgePauseReason
 import com.booknext.app.data.local.db.KnowledgeRunEventEntity
@@ -64,6 +66,8 @@ fun KnowledgeDetailScreen(
     val quality by vm.quality.collectAsState()
     val selection by vm.selection.collectAsState()
     val mode by vm.mode.collectAsState()
+    val vectorAvailability by vm.vectorAvailability.collectAsState()
+    val vectorProgress by vm.vectorProgress.collectAsState()
     val events by vm.events.collectAsState()
     val live by KnowledgeLiveStatus.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(KnowledgeDetailTab.OVERVIEW) }
@@ -140,6 +144,9 @@ fun KnowledgeDetailScreen(
                         ),
                         currentIndex = currentIndex,
                         failedChapters = buildState?.failedChapters ?: 0,
+                        sourceMissingChapters = buildState?.sourceMissingChapters ?: 0,
+                        truncatedAttempts = quality.truncatedAttempts,
+                        noParticipantEvents = quality.noParticipantEvents,
                         currentMode = memory?.buildMode ?: mode,
                         activeModel = buildState?.activeModel ?: memory?.activeModel.orEmpty(),
                         pauseReason = buildState?.pauseReason,
@@ -148,6 +155,10 @@ fun KnowledgeDetailScreen(
                         completedBlocks = completedBlocks,
                         staleBlocks = staleBlocks,
                         canBuild = chapters.isNotEmpty(),
+                        vectorAvailability = vectorAvailability,
+                        vectorProgress = vectorProgress[bookId],
+                        onBuildVector = vm::buildVectorIndex,
+                        onCancelVector = vm::cancelVectorIndex,
                         onToggle = {
                             if (running) {
                                 vm.pause()
@@ -239,6 +250,9 @@ private fun OverviewTab(
     status: String,
     currentIndex: Int,
     failedChapters: Int,
+    sourceMissingChapters: Int,
+    truncatedAttempts: Int,
+    noParticipantEvents: Int,
     currentMode: KnowledgeBuildMode,
     activeModel: String,
     pauseReason: String?,
@@ -247,6 +261,10 @@ private fun OverviewTab(
     completedBlocks: Int,
     staleBlocks: Int,
     canBuild: Boolean,
+    vectorAvailability: KnowledgeVectorIndexAvailability,
+    vectorProgress: KnowledgeVectorIndexProgress?,
+    onBuildVector: () -> Unit,
+    onCancelVector: () -> Unit,
     onToggle: () -> Unit,
 ) {
     Column(
@@ -267,6 +285,9 @@ private fun OverviewTab(
                     buildString {
                         append(status)
                         if (failedChapters > 0) append(" · $failedChapters 章未完成")
+                        if (sourceMissingChapters > 0) append(" · $sourceMissingChapters 章源缺失")
+                        if (truncatedAttempts > 0) append(" · $truncatedAttempts 次截断")
+                        if (noParticipantEvents > 0) append(" · $noParticipantEvents 个事件缺参与者")
                         append(" · 知识块 $completedBlocks 完成")
                         append(" · $staleBlocks 待复核")
                     },
@@ -314,6 +335,15 @@ private fun OverviewTab(
                 }
             }
         }
+
+        KnowledgeVectorIndexCard(
+            availability = vectorAvailability,
+            progress = vectorProgress,
+            knowledgeRunning = running,
+            canBuild = canBuild,
+            onBuild = onBuildVector,
+            onCancel = onCancelVector,
+        )
     }
 }
 
@@ -410,10 +440,36 @@ private fun CorrectionTab(
             QualityStat("势力", quality.factions, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QualityStat("物品", quality.items, Modifier.weight(1f))
+            QualityStat("保留物品", quality.items, Modifier.weight(1f))
+            QualityStat("过滤候选", quality.filteredItems, Modifier.weight(1f))
             QualityStat("事件", quality.events, Modifier.weight(1f))
-            QualityStat("疑似", quality.suspected, Modifier.weight(1f))
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("别名", quality.aliases, Modifier.weight(1f))
+            QualityStat("疑似", quality.suspected, Modifier.weight(2f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("未完成章节", quality.failedChapters, Modifier.weight(1f))
+            QualityStat("源缺失", quality.sourceMissingChapters, Modifier.weight(1f))
+            QualityStat("非正文", quality.nonBodyChapters, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("无参与者事件", quality.noParticipantEvents, Modifier.weight(1f))
+            QualityStat("待确认零事件", quality.zeroEventChapters, Modifier.weight(1f))
+            QualityStat("截断调用", quality.truncatedAttempts, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QualityStat("部分结果", quality.partialAttempts, Modifier.weight(1f))
+            QualityStat("无效尝试", quality.invalidAttempts, Modifier.weight(1f))
+            Spacer(Modifier.weight(1f))
+        }
+        Text(
+            "过滤候选只保留分类、原因和原文依据供审计，不进入书籍问答或默认知识列表。"
+                + "源缺失、截断、部分结果和无参与者事件需要结合章节与 evidence 继续核对，"
+                + "不能只看“已完成章节数”判断质量。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Button(onClick = onOpenReview, modifier = Modifier.fillMaxWidth()) {
             Text("打开人物与知识纠错")
         }

@@ -69,7 +69,7 @@ data class KnowledgeEventEntity(
     tableName = "event_participants",
     indices = [
         Index("eventId"),
-        Index(value = ["eventId", "entityId"]),
+        Index(value = ["eventId", "entityId"], unique = true),
     ],
 )
 data class EventParticipantEntity(
@@ -78,6 +78,8 @@ data class EventParticipantEntity(
     val entityId: String,
     val role: String = "",
     val evidenceId: String? = null,
+    val confidence: String = KnowledgeConfidence.HIGH.name,
+    val resolutionMethod: String = "legacy",
 )
 
 @Entity(
@@ -134,7 +136,8 @@ object KnowledgeEventGraphSchema {
             "PRIMARY KEY(`eventId`))",
         "CREATE TABLE IF NOT EXISTS `event_participants` (" +
             "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `eventId` TEXT NOT NULL, `entityId` TEXT NOT NULL, " +
-            "`role` TEXT NOT NULL, `evidenceId` TEXT)",
+            "`role` TEXT NOT NULL, `evidenceId` TEXT, `confidence` TEXT NOT NULL DEFAULT 'HIGH', " +
+            "`resolutionMethod` TEXT NOT NULL DEFAULT 'legacy')",
         "CREATE TABLE IF NOT EXISTS `event_sources` (" +
             "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `eventId` TEXT NOT NULL, `bookId` TEXT NOT NULL, " +
             "`evidenceId` TEXT NOT NULL, `stableChapterId` TEXT NOT NULL, `chapterIndex` INTEGER NOT NULL, `sequence` INTEGER NOT NULL)",
@@ -153,7 +156,7 @@ object KnowledgeEventGraphSchema {
         "CREATE INDEX IF NOT EXISTS `index_knowledge_events_bookId_eventType` ON `knowledge_events` (`bookId`, `eventType`)",
         "CREATE INDEX IF NOT EXISTS `index_knowledge_events_bookId_knowledgeRevision` ON `knowledge_events` (`bookId`, `knowledgeRevision`)",
         "CREATE INDEX IF NOT EXISTS `index_event_participants_eventId` ON `event_participants` (`eventId`)",
-        "CREATE INDEX IF NOT EXISTS `index_event_participants_eventId_entityId` ON `event_participants` (`eventId`, `entityId`)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_participants_eventId_entityId` ON `event_participants` (`eventId`, `entityId`)",
         "CREATE INDEX IF NOT EXISTS `index_event_sources_eventId` ON `event_sources` (`eventId`)",
         "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_sources_eventId_sequence` ON `event_sources` (`eventId`, `sequence`)",
         "CREATE INDEX IF NOT EXISTS `index_event_sources_bookId_chapterIndex` ON `event_sources` (`bookId`, `chapterIndex`)",
@@ -239,6 +242,9 @@ interface KnowledgeEventGraphDao {
 
     @Query("SELECT * FROM event_participants WHERE eventId IN (:eventIds)")
     suspend fun participantsFor(eventIds: List<String>): List<EventParticipantEntity>
+
+    @Query("SELECT * FROM knowledge_events WHERE eventId IN (:eventIds)")
+    suspend fun eventsFor(eventIds: List<String>): List<KnowledgeEventEntity>
 
     @Query("SELECT * FROM event_sources WHERE eventId IN (:eventIds) ORDER BY eventId, sequence")
     suspend fun sourcesFor(eventIds: List<String>): List<EventSourceEntity>

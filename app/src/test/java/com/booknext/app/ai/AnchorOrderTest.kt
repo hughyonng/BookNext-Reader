@@ -59,4 +59,10 @@ class AnchorOrderTest {
         val order = AnchorOrder.orderedIndices(50, 25)
         assertEquals(order.size, order.toSet().size)
     }
+
+    @Test fun nonContiguousChapterIndicesKeepSameAnchorPriority() {
+        val order = AnchorOrder.orderedIndexValues(listOf(0, 2, 5, 9), 5)
+        assertEquals(5, order.first())
+        assertEquals(listOf(5, 2, 0, 9), order)
+    }
 }

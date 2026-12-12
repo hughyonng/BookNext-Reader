@@ -230,7 +230,14 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
 
     /** 保存当前在线服务的知识库运行参数；不改变正在运行的任务。 */
     fun setKnowledgeTuning(value: KnowledgeTuning) {
-        val id = _config.value.provider.id
+        setKnowledgeTuning(_config.value.provider.id, value)
+    }
+
+    /** 按服务保存知识库参数，不要求先切换当前服务。 */
+    fun setKnowledgeTuning(providerId: String, value: KnowledgeTuning) {
+        val provider = providerById(providerId)
+            ?: throw IllegalArgumentException("Unknown provider: $providerId")
+        val id = provider.id
         val normalized = value.normalized()
         prefs.edit()
             .putInt("p.$id.knowledge.block", normalized.blockChapters)
@@ -240,7 +247,9 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
             .putInt("p.$id.knowledge.output_per_chapter", normalized.outputTokensPerChapter)
             .putInt("p.$id.knowledge.output_limit", normalized.outputTokenLimit)
             .apply()
-        _config.value = _config.value.copy(knowledgeTuning = normalized)
+        if (_config.value.provider.id == id) {
+            _config.value = _config.value.copy(knowledgeTuning = normalized)
+        }
     }
 
     /** 回到当前服务内置的安全默认值，并删除该服务的参数覆盖。 */

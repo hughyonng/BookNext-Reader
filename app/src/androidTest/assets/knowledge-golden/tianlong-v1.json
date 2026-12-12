@@ -1,0 +1,320 @@
+{
+  "version": "tianlong-golden-v1",
+  "bookId": "local_e835943480fb5c8e",
+  "title": "天龙八部",
+  "notes": "人工选取当前书库索引 4、20、22 三章。CORE 为核心剧情变化，SCENE 为可接受的重要场景事件；ITEM 只列会改变后续行动或身份判断的关键物品。",
+  "chapters": [
+    {
+      "chapterIndex": 4,
+      "title": "第 5 节",
+      "events": [
+        {
+          "id": "4-core-borrow-black-rose",
+          "importance": "CORE",
+          "summary": "段誉借得黑玫瑰，准备赶回大理救人",
+          "evidenceAnchors": ["这马脚力非凡，这里的小姐是我家姑娘的朋友，得知公子是去救我家姑娘，这才相借"],
+          "matchTerms": ["黑玫瑰", "借", "大理", "救人"],
+          "participantGroups": [["段誉"], ["来福儿"]]
+        },
+        {
+          "id": "4-core-return-warning",
+          "importance": "CORE",
+          "summary": "段誉途中遭伏击后折返，向借马主人报讯",
+          "evidenceAnchors": ["有人要暗害你家小姐，咱们须得回去告知"],
+          "matchTerms": ["暗害", "回去", "报讯"],
+          "participantGroups": [["段誉"]]
+        },
+        {
+          "id": "4-core-laifuer-killed",
+          "importance": "CORE",
+          "summary": "来福儿被平婆婆所杀，段誉陷入险境",
+          "evidenceAnchors": ["来福儿显是为她所杀"],
+          "matchTerms": ["来福儿", "平婆婆", "杀死"],
+          "participantGroups": [["来福儿"], ["平婆婆"]]
+        },
+        {
+          "id": "4-core-mu-wanqing-escape",
+          "importance": "CORE",
+          "summary": "木婉清以彩带缚住段誉并趁乱突围",
+          "evidenceAnchors": ["两根彩带飞出，将段誉双手双脚分别缚住了"],
+          "matchTerms": ["彩带", "段誉", "突围"],
+          "participantGroups": [["木婉清"], ["段誉"]]
+        },
+        {
+          "id": "4-core-mu-wanqing-name",
+          "importance": "CORE",
+          "summary": "木婉清向段誉自报姓名",
+          "evidenceAnchors": ["我叫木婉清"],
+          "matchTerms": ["木婉清", "姓名"],
+          "participantGroups": [["木婉清"], ["段誉"]]
+        },
+        {
+          "id": "4-core-mistaken-envoy",
+          "importance": "CORE",
+          "summary": "神农帮把段誉和木婉清误认为灵鹫宫圣使",
+          "evidenceAnchors": ["小人不知是灵鹫宫圣使驾到"],
+          "matchTerms": ["神农帮", "灵鹫宫", "圣使"],
+          "participantGroups": [["段誉"], ["木婉清"]]
+        },
+        {
+          "id": "4-core-free-zhongling",
+          "importance": "CORE",
+          "summary": "段誉借圣使身份迫使司空玄释放钟灵并交出解药",
+          "evidenceAnchors": ["拔出匕首，割断钟灵手足上绑着的绳索。"],
+          "matchTerms": ["钟灵", "解药", "司空玄"],
+          "participantGroups": [["段誉"], ["钟灵"], ["司空玄"]]
+        },
+        {
+          "id": "4-core-order-withdrawal",
+          "importance": "CORE",
+          "summary": "段誉命令神农帮停止攻打剑湖宫并退兵",
+          "evidenceAnchors": ["你们即刻退兵罢！"],
+          "matchTerms": ["退兵", "剑湖宫", "神农帮"],
+          "participantGroups": [["段誉"], ["司空玄"]]
+        },
+        {
+          "id": "4-scene-gold-box-transfer",
+          "importance": "SCENE",
+          "summary": "段誉把钟夫人所托的金钿盒交给木婉清",
+          "evidenceAnchors": ["将那只金钿小盒递了过去"],
+          "matchTerms": ["金钿", "盒子", "交给"],
+          "participantGroups": [["段誉"], ["木婉清"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "4-key-gold-box",
+          "importance": "KEY",
+          "name": "金钿小盒",
+          "aliases": ["金盒子", "黄金钿盒"]
+        },
+        {
+          "id": "4-key-antidote",
+          "importance": "KEY",
+          "name": "断肠散解药",
+          "aliases": ["解药"]
+        },
+        {
+          "id": "4-key-green-cloak",
+          "importance": "KEY",
+          "name": "碧绿锦缎斗篷",
+          "aliases": ["绿色斗篷", "斗篷"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 20,
+      "title": "第 21 节",
+      "events": [
+        {
+          "id": "20-core-seek-doctor",
+          "importance": "CORE",
+          "summary": "乔峰得知薛神医在附近，决定带重伤的阿朱求医",
+          "evidenceAnchors": ["明日我去给你找一个天下最好的大夫治伤"],
+          "matchTerms": ["乔峰", "阿朱", "薛神医", "治伤"],
+          "participantGroups": [["乔峰"], ["阿朱"]]
+        },
+        {
+          "id": "20-core-leave-note",
+          "importance": "CORE",
+          "summary": "乔峰在鲍千灵等三人的兵刃上留下乔峰拜上字条",
+          "evidenceAnchors": ["只见自己兵刃上贴着一张小小白纸，写着“乔峰拜上”四个小字"],
+          "matchTerms": ["乔峰拜上", "字条", "兵刃"],
+          "participantGroups": [["乔峰"], ["鲍千灵", "向望海", "祁六"]]
+        },
+        {
+          "id": "20-core-juxian-manor",
+          "importance": "CORE",
+          "summary": "鲍千灵告知英雄大会设在聚贤庄，乔峰决定独闯",
+          "evidenceAnchors": ["这英雄大会，便设在此去东北七十里的聚贤庄。"],
+          "matchTerms": ["英雄大会", "聚贤庄", "独自前往"],
+          "participantGroups": [["乔峰"], ["鲍千灵"]]
+        },
+        {
+          "id": "20-core-beg-doctor",
+          "importance": "CORE",
+          "summary": "乔峰带阿朱到聚贤庄，当众向薛神医求治",
+          "evidenceAnchors": ["赶来请薛神医救命"],
+          "matchTerms": ["聚贤庄", "阿朱", "薛神医", "救命"],
+          "participantGroups": [["乔峰"], ["阿朱"], ["薛神医"]]
+        },
+        {
+          "id": "20-core-break-friendship",
+          "importance": "CORE",
+          "summary": "乔峰与群雄喝绝交酒，公开斩断旧日恩义",
+          "evidenceAnchors": ["乔某和天下英雄喝这绝交酒"],
+          "matchTerms": ["绝交酒", "天下英雄", "恩义"],
+          "participantGroups": [["乔峰"]]
+        },
+        {
+          "id": "20-core-qiliu-killed",
+          "importance": "CORE",
+          "summary": "快刀祁六在混战中受乔峰与玄难玄寂掌力夹击而死",
+          "evidenceAnchors": ["原来这人却是快刀祁六。"],
+          "matchTerms": ["快刀祁六", "掌力", "死亡"],
+          "participantGroups": [["祁六"], ["乔峰"], ["玄难"], ["玄寂"]]
+        },
+        {
+          "id": "20-core-shanzhongshan-killed",
+          "importance": "CORE",
+          "summary": "乔峰杀死单正次子单仲山，冲突升级",
+          "evidenceAnchors": ["单仲山天灵盖碎裂，死于非命。"],
+          "matchTerms": ["单仲山", "杀死", "单正"],
+          "participantGroups": [["乔峰"], ["单仲山"]]
+        },
+        {
+          "id": "20-core-xi-elder-killed",
+          "importance": "CORE",
+          "summary": "乔峰杀死丐帮奚长老，旧日关系彻底破裂",
+          "evidenceAnchors": ["奚长老竟也死于他的刀下。"],
+          "matchTerms": ["奚长老", "乔峰", "杀死"],
+          "participantGroups": [["乔峰"], ["奚长老"]]
+        },
+        {
+          "id": "20-core-you-brothers-suicide",
+          "importance": "CORE",
+          "summary": "游氏双雄兵刃被夺后自刎",
+          "evidenceAnchors": ["各自拾起自己兵刃，一刀一枪，刺入自己体内，登时身亡。"],
+          "matchTerms": ["游氏双雄", "自刎", "兵刃"],
+          "participantGroups": [["游骥"], ["游驹"]]
+        },
+        {
+          "id": "20-core-spare-xuanji",
+          "importance": "CORE",
+          "summary": "乔峰重伤后放弃杀死玄寂，选择让群雄动手",
+          "evidenceAnchors": ["乔某今日反正是死了，多杀一人，又有何益？"],
+          "matchTerms": ["乔峰", "玄寂", "不杀"],
+          "participantGroups": [["乔峰"], ["玄寂"]]
+        },
+        {
+          "id": "20-scene-azhu-warning",
+          "importance": "SCENE",
+          "summary": "阿朱出声示警，使乔峰避开谭公偷袭",
+          "evidenceAnchors": ["若不是阿朱这一声呼叫"],
+          "matchTerms": ["阿朱", "示警", "谭公", "偷袭"],
+          "participantGroups": [["阿朱"], ["乔峰"], ["谭公"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "20-key-hero-invitation",
+          "importance": "KEY",
+          "name": "英雄帖",
+          "aliases": ["无名帖", "帖子"]
+        },
+        {
+          "id": "20-key-qiao-note",
+          "importance": "KEY",
+          "name": "乔峰拜上纸条",
+          "aliases": ["小白纸", "字条"]
+        },
+        {
+          "id": "20-key-round-shields",
+          "importance": "KEY",
+          "name": "游氏双雄圆盾",
+          "aliases": ["圆盾", "钢盾"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 22,
+      "title": "第 23 节",
+      "events": [
+        {
+          "id": "22-core-xu-elder-dead",
+          "importance": "CORE",
+          "summary": "徐长老已死，乔峰失去一个知道带头大哥身份的关键证人",
+          "evidenceAnchors": ["徐长老既死，这世上知道带头大哥之人可就少了一个。"],
+          "matchTerms": ["徐长老", "死亡", "带头大哥"],
+          "participantGroups": [["乔峰"], ["徐长老"]]
+        },
+        {
+          "id": "22-core-tanpo-refuse",
+          "importance": "CORE",
+          "summary": "谭婆和赵钱孙宁死也不肯说出带头大哥姓名",
+          "evidenceAnchors": ["这位带头大哥于我有恩，老子决不能说他名字出来。"],
+          "matchTerms": ["谭婆", "赵钱孙", "带头大哥", "拒绝"],
+          "participantGroups": [["乔峰"], ["谭婆"], ["赵钱孙"]]
+        },
+        {
+          "id": "22-core-witnesses-killed",
+          "importance": "CORE",
+          "summary": "谭婆和赵钱孙突然被重手杀死，乔峰再次遭栽赃",
+          "evidenceAnchors": ["谭婆和赵钱孙忽然间一齐死于非命"],
+          "matchTerms": ["谭婆", "赵钱孙", "死于非命", "栽赃"],
+          "participantGroups": [["乔峰"], ["谭婆"], ["赵钱孙"]]
+        },
+        {
+          "id": "22-core-father-name",
+          "importance": "CORE",
+          "summary": "智光大师告知乔峰，其父姓萧名远山",
+          "evidenceAnchors": ["令尊在雁门关外石壁之上，留下字迹，自称姓萧，名叫远山。"],
+          "matchTerms": ["萧远山", "父亲", "雁门关"],
+          "participantGroups": [["乔峰"], ["智光"]]
+        },
+        {
+          "id": "22-core-adopt-xiao-name",
+          "importance": "CORE",
+          "summary": "乔峰确认契丹萧氏身份，改称萧峰",
+          "evidenceAnchors": ["从今而后，我是萧峰，不是乔峰了。"],
+          "matchTerms": ["萧峰", "乔峰", "改名"],
+          "participantGroups": [["乔峰", "萧峰"], ["阿朱"]]
+        },
+        {
+          "id": "22-core-receive-rubbing",
+          "importance": "CORE",
+          "summary": "智光把雁门关石壁遗文拓片交给萧峰",
+          "evidenceAnchors": ["这便是石壁遗文的拓片。"],
+          "matchTerms": ["石壁遗文", "拓片", "智光"],
+          "participantGroups": [["萧峰"], ["智光"]]
+        },
+        {
+          "id": "22-core-father-suicide",
+          "importance": "CORE",
+          "summary": "遗文揭示萧远山妻儿遇害后投崖自尽",
+          "evidenceAnchors": ["萧远山绝笔。"],
+          "matchTerms": ["萧远山", "妻儿", "自尽", "遗文"],
+          "participantGroups": [["萧峰"], ["萧远山"]]
+        },
+        {
+          "id": "22-core-duan-zhengchun-revealed",
+          "importance": "CORE",
+          "summary": "阿朱假扮白世镜，从马夫人口中套出带头大哥是段正淳",
+          "evidenceAnchors": ["这位带头大哥，乃大理国当今皇帝的亲弟，姓段名正淳，封为镇南王的便是。"],
+          "matchTerms": ["带头大哥", "段正淳", "镇南王", "马夫人"],
+          "participantGroups": [["阿朱", "白世镜"], ["马夫人"], ["萧峰"]]
+        },
+        {
+          "id": "22-core-revenge-vow",
+          "importance": "CORE",
+          "summary": "萧峰决定找段正淳报父母之仇",
+          "evidenceAnchors": ["总有一日，我要将段正淳斩成十七八块喂狗。"],
+          "matchTerms": ["段正淳", "报仇", "萧峰"],
+          "participantGroups": [["萧峰"], ["阿朱"]]
+        },
+        {
+          "id": "22-scene-azhu-companion",
+          "importance": "SCENE",
+          "summary": "阿朱表示愿随萧峰承受一切苦楚",
+          "evidenceAnchors": ["跟着你吃尽千般苦楚，万种熬煎，也是欢欢喜喜。"],
+          "matchTerms": ["阿朱", "跟随", "苦楚"],
+          "participantGroups": [["阿朱"], ["萧峰"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "22-key-wall-rubbing",
+          "importance": "KEY",
+          "name": "石壁遗文拓片",
+          "aliases": ["拓片", "旧布"]
+        },
+        {
+          "id": "22-key-jade-hairpin",
+          "importance": "KEY",
+          "name": "谭婆玉钗",
+          "aliases": ["玉钗"]
+        }
+      ]
+    }
+  ]
+}

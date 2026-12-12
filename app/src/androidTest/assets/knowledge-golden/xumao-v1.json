@@ -1,0 +1,662 @@
+{
+  "version": "xumao-golden-v1",
+  "bookId": "local_2442b7329a54b4ae",
+  "title": "许茂和他的女儿们",
+  "notes": "人工按固定十个正文分节标注。CORE 为核心剧情变化，SCENE 为可接受的重要场景事件；未列出的模型事件按噪音或背景混入统计。ITEM 只列关键物品。",
+  "chapters": [
+    {
+      "chapterIndex": 6,
+      "title": "第一章 雾茫茫",
+      "events": [
+        {
+          "id": "6-core-decision-stay",
+          "importance": "CORE",
+          "summary": "妇女们传开许秀云决定不再离开葫芦坝",
+          "evidenceAnchors": ["许四姑娘决定不走了"],
+          "matchTerms": ["许四姑娘", "不走了", "葫芦坝"],
+          "participantGroups": [["许秀云", "许四姑娘"]]
+        },
+        {
+          "id": "6-core-zheng-remarry-rumor",
+          "importance": "CORE",
+          "summary": "郑百香透露郑百如已在严家坝重新找对象",
+          "evidenceAnchors": ["已在二十里外的严家坝“对上了一个象”"],
+          "matchTerms": ["郑百香", "严家坝", "对上了一个象"],
+          "participantGroups": [["郑百香"], ["郑百如"]]
+        },
+        {
+          "id": "6-core-birthday-suitor",
+          "importance": "CORE",
+          "summary": "许茂生日时耳鼓山对象将来赶礼并商量婚事",
+          "evidenceAnchors": ["就要来赶礼，商量结婚的事"],
+          "matchTerms": ["赶礼", "商量结婚", "许茂"],
+          "participantGroups": [["许茂", "许秀云", "许四姑娘"]]
+        },
+        {
+          "id": "6-scene-qiuyun-visit",
+          "importance": "SCENE",
+          "summary": "许秋云答应收工后去看许秀云",
+          "evidenceAnchors": ["收工以后我过去看看"],
+          "matchTerms": ["收工以后", "过去看看"],
+          "participantGroups": [["许秋云", "三姑娘"]]
+        }
+      ],
+      "items": []
+    },
+    {
+      "chapterIndex": 9,
+      "title": "四",
+      "events": [
+        {
+          "id": "9-core-yan-speech",
+          "importance": "CORE",
+          "summary": "颜少春在大会上主张抓生产、改善群众生活",
+          "evidenceAnchors": ["我们不应该努力把生产搞上去"],
+          "matchTerms": ["生产", "群众的生活", "努力"],
+          "participantGroups": [["颜少春", "颜组长"]]
+        },
+        {
+          "id": "9-core-xuqin-hope",
+          "importance": "CORE",
+          "summary": "许琴被颜少春的讲话打动并从她身上看到希望",
+          "evidenceAnchors": ["似乎从颜少春的身上看到了这样的希望"],
+          "matchTerms": ["颜少春", "希望", "兴奋"],
+          "participantGroups": [["许琴", "九姑娘"]]
+        },
+        {
+          "id": "9-core-xuzhen-plan",
+          "importance": "CORE",
+          "summary": "许贞希望郑百如与四姐复婚，并想借他替许琴谋出路",
+          "evidenceAnchors": ["如果，四姐真能和他复婚的话"],
+          "matchTerms": ["复婚", "招工", "上大学", "许琴"],
+          "participantGroups": [["许贞", "七姑娘"], ["郑百如", "四哥"]]
+        },
+        {
+          "id": "9-core-borrow-book",
+          "importance": "CORE",
+          "summary": "许琴借素华的书逃离许贞和郑百如的饭局",
+          "evidenceAnchors": ["我借到一本《青春之歌》，你拿去看吧"],
+          "matchTerms": ["青春之歌", "借", "素华"],
+          "participantGroups": [["许琴", "九姑娘"], ["素华"]]
+        },
+        {
+          "id": "9-scene-workgroup-intro",
+          "importance": "SCENE",
+          "summary": "胖姑娘向许琴介绍县委工作组颜少春和齐明江",
+          "evidenceAnchors": ["这是县委工作组的颜组长，名叫颜少春"],
+          "matchTerms": ["县委工作组", "颜少春", "齐明江"],
+          "participantGroups": [["胖姑娘"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "9-key-youth-song",
+          "importance": "KEY",
+          "name": "《青春之歌》",
+          "aliases": ["青春之歌"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 12,
+      "title": "第二章 未圆的月亮",
+      "events": [
+        {
+          "id": "12-core-refuse-leave",
+          "importance": "CORE",
+          "summary": "许秀云明确拒绝离开葫芦坝",
+          "evidenceAnchors": ["我实实的不走，我真不愿意离开这葫芦坝"],
+          "matchTerms": ["不走", "不愿意离开", "葫芦坝"],
+          "participantGroups": [["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "12-core-receive-letter",
+          "importance": "CORE",
+          "summary": "许琴把八姐寄回的皮子和信交给许秀云",
+          "evidenceAnchors": ["这是八姐寄回来的皮子，要你给爹缝起来"],
+          "matchTerms": ["八姐", "信", "皮子"],
+          "participantGroups": [["许琴", "九姑娘"], ["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "12-core-reject-reconcile",
+          "importance": "CORE",
+          "summary": "许秋云转述郑百如认错求复合，许秀云强烈拒绝并要求不外传",
+          "evidenceAnchors": ["他说他对不起你，过去的事，全是他错了", "那是万万不能答应的"],
+          "matchTerms": ["郑百如", "对不起", "不能答应"],
+          "participantGroups": [["许秋云", "三姑娘"], ["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "12-scene-sew-coat",
+          "importance": "SCENE",
+          "summary": "许秀云连续几晚缝制旧衣改成的碎花小棉袄",
+          "evidenceAnchors": ["缝的是一件白底碎红花儿纺绸面子小棉袄"],
+          "matchTerms": ["小棉袄", "旧衣服", "缝"],
+          "participantGroups": [["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "12-scene-clean-cottage",
+          "importance": "SCENE",
+          "summary": "许秀云把小草房里外收拾干净并重新安顿住处",
+          "evidenceAnchors": ["把小屋里里外外收拾得干干净净"],
+          "matchTerms": ["小草房", "收拾", "干净"],
+          "participantGroups": [["许秀云", "四姑娘"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "12-key-eighth-sister-letter",
+          "importance": "KEY",
+          "name": "八姐的信",
+          "aliases": ["八姐寄回来的信", "信"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 15,
+      "title": "四",
+      "events": [
+        {
+          "id": "15-core-visit-blocked",
+          "importance": "CORE",
+          "summary": "许秀云深夜来到草棚，金东水阻止长生娃立即开门",
+          "evidenceAnchors": ["老金却一把抓住儿子的手膀"],
+          "matchTerms": ["四姨娘", "开门", "长生娃"],
+          "participantGroups": [["金东水", "老金"], ["长生娃"]]
+        },
+        {
+          "id": "15-core-package-message",
+          "importance": "CORE",
+          "summary": "许秀云留下包袱并转告工作组将到和许茂生日邀请",
+          "evidenceAnchors": ["四姨娘说的，县委的工作组就要到葫芦坝来了"],
+          "matchTerms": ["工作组", "包袱", "做生"],
+          "participantGroups": [["许秀云", "四姨娘"], ["长生娃"]]
+        },
+        {
+          "id": "15-core-refuse-birthday",
+          "importance": "CORE",
+          "summary": "金东水拒绝去许茂家做生",
+          "evidenceAnchors": ["莫多嘴！不去！不去！"],
+          "matchTerms": ["不去", "做生"],
+          "participantGroups": [["金东水", "老金"], ["长生娃"]]
+        },
+        {
+          "id": "15-core-open-package",
+          "importance": "CORE",
+          "summary": "长生娃打开包袱发现许秀云给长秀做的小棉袄",
+          "evidenceAnchors": ["原来里边裹着一件白底碎红花纺绸面子小棉袄"],
+          "matchTerms": ["包袱", "小棉袄", "长秀"],
+          "participantGroups": [["长生娃"], ["长秀", "小长秀"]]
+        },
+        {
+          "id": "15-scene-study",
+          "importance": "SCENE",
+          "summary": "金东水点灯读书并指导长生娃复习功课",
+          "evidenceAnchors": ["一边读书一边指导十一岁的儿子复习功课"],
+          "matchTerms": ["煤油灯", "读书", "复习功课"],
+          "participantGroups": [["金东水", "老金"], ["长生娃"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "15-key-package",
+          "importance": "KEY",
+          "name": "包袱",
+          "aliases": ["布包", "小包袱"]
+        },
+        {
+          "id": "15-key-small-coat",
+          "importance": "KEY",
+          "name": "小棉袄",
+          "aliases": ["白底碎红花纺绸面子小棉袄", "花棉袄"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 26,
+      "title": "六",
+      "events": [
+        {
+          "id": "26-core-jin-punishment",
+          "importance": "CORE",
+          "summary": "金顺玉说明金东水因评工记分顶撞工作组被指反大寨并停职",
+          "evidenceAnchors": ["工作组说他‘反大寨’，犯了政治上的错误，叫停职检查"],
+          "matchTerms": ["反大寨", "停职检查", "评工记分"],
+          "participantGroups": [["金顺玉大娘"], ["金东水"]]
+        },
+        {
+          "id": "26-core-zheng-party-entry",
+          "importance": "CORE",
+          "summary": "金顺玉说明郑百如由工作组批准入党并升任副支书",
+          "evidenceAnchors": ["郑百如是工作组让他入党的，批下来的第二天就宣布他当副支书"],
+          "matchTerms": ["郑百如", "入党", "副支书"],
+          "participantGroups": [["金顺玉大娘"], ["郑百如"]]
+        },
+        {
+          "id": "26-core-no-self-criticism",
+          "importance": "CORE",
+          "summary": "金东水不承认错误，三年未写检查，处分被搁置",
+          "evidenceAnchors": ["他不承认自己犯了错误，所以他就没有写什么检查"],
+          "matchTerms": ["不承认", "写检查", "搁置"],
+          "participantGroups": [["金顺玉大娘"], ["金东水"]]
+        },
+        {
+          "id": "26-core-clue",
+          "importance": "CORE",
+          "summary": "颜少春从金东水处分和分配问题中抓到葫芦坝、连云公社的问题线索",
+          "evidenceAnchors": ["她仿佛感到自己抓住了葫芦坝以至连云公社问题的一点什么线索了"],
+          "matchTerms": ["线索", "区委会", "发言"],
+          "participantGroups": [["颜少春", "颜组长"]]
+        },
+        {
+          "id": "26-scene-dream",
+          "importance": "SCENE",
+          "summary": "金顺玉因梦见昌全和小齐吵嘴而坚持回家查看",
+          "evidenceAnchors": ["她梦见昌全和小齐同志吵嘴了"],
+          "matchTerms": ["梦见", "昌全", "小齐"],
+          "participantGroups": [["金顺玉大娘"]]
+        },
+        {
+          "id": "26-scene-night-work",
+          "importance": "SCENE",
+          "summary": "许琴醒来发现颜少春仍在伏案工作",
+          "evidenceAnchors": ["颜组长还在伏案工作"],
+          "matchTerms": ["伏案", "夜里", "写"],
+          "participantGroups": [["许琴", "九姑娘"], ["颜少春", "颜组长"]]
+        }
+      ],
+      "items": []
+    },
+    {
+      "chapterIndex": 31,
+      "title": "第六章 田园诗",
+      "events": [
+        {
+          "id": "31-core-xuqin-love",
+          "importance": "CORE",
+          "summary": "许琴明确意识到自己倾心吴昌全",
+          "evidenceAnchors": ["对，吴昌全正是她倾心眷念的那个人"],
+          "matchTerms": ["吴昌全", "倾心", "眷念"],
+          "participantGroups": [["许琴", "九姑娘"], ["吴昌全", "昌全"]]
+        },
+        {
+          "id": "31-core-field-visit",
+          "importance": "CORE",
+          "summary": "许琴陪颜少春、齐明江参观吴昌全科研组试验地",
+          "evidenceAnchors": ["团支书许琴陪伴颜组长和小齐同志来这里参观"],
+          "matchTerms": ["参观", "科研组", "试验地"],
+          "participantGroups": [["颜少春", "颜组长"], ["吴昌全", "昌全"]]
+        },
+        {
+          "id": "31-core-route-conflict",
+          "importance": "CORE",
+          "summary": "齐明江以路线斗争为由打断并质疑吴昌全的农业试验",
+          "evidenceAnchors": ["路线斗争的问题不解决好，你这些庄稼长得再好又有什么用呢"],
+          "matchTerms": ["路线斗争", "齐明江", "打断"],
+          "participantGroups": [["齐明江", "小齐"]]
+        },
+        {
+          "id": "31-core-romantic-tension",
+          "importance": "CORE",
+          "summary": "齐明江对许琴动情后脸红并强行克制自己",
+          "evidenceAnchors": ["齐明江这辈子头一回在一个姑娘面前红了脸"],
+          "matchTerms": ["许琴", "脸红", "克制"],
+          "participantGroups": [["齐明江", "小齐"], ["许琴", "九姑娘"]]
+        },
+        {
+          "id": "31-core-pea-lesson",
+          "importance": "CORE",
+          "summary": "吴昌全讲解豌豆霜前花和播期试验，许琴因自己的无知而自卑",
+          "evidenceAnchors": ["这些早开的花是霜前花，霜前花多半不结果"],
+          "matchTerms": ["豌豆", "霜前花", "播种期"],
+          "participantGroups": [["吴昌全", "昌全"], ["许琴", "九姑娘"]]
+        },
+        {
+          "id": "31-scene-variety-note",
+          "importance": "SCENE",
+          "summary": "吴昌全重说小麦品种并把980—16 A写在纸上交给颜少春",
+          "evidenceAnchors": ["980—16 A"],
+          "matchTerms": ["98016A", "品种", "纸上"],
+          "participantGroups": [["吴昌全", "昌全"], ["颜少春", "颜组长"]]
+        }
+      ],
+      "items": []
+    },
+    {
+      "chapterIndex": 42,
+      "title": "三",
+      "events": [
+        {
+          "id": "42-core-street-promise",
+          "importance": "CORE",
+          "summary": "金东水答应小长秀天晴后卖柴、买肉、扯花布并让她见四娘",
+          "evidenceAnchors": ["还要给她扯花布衣裳"],
+          "matchTerms": ["买肉", "花布衣裳", "四娘"],
+          "participantGroups": [["金东水", "爹爹"], ["小长秀", "长秀"]]
+        },
+        {
+          "id": "42-core-plan-discussion",
+          "importance": "CORE",
+          "summary": "颜少春与金东水讨论挖葫芦颈、修水电站和造地的远景规划",
+          "evidenceAnchors": ["你这个远景规划，我很仔细地看过了"],
+          "matchTerms": ["远景规划", "小型水电站", "葫芦颈"],
+          "participantGroups": [["颜少春", "颜组长"], ["金东水", "老金"]]
+        },
+        {
+          "id": "42-core-position-restored",
+          "importance": "CORE",
+          "summary": "颜少春宣布撤销金东水的停职决定并恢复支部书记职务",
+          "evidenceAnchors": ["撤销了那个停职的决定，恢复你支部书记的职务"],
+          "matchTerms": ["撤销", "恢复", "支部书记"],
+          "participantGroups": [["颜少春", "颜组长"], ["金东水", "老金"]]
+        },
+        {
+          "id": "42-core-wu-arrives",
+          "importance": "CORE",
+          "summary": "吴昌全与齐明江争吵后淋雨来投金东水，请其排解苦闷",
+          "evidenceAnchors": ["是在家里晚饭桌上跟齐明江吵了一架跑出来的"],
+          "matchTerms": ["吴昌全", "齐明江", "吵架"],
+          "participantGroups": [["吴昌全", "昌全"], ["齐明江", "小齐"]]
+        },
+        {
+          "id": "42-core-plan-difficulty",
+          "importance": "CORE",
+          "summary": "金东水认识到规划和劳动定额脱离现实，颜少春鼓励他迎难而上",
+          "evidenceAnchors": ["这规划，原来不过全是纸上谈兵"],
+          "matchTerms": ["困难", "计划", "纸上谈兵"],
+          "participantGroups": [["金东水", "老金"], ["颜少春", "颜组长"]]
+        },
+        {
+          "id": "42-scene-stove-fire",
+          "importance": "SCENE",
+          "summary": "父子三人一起吹燃灶火准备晚饭",
+          "evidenceAnchors": ["三个人都吹，到底还是给吹燃了"],
+          "matchTerms": ["灶火", "吹", "燃"],
+          "participantGroups": [["金东水", "老金"], ["长生娃"], ["小长秀", "长秀"]]
+        },
+        {
+          "id": "42-scene-sweet-potato-meal",
+          "importance": "SCENE",
+          "summary": "颜少春婉拒挂面，与许琴一起吃长生娃端来的红苕稀饭",
+          "evidenceAnchors": ["红苕就挺好吃的"],
+          "matchTerms": ["红苕稀饭", "挂面", "饭"],
+          "participantGroups": [["颜少春", "颜组长"], ["长生娃"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "42-key-vision-plan",
+          "importance": "KEY",
+          "name": "远景规划",
+          "aliases": ["葫芦坝远景规划", "规划"]
+        },
+        {
+          "id": "42-key-hydropower-book",
+          "importance": "KEY",
+          "name": "《小型水利电站设计》",
+          "aliases": ["小型水利电站设计"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 48,
+      "title": "五",
+      "events": [
+        {
+          "id": "48-core-production-worry",
+          "importance": "CORE",
+          "summary": "龙庆担心运动走过场、劳动力被造平原占用而耽误积肥和水利",
+          "evidenceAnchors": ["把劳动力拿去造平原，不抓积肥和整理水沟的工作"],
+          "matchTerms": ["运动", "走过场", "劳动力", "积肥"],
+          "participantGroups": [["龙庆", "龙二叔"]]
+        },
+        {
+          "id": "48-core-rumor",
+          "importance": "CORE",
+          "summary": "龙庆当众说出金东水夜里到许秀云屋里的谣言",
+          "evidenceAnchors": ["你跑到人家许……秀云屋头去了"],
+          "matchTerms": ["闲话", "许秀云", "谣言"],
+          "participantGroups": [["龙庆"], ["金东水", "老金"], ["许秀云"]]
+        },
+        {
+          "id": "48-core-alibi",
+          "importance": "CORE",
+          "summary": "吴昌全以送许琴回家的经历提供反证，许琴悔悟并承认错怪四姐和金东水",
+          "evidenceAnchors": ["那天晚上我去过许家院子呀"],
+          "matchTerms": ["吴昌全", "许家院子", "许琴", "错怪"],
+          "participantGroups": [["吴昌全", "昌全"], ["许琴", "九姑娘"]]
+        },
+        {
+          "id": "48-core-false-yield",
+          "importance": "CORE",
+          "summary": "颜少春告知虚报的四万多斤产量不被区委承认并要追究原因",
+          "evidenceAnchors": ["区委讨论了，根本不给承认"],
+          "matchTerms": ["四万多斤", "虚报", "区委"],
+          "participantGroups": [["颜少春", "颜组长"], ["龙庆"]]
+        },
+        {
+          "id": "48-core-diary-accusation",
+          "importance": "CORE",
+          "summary": "吴昌全指责齐明江偷看自己的日记本、侵犯人权",
+          "evidenceAnchors": ["他偷看我的日记本"],
+          "matchTerms": ["齐明江", "日记本", "侵犯人权"],
+          "participantGroups": [["吴昌全", "昌全"], ["齐明江", "小齐"]]
+        },
+        {
+          "id": "48-core-matchmaking",
+          "importance": "CORE",
+          "summary": "龙庆提出给金东水介绍刘家大队妇女队长",
+          "evidenceAnchors": ["河对面，刘家大队有个妇女队长"],
+          "matchTerms": ["妇女队长", "介绍", "说亲"],
+          "participantGroups": [["龙庆"], ["金东水", "老金"]]
+        },
+        {
+          "id": "48-core-desperation",
+          "importance": "CORE",
+          "summary": "许秀云听见说亲后希望破灭，留下包袱转身奔逃",
+          "evidenceAnchors": ["她迅速离开小屋，沿着小路往回跑"],
+          "matchTerms": ["希望", "破灭", "离开小屋", "包袱"],
+          "participantGroups": [["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "48-core-rescue",
+          "importance": "CORE",
+          "summary": "金东水跳河救起投水的许秀云并让许琴拉上岸",
+          "evidenceAnchors": ["快，拉上去，是你四姐哩"],
+          "matchTerms": ["投河", "救上岸", "许秀云"],
+          "participantGroups": [["金东水", "老金"], ["许秀云", "四姐"]]
+        },
+        {
+          "id": "48-scene-long-term-plan",
+          "importance": "SCENE",
+          "summary": "众人以一手抓当前、一手抓长远的态度讨论葫芦颈工程",
+          "evidenceAnchors": ["一手抓当前，一手抓长远"],
+          "matchTerms": ["规划", "提水站", "水电站"],
+          "participantGroups": [["吴昌全"], ["龙庆"], ["金东水", "老金"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "48-key-diary",
+          "importance": "KEY",
+          "name": "日记本",
+          "aliases": ["吴昌全的日记本"]
+        },
+        {
+          "id": "48-key-package",
+          "importance": "KEY",
+          "name": "包袱",
+          "aliases": ["布包"]
+        },
+        {
+          "id": "48-key-small-coat",
+          "importance": "KEY",
+          "name": "小棉袄",
+          "aliases": ["花棉袄", "白底碎红花纺绸面子小棉袄"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 50,
+      "title": "二",
+      "events": [
+        {
+          "id": "50-core-remittance-summons",
+          "importance": "CORE",
+          "summary": "许茂收到三个女儿联名信和汇款后召集女儿们晚上来家里",
+          "evidenceAnchors": ["亲自到连云场邮政代办所去取了汇款回来"],
+          "matchTerms": ["汇款", "女儿", "晚上"],
+          "participantGroups": [["许茂"], ["许琴", "老九"]]
+        },
+        {
+          "id": "50-core-distribute-packets",
+          "importance": "CORE",
+          "summary": "许茂取出多年私藏的小纸封并决定分给女儿们",
+          "evidenceAnchors": ["全放在这里了，这些年你们谁也不晓得"],
+          "matchTerms": ["纸封", "分", "钱"],
+          "participantGroups": [["许茂"], ["许琴", "老九"]]
+        },
+        {
+          "id": "50-core-family-mediation",
+          "importance": "CORE",
+          "summary": "三姑娘疑心许茂在交代后事，颜少春调解并主张按许茂意思办",
+          "evidenceAnchors": ["那就按许大爷的意思办吧"],
+          "matchTerms": ["颜少春", "调解", "纸封"],
+          "participantGroups": [["颜少春", "颜组长"], ["许秋云", "三姑娘"]]
+        },
+        {
+          "id": "50-core-left-for-eldest",
+          "importance": "CORE",
+          "summary": "剩余纸封留给已故大女儿，显露许茂向金东水和解的心意",
+          "evidenceAnchors": ["目前只有八个了"],
+          "matchTerms": ["大姐", "纸封", "金东水", "和解"],
+          "participantGroups": [["颜少春", "颜组长"], ["许茂"]]
+        },
+        {
+          "id": "50-core-matchmaking",
+          "importance": "CORE",
+          "summary": "颜少春为许秀云和金东水做媒，许茂答应并托她操办",
+          "evidenceAnchors": ["给秀云找个好婆家"],
+          "matchTerms": ["红娘", "秀云", "金大哥", "喜酒"],
+          "participantGroups": [["颜少春", "颜组长"], ["许茂"], ["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "50-core-wedding-discussion",
+          "importance": "CORE",
+          "summary": "姐妹们讨论四姑娘和金东水办喜事的时间",
+          "evidenceAnchors": ["讨论起什么时候给四姑娘和金大哥办喜事"],
+          "matchTerms": ["喜事", "结婚", "时间"],
+          "participantGroups": [["许秋云", "三姑娘"], ["许秀云", "四姑娘"], ["许琴", "老九"]]
+        },
+        {
+          "id": "50-scene-money-use",
+          "importance": "SCENE",
+          "summary": "女儿们争论把纸封里的钱捐给大队、改善父亲生活还是直接领取",
+          "evidenceAnchors": ["把这笔钱捐献给大队修水电站"],
+          "matchTerms": ["捐献", "水电站", "打酒割肉"],
+          "participantGroups": [["许琴", "老九"], ["许贞", "七姑娘"], ["许秋云", "三姑娘"]]
+        },
+        {
+          "id": "50-scene-threshold",
+          "importance": "SCENE",
+          "summary": "许秀云在家庭会议后站在新生活门槛上仍不敢相信变化",
+          "evidenceAnchors": ["站在新生活的门槛上"],
+          "matchTerms": ["门槛", "变化", "真实"],
+          "participantGroups": [["许秀云", "四姑娘"]]
+        }
+      ],
+      "items": [
+        {
+          "id": "50-key-paper-packet",
+          "importance": "KEY",
+          "name": "小纸封",
+          "aliases": ["纸封", "纸封帖"]
+        },
+        {
+          "id": "50-key-remittance",
+          "importance": "KEY",
+          "name": "汇款",
+          "aliases": ["汇款单"]
+        }
+      ]
+    },
+    {
+      "chapterIndex": 52,
+      "title": "四",
+      "events": [
+        {
+          "id": "52-core-work-begins",
+          "importance": "CORE",
+          "summary": "葫芦坝农民队伍开上葫芦颈，开始开山挖河、改田造地",
+          "evidenceAnchors": ["葫芦坝的庄稼人的队伍忽然开上来了"],
+          "matchTerms": ["葫芦颈", "开山挖河", "队伍"],
+          "participantGroups": []
+        },
+        {
+          "id": "52-core-children-invite",
+          "importance": "CORE",
+          "summary": "长生娃和小长秀邀请许秀云吃饭，并告诉她小屋将被拆除",
+          "evidenceAnchors": ["新的河床正是该从这一段地面挖下去"],
+          "matchTerms": ["小屋", "拆掉", "四娘"],
+          "participantGroups": [["长生娃"], ["小长秀", "长秀"], ["许秀云", "四娘"]]
+        },
+        {
+          "id": "52-core-timber",
+          "importance": "CORE",
+          "summary": "金东水告知耳鼓山按国家牌价卖给工程所需木料",
+          "evidenceAnchors": ["照国家牌价卖给他们这么多挖河工程所需要的木料"],
+          "matchTerms": ["耳鼓山", "木料", "工程"],
+          "participantGroups": [["金东水", "老金"]]
+        },
+        {
+          "id": "52-core-marriage-postponed",
+          "importance": "CORE",
+          "summary": "颜少春告诉许秀云，金东水决定暂不考虑结婚，工作组次日返县",
+          "evidenceAnchors": ["他坚决不同意在现在一切都还乱纷纷的时候考虑结婚的问题"],
+          "matchTerms": ["结婚", "工作组", "明天"],
+          "participantGroups": [["颜少春", "颜组长"], ["许秀云", "四姑娘"]]
+        },
+        {
+          "id": "52-core-branch-resolve",
+          "importance": "CORE",
+          "summary": "新支委会表示无论困难多大都要继续葫芦坝建设",
+          "evidenceAnchors": ["葫芦坝这块社会主义阵地绝不能再丢失了"],
+          "matchTerms": ["支委会", "建设", "阵地"],
+          "participantGroups": []
+        },
+        {
+          "id": "52-core-romance-estranged",
+          "importance": "CORE",
+          "summary": "七姑娘准备回连云场并为吴昌全奔走，吴昌全却感到二人隔阂加深",
+          "evidenceAnchors": ["他感到他们之间隔着的墙壁越来越厚"],
+          "matchTerms": ["吴昌全", "七姑娘", "冷漠", "回连云场"],
+          "participantGroups": [["吴昌全", "昌全"], ["许贞", "七姑娘"]]
+        },
+        {
+          "id": "52-core-xumao-reconcile",
+          "importance": "CORE",
+          "summary": "许茂第一次搂住外孙女，并让长生娃和小长秀搬到自己家",
+          "evidenceAnchors": ["你们到外公家去住吧"],
+          "matchTerms": ["许茂", "小长秀", "长生娃", "外公"],
+          "participantGroups": [["许茂"], ["小长秀", "长秀"], ["长生娃"]]
+        },
+        {
+          "id": "52-scene-yan-departure",
+          "importance": "SCENE",
+          "summary": "颜少春向许茂祝贺生日、结算伙食账并把被盖留在许家",
+          "evidenceAnchors": ["并很大方地给他结算伙食账"],
+          "matchTerms": ["生日", "伙食账", "被盖"],
+          "participantGroups": [["颜少春", "颜组长"], ["许茂"]]
+        },
+        {
+          "id": "52-scene-clean-cottage",
+          "importance": "SCENE",
+          "summary": "许秀云在金东水的小屋里收拾杂物并生火做饭",
+          "evidenceAnchors": ["很快地把屋子里零乱的工具、杂物收拾得齐齐整整"],
+          "matchTerms": ["收拾", "小屋", "做饭"],
+          "participantGroups": [["许秀云", "四姑娘"]]
+        }
+      ],
+      "items": []
+    }
+  ]
+}

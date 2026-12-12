@@ -46,8 +46,13 @@ class KnowledgeBookContentLoader @Inject constructor(
                     ?: return@forEachIndexed
                 val text = bytes.toString(Charsets.UTF_8)
                     .replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+                    .replace(Regex("(?i)<br\\s*/?>"), "\n")
+                    .replace(
+                        Regex("(?i)</?(p|div|section|article|h[1-6]|li|blockquote|tr|td|th|table)[^>]*>"),
+                        "\n",
+                    )
                     .replace(Regex("<[^>]+>"), " ")
-                val clean = BookCorpus.cleanText(text)
+                val clean = BookCorpus.cleanTextPreservingParagraphs(text)
                 if (clean.length <= 30) return@forEachIndexed
                 out += BookChapter(
                     index = index,

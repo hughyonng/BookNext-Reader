@@ -2,9 +2,12 @@ package com.booknext.app.ai
 
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.LegacyKnowledgeBackfillService
+import com.booknext.app.data.repository.KnowledgePassageStore
 import com.booknext.app.data.repository.KnowledgeV2IngestionService
 import com.booknext.app.data.local.db.KnowledgeBuildLevel
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
+import com.booknext.app.data.local.db.ChapterSourceMetaDao
+import com.booknext.app.data.local.db.ChapterSourceMetaEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.data.local.db.KnowledgePauseReason
@@ -85,6 +88,10 @@ class BookKnowledgeScheduler @Inject constructor(
     private val stateDao: KnowledgeBuildStateDao? = null,
     private val legacyBackfill: LegacyKnowledgeBackfillService? = null,
     private val ingestion: KnowledgeV2IngestionService? = null,
+    private val passageStore: KnowledgePassageStore? = null,
+    private val chapterSourceMetaDao: ChapterSourceMetaDao? = null,
+    private val vectorIndexer: KnowledgeVectorIndexer? = null,
+    private val vectorSettings: VectorSettings? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -251,12 +258,15 @@ class BookKnowledgeScheduler @Inject constructor(
         val chapterGenerator = generatorFor(ChapterExtractor.FEATURE)
         val modelLabel = chapterGenerator.label
         val blockSize = chapterGenerator.knowledgeBlockChapters
+        val sourceSelection = ChapterSourcePolicy.select(chapters)
+        val indexableChapters = sourceSelection.indexableChapters
+        val excludedChapterIndices = sourceSelection.excludedChapterIndices
         val initial = KnowledgeBuildProgress(
             bookId = bookId,
             scale = scale,
             phase = KnowledgeBuildPhase.CHAPTERS,
             coverageTarget = coverageTarget,
-            totalChapters = chapters.size,
+            totalChapters = indexableChapters.size,
             activeModel = modelLabel,
             batchSize = KnowledgeBatchPolicy.sizeFor(chapterGenerator),
             batchInputChars = KnowledgeBatchPlanner.inputCharBudget(chapterGenerator),
@@ -266,13 +276,23 @@ class BookKnowledgeScheduler @Inject constructor(
         setProgress(bookId, initial)
         jobs[bookId] = scope.launch {
             try {
-                persistStart(bookId, generation, chapters, currentChapter, modelLabel, blockSize, coverageTarget)
+                persistStart(
+                    bookId,
+                    generation,
+                    chapters,
+                    indexableChapters,
+                    currentChapter,
+                    modelLabel,
+                    blockSize,
+                    coverageTarget,
+                )
                 run(
                     bookId,
                     generation,
                     title,
                     author,
-                    chapters,
+                    indexableChapters,
+                    excludedChapterIndices,
                     scale,
                     currentChapter,
                     guardEnabled,
@@ -395,6 +415,7 @@ class BookKnowledgeScheduler @Inject constructor(
         title: String,
         author: String,
         chapters: List<BookChapter>,
+        excludedChapterIndices: Set<Int>,
         scale: BookScale,
         currentChapter: Int,
         guardEnabled: Boolean,
@@ -410,6 +431,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 title,
                 author,
                 chapters,
+                excludedChapterIndices,
                 scale,
                 currentChapter,
                 guardEnabled,
@@ -432,6 +454,7 @@ class BookKnowledgeScheduler @Inject constructor(
         title: String,
         author: String,
         chapters: List<BookChapter>,
+        excludedChapterIndices: Set<Int>,
         scale: BookScale,
         currentChapter: Int,
         guardEnabled: Boolean,
@@ -443,7 +466,22 @@ class BookKnowledgeScheduler @Inject constructor(
         fun isCurrent() = generations[bookId] == generation
 
         // 已经真正完成的章节跳过——换引擎重跑、或者上次跑到一半被取消/失败后再次开工，都不用从头来
-        val alreadyDone = (ingestion?.coveredChapterIndices(bookId, coverageTarget) ?: repository.completedChapterIndices(bookId)).toMutableSet()
+        val knowledgeChapterIndices = chapters.map { it.index }.toSet()
+        val sourceMissingIndices = ChapterSourcePolicy.missingChapterIndices(
+            indexableChapterIndices = knowledgeChapterIndices,
+            excludedChapterIndices = excludedChapterIndices,
+        )
+        val alreadyDone = (
+            ingestion?.coveredChapterIndices(bookId, coverageTarget)
+                ?: repository.completedChapterIndices(bookId)
+            ).filterTo(mutableSetOf()) { it in knowledgeChapterIndices }
+        val zeroEventPending = if (coverageTarget == KnowledgeCoverageTarget.FULL_V2) {
+            repository.zeroEventChaptersNeedingConfirmation(bookId)
+                .filterTo(mutableSetOf()) { it in knowledgeChapterIndices }
+        } else {
+            mutableSetOf()
+        }
+        var sourceMissingCount = 0
         var failedCount = 0
         var lastErrorMessage: String? = null
         updateProgress(bookId) {
@@ -455,7 +493,7 @@ class BookKnowledgeScheduler @Inject constructor(
         }
 
         val byIndex = chapters.associateBy { it.index }
-        val order = AnchorOrder.orderedIndices(chapters.size, currentChapter)
+        val order = AnchorOrder.orderedIndexValues(chapters.map { it.index }, currentChapter)
         val chapterGenerator = generatorFor(ChapterExtractor.FEATURE)
         val blockSummaryGenerator = generatorFor(LayerSummarizer.FEATURE)
         val multiPassMode = buildMode.usesMultiPass(chapterGenerator.isLocal)
@@ -477,22 +515,36 @@ class BookKnowledgeScheduler @Inject constructor(
                     )
                     if (!staleError.isNullOrBlank()) lastErrorMessage = staleError
                 }
-                val absent = (block.startChapterIndex..block.endChapterIndex)
-                    .filter { index -> block.chapters.none { it.index == index } && index !in alreadyDone }
+                val absent = sourceMissingIndices.filter {
+                    it in block.startChapterIndex..block.endChapterIndex
+                }
                 for (idx in absent) {
-                    repository.recordChapterFailure(
-                        bookId,
-                        idx,
-                        chapterGenerator.label,
-                        "章节数据缺失，无法建立知识库",
+                    chapterSourceMetaDao?.upsertAll(
+                        listOf(
+                            ChapterSourceMetaEntity(
+                                bookId = bookId,
+                                stableChapterId = ChapterIdentityPlanner.sha256("$bookId\u0000missing\u0000$idx"),
+                                chapterIndex = idx,
+                                sourceKind = KnowledgeChapterSourceKind.SOURCE_MISSING.name,
+                                confidence = "high",
+                                reason = "源文件章节缺失，不是模型抽取失败",
+                            ),
+                        ),
                     )
                 }
                 if (absent.isNotEmpty()) {
-                    failedCount += absent.size
-                    lastErrorMessage = "缺少章节数据：${KnowledgeProgressFormat.formatRanges(absent)}"
+                    sourceMissingCount += absent.size
+                    lastErrorMessage = "源文件缺章：${KnowledgeProgressFormat.formatRanges(absent)}"
+                    updateProgress(bookId) {
+                        it.copy(
+                            sourceMissingChapters = sourceMissingCount,
+                            errorMessage = lastErrorMessage,
+                        )
+                    }
                 }
                 val pending = block.chapters.filter {
-                    val unfinished = it.index !in alreadyDone
+                    val needsEventConfirmation = it.index in zeroEventPending
+                    val unfinished = it.index !in alreadyDone || needsEventConfirmation
                     val attempts = repository.statusFor(bookId, it.index)?.attemptCount ?: 0
                     unfinished && (manual || attempts < KnowledgeRetryPolicy.MAX_CHAPTER_ATTEMPTS)
                 }
@@ -514,6 +566,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     includeBlockSummary = false,
                     forceEvents = coverageTarget == KnowledgeCoverageTarget.FULL_V2,
                     multiPass = multiPassMode,
+                    narratorProbeChapters = chapters.sortedBy { it.index }.take(5),
                     onBatchStart = { batch ->
                         if (!isCurrent()) return@ingest
                         updateProgress(bookId) {
@@ -526,6 +579,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 )
                 if (!isCurrent()) return
                 alreadyDone += result.done
+                zeroEventPending -= result.done
                 val unaccounted = pending.map { it.index }.toSet() - result.done - result.failed
                 val stillFailed = result.failed + unaccounted
                 val batchError = buildList {
@@ -602,6 +656,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     it.copy(
                         doneChapters = alreadyDone.size,
                         failedChapters = failedCount,
+                        sourceMissingChapters = sourceMissingCount,
                         continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
                         currentChapterIndex = pending.last().index,
                         errorMessage = lastErrorMessage,
@@ -654,6 +709,7 @@ class BookKnowledgeScheduler @Inject constructor(
             updateProgress(bookId) {
                 it.copy(
                     doneChapters = alreadyDone.size,
+                    sourceMissingChapters = sourceMissingCount,
                     continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
                     currentChapterIndex = chapter.index,
                 )
@@ -730,14 +786,60 @@ class BookKnowledgeScheduler @Inject constructor(
         bookId: String,
         generation: Long,
         chapters: List<BookChapter>,
+        indexableChapters: List<BookChapter>,
         currentChapter: Int,
         activeModel: String,
         blockSize: Int,
         coverageTarget: KnowledgeCoverageTarget,
     ) {
         val dao = stateDao ?: return
-        val totalChapters = chapters.size
+        val totalChapters = indexableChapters.size
+        val indexableChapterIndices = indexableChapters.map { it.index }.toSet()
         val identities = ChapterIdentityPlanner.plan(bookId, dao.identitiesFor(bookId), chapters)
+        val identitiesByIndex = identities.associateBy { it.chapterIndex }
+        chapterSourceMetaDao?.let { sourceDao ->
+            try {
+                val now = System.currentTimeMillis()
+                val rows = chapters.mapNotNull { chapter ->
+                    val identity = identitiesByIndex[chapter.index] ?: return@mapNotNull null
+                    val classification = ChapterSourceClassifier.classify(chapter)
+                    ChapterSourceMetaEntity(
+                        bookId = bookId,
+                        stableChapterId = identity.stableChapterId,
+                        chapterIndex = chapter.index,
+                        sourceKind = classification.kind.name,
+                        confidence = classification.confidence,
+                        reason = classification.reason,
+                        updatedAt = now,
+                    )
+                }
+                sourceDao.replaceForBook(bookId, rows)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("BookNext", "保存章节来源分类失败，知识库任务继续", e)
+            }
+        }
+        passageStore?.let { store ->
+            try {
+                store.indexBook(bookId, chapters, identities)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("BookNext", "建立原文段落索引失败，知识库任务继续", e)
+            }
+        }
+        vectorIndexer?.let { indexer ->
+            if (vectorSettings?.enabled?.value == true) {
+                try {
+                    indexer.indexBook(bookId, chapters, identities)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    android.util.Log.w("BookNext", "建立向量索引失败，FTS 继续可用", e)
+                }
+            }
+        }
         legacyBackfill?.ensure(bookId)
         val now = System.currentTimeMillis()
         stateMutex.withLock {
@@ -748,7 +850,11 @@ class BookKnowledgeScheduler @Inject constructor(
             val startedAt = previous?.startedAt?.takeIf { it > 0L } ?: now
             persistedStartedAt[bookId] = startedAt
             val blockStart = (currentChapter.coerceAtLeast(0) / blockSize) * blockSize
-            val completedChapters = ingestion?.coveredChapterCount(bookId, coverageTarget) ?: previous?.doneChapters ?: 0
+            val lastKnowledgeChapterIndex = indexableChapters.maxOfOrNull { it.index } ?: 0
+            val completedChapters = ingestion?.coveredChapterIndices(bookId, coverageTarget)
+                ?.count { it in indexableChapterIndices }
+                ?: previous?.doneChapters?.coerceAtMost(totalChapters)
+                ?: 0
             val completedBlocks = ingestion?.completedBlockCount(bookId) ?: previous?.l1DoneBlocks ?: 0
             dao.upsertState(
                 KnowledgeBuildStateEntity(
@@ -757,13 +863,14 @@ class BookKnowledgeScheduler @Inject constructor(
                     phase = KnowledgeBuildLevel.L2,
                     currentChapterIndex = currentChapter,
                     currentBlockStart = blockStart,
-                    currentBlockEnd = (blockStart + blockSize - 1).coerceAtMost(totalChapters - 1),
+                    currentBlockEnd = (blockStart + blockSize - 1).coerceAtMost(lastKnowledgeChapterIndex),
                     doneChapters = completedChapters,
                     failedChapters = previous?.failedChapters ?: 0,
+                    sourceMissingChapters = previous?.sourceMissingChapters ?: 0,
                     totalChapters = totalChapters,
                     activeModel = activeModel,
                     l1DoneBlocks = completedBlocks,
-                    l1TotalBlocks = blocksOf(totalChapters, blockSize),
+                    l1TotalBlocks = KnowledgeBlockPlanner.blocks(indexableChapters, blockSize).size,
                     continuousCoverageEnd = previous?.continuousCoverageEnd ?: -1,
                     startedAt = startedAt,
                     updatedAt = now,
@@ -800,7 +907,7 @@ class BookKnowledgeScheduler @Inject constructor(
             val blockSize = progress.blockSize.coerceAtLeast(1)
             val blockStart = (progress.currentChapterIndex.coerceAtLeast(0) / blockSize) * blockSize
             val startedAt = persistedStartedAt[bookId] ?: now
-            val completedChapters = ingestion?.coveredChapterCount(bookId, progress.coverageTarget) ?: progress.doneChapters
+            val completedChapters = progress.doneChapters.coerceAtMost(progress.totalChapters)
             val completedBlocks = ingestion?.completedBlockCount(bookId)
                 ?: maxOf(progress.l1DoneBlocks, progress.doneLayers)
             val previous = dao.stateFor(bookId)
@@ -814,6 +921,7 @@ class BookKnowledgeScheduler @Inject constructor(
                     currentBlockEnd = (blockStart + blockSize - 1).coerceAtMost((progress.totalChapters - 1).coerceAtLeast(0)),
                     doneChapters = completedChapters,
                     failedChapters = progress.failedChapters,
+                    sourceMissingChapters = progress.sourceMissingChapters,
                     totalChapters = progress.totalChapters,
                     activeModel = progress.activeModel,
                     l1DoneBlocks = completedBlocks,

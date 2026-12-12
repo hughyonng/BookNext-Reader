@@ -45,9 +45,9 @@ Most e-readers are excellent at rendering books, but translation and AI often li
 | :---: | :---: |
 | ![Cloud AI providers](docs/screenshots/cloud-ai.jpg) | ![On-device models](docs/screenshots/on-device-models.jpg) |
 
-| Translation modes and prefetch controls | General AI assistant |
-| :---: | :---: |
-| ![Translation settings](docs/screenshots/translation-settings.jpg) | ![General AI assistant](docs/screenshots/general-ai.jpg) |
+| Translation modes and prefetch controls | General AI assistant | Knowledge extraction modes |
+| :---: | :---: | :---: |
+| ![Translation settings](docs/screenshots/translation-settings.jpg) | ![General AI assistant](docs/screenshots/general-ai.jpg) | ![Knowledge extraction modes](docs/screenshots/knowledge-build.jpg) |
 
 ---
 

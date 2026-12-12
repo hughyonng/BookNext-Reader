@@ -8,35 +8,46 @@ import com.booknext.app.ai.KnowledgeBlockPlanner
 import com.booknext.app.ai.KnowledgeBatchPolicy
 import com.booknext.app.ai.KnowledgeBatchPlanner
 import com.booknext.app.ai.KnowledgeChunkExtractor
+import com.booknext.app.ai.KnowledgeChunkPrompts
 import com.booknext.app.ai.KnowledgeChapterDraft
+import com.booknext.app.ai.KnowledgeEventConfirmationPolicy
+import com.booknext.app.ai.KnowledgeEventDensityPolicy
+import com.booknext.app.ai.KnowledgeEventRefiner
 import com.booknext.app.ai.KnowledgeCallFailure
 import com.booknext.app.ai.KnowledgeCoverageTarget
+import com.booknext.app.ai.KnowledgeExtractionCompletion
 import com.booknext.app.ai.KnowledgeFailureAction
 import com.booknext.app.ai.KnowledgeLocalFallbackAdapter
 import com.booknext.app.ai.KnowledgeLocalPass
 import com.booknext.app.ai.KnowledgeLocalPassMerger
+import com.booknext.app.ai.KnowledgeNarratorIdentity
+import com.booknext.app.ai.KnowledgeNarratorProbe
 import com.booknext.app.ai.KnowledgeProgressFormat
 import com.booknext.app.ai.KnowledgeRetryPolicy
 import com.booknext.app.ai.TextGenerator
 import com.booknext.app.data.local.db.KnowledgeBlockKind
+import com.booknext.app.data.local.db.ChapterIdentityEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.KnowledgeBlockEntity
 import com.booknext.app.data.local.db.KnowledgeDependencyEntity
 import com.booknext.app.data.local.db.KnowledgeBlockStatus
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
+import com.booknext.app.data.local.db.KnowledgeExtractionAttemptMode
 import com.booknext.app.data.local.db.KnowledgeLocalPassDao
 import com.booknext.app.data.local.db.KnowledgeLocalPassEntity
 import com.booknext.app.data.local.db.KnowledgeType
 import com.booknext.app.ai.ChapterIdentityPlanner
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.util.concurrent.ConcurrentHashMap
 
 @Singleton
 class KnowledgeV2IngestionService @Inject constructor(
@@ -46,7 +57,14 @@ class KnowledgeV2IngestionService @Inject constructor(
     private val searchIndexer: KnowledgeSearchIndexer,
     private val eventDao: KnowledgeEventGraphDao,
     private val localPassDao: KnowledgeLocalPassDao,
+    private val attemptRecorder: KnowledgeExtractionAttemptRecorder,
 ) {
+    private data class NarratorCacheEntry(
+        val fingerprint: String,
+        val narrator: KnowledgeNarratorIdentity?,
+    )
+    private val narratorCache = ConcurrentHashMap<String, NarratorCacheEntry>()
+
     data class BlockResult(
         val done: Set<Int>,
         val failed: Set<Int>,
@@ -107,7 +125,19 @@ class KnowledgeV2IngestionService @Inject constructor(
         attempt: Int = 1,
         forceEvents: Boolean = false,
         multiPass: Boolean = generator.isLocal && forceEvents,
+        narratorProbeChapters: List<BookChapter> = emptyList(),
     ): BlockResult {
+        val narrator = if (forceEvents) {
+            narratorFor(
+                bookId = bookId,
+                title = title,
+                author = author,
+                chapters = narratorProbeChapters.ifEmpty { block.chapters },
+                generator = generator,
+            )
+        } else {
+            null
+        }
         if (forceEvents && multiPass) {
             val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
             suspend fun chapterResult(chapter: BookChapter): BlockResult = ingestMultiPassChapter(
@@ -118,6 +148,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                 chapter = chapter,
                 identity = identities[chapter.index],
                 generator = generator,
+                narrator = narrator,
                 onBatchStart = onBatchStart,
             )
             val concurrency = if (generator.isLocal) {
@@ -151,6 +182,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                         bookId, title, author, block.copy(chapters = part), generator,
                         includeBlockSummary = false, onBatchStart = onBatchStart, attempt = attempt,
                         forceEvents = forceEvents, multiPass = multiPass,
+                        narratorProbeChapters = narratorProbeChapters,
                     )
                 }
             } else coroutineScope {
@@ -163,6 +195,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                                 bookId, title, author, block.copy(chapters = part), generator,
                                 includeBlockSummary = false, onBatchStart = onBatchStart, attempt = attempt,
                                 forceEvents = forceEvents, multiPass = multiPass,
+                                narratorProbeChapters = narratorProbeChapters,
                             )
                         }
                     }
@@ -172,14 +205,67 @@ class KnowledgeV2IngestionService @Inject constructor(
         }
         onBatchStart(block.chapters)
         val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
-        val direct = KnowledgeChunkExtractor.extract(
+        val directStartedAt = System.currentTimeMillis()
+        var direct = try {
+            KnowledgeChunkExtractor.extract(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = block.chapters,
+                includeBlockSummary = includeBlockSummary,
+                attempt = attempt,
+                forceEvents = forceEvents,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            attemptRecorder.recordUnexpectedFailure(
+                bookId = bookId,
+                chapters = block.chapters,
+                identities = identities,
+                model = generator.label,
+                mode = KnowledgeExtractionAttemptMode.DIRECT,
+                passIndex = 0,
+                promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = directStartedAt,
+                failure = KnowledgeRetryPolicy.classify(error),
+            )
+            throw error
+        }
+        attemptRecorder.recordResult(
+            bookId = bookId,
+            chapters = block.chapters,
+            identities = identities,
+            model = generator.label,
+            mode = KnowledgeExtractionAttemptMode.DIRECT,
+            passIndex = 0,
+            promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+            schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+            startedAt = directStartedAt,
+            result = direct,
+        )
+        direct = refineFlaggedEvents(
+            bookId = bookId,
+            title = title,
+            block = block,
+            generator = generator,
+            identities = identities,
+            attempt = attempt,
+            result = direct,
+        )
+        direct = confirmPendingEvents(
+            bookId = bookId,
             generator = generator,
             title = title,
             author = author,
             chapters = block.chapters,
-            includeBlockSummary = includeBlockSummary,
+            identities = identities,
+            model = generator.label,
+            promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+            schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
             attempt = attempt,
-            forceEvents = forceEvents,
+            result = direct,
         )
         val expected = block.chapters.map { it.index }.toSet()
         if (direct.draft != null) {
@@ -205,7 +291,9 @@ class KnowledgeV2IngestionService @Inject constructor(
                     blockStart = block.startChapterIndex,
                     blockEnd = block.endChapterIndex,
                     blockSummary = writableSummary,
+                    chapterSources = block.chapters.associate { it.index to it.text },
                     blockKind = KnowledgeBlockKind.DIRECT.name,
+                    narrator = narrator,
                     summaryKnowledgeType = if (generator.isLocal && !forceEvents) {
                         KnowledgeType.LOCAL_FALLBACK.name
                     } else {
@@ -224,6 +312,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     bookId, title, author, block.copy(chapters = retryChapters), generator,
                     includeBlockSummary = false, onBatchStart = onBatchStart, attempt = attempt + 1,
                     forceEvents = forceEvents, multiPass = multiPass,
+                    narratorProbeChapters = narratorProbeChapters,
                 )
                 return BlockResult(
                     done = done + retried.done,
@@ -257,6 +346,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             return ingest(
                 bookId, title, author, block, generator, includeBlockSummary,
                 onBatchStart, attempt + 1, forceEvents, multiPass,
+                narratorProbeChapters,
             )
         }
         if (action == KnowledgeFailureAction.SPLIT_BATCH && block.chapters.size > 1) {
@@ -265,10 +355,12 @@ class KnowledgeV2IngestionService @Inject constructor(
                 ingest(
                     bookId, title, author, block.copy(chapters = block.chapters.take(mid)), generator,
                     false, onBatchStart, attempt + 1, forceEvents, multiPass,
+                    narratorProbeChapters,
                 ),
                 ingest(
                     bookId, title, author, block.copy(chapters = block.chapters.drop(mid)), generator,
                     false, onBatchStart, attempt + 1, forceEvents, multiPass,
+                    narratorProbeChapters,
                 ),
             ))
         }
@@ -278,6 +370,32 @@ class KnowledgeV2IngestionService @Inject constructor(
             direct.errorMessage ?: "分块抽取失败",
             systemicFailures = systemicFailureCount(direct.failureType, attempt),
         )
+    }
+
+    private suspend fun narratorFor(
+        bookId: String,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+        generator: TextGenerator,
+    ): KnowledgeNarratorIdentity? {
+        val probeChapters = chapters.take(3)
+        val fingerprint = KnowledgeNarratorProbe.fingerprint(generator.cacheTag, probeChapters)
+        narratorCache[bookId]?.takeIf { it.fingerprint == fingerprint }?.let { return it.narrator }
+        val outcome = runCatching {
+            KnowledgeNarratorProbe.detectOutcome(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = probeChapters,
+            )
+        }.getOrNull()
+        if (outcome?.definitive == true) {
+            narratorCache[bookId] = NarratorCacheEntry(fingerprint, outcome.narrator)
+        } else {
+            narratorCache.remove(bookId)
+        }
+        return outcome?.narrator
     }
 
     /**
@@ -294,6 +412,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         chapter: BookChapter,
         identity: com.booknext.app.data.local.db.ChapterIdentityEntity?,
         generator: TextGenerator,
+        narrator: KnowledgeNarratorIdentity?,
         onBatchStart: suspend (List<BookChapter>) -> Unit,
     ): BlockResult {
         val chapterIdentity = identity ?: return BlockResult(
@@ -324,10 +443,12 @@ class KnowledgeV2IngestionService @Inject constructor(
             } else {
                 onBatchStart(listOf(chapter))
                 val result = extractLocalPassWithRetry(
+                    bookId = bookId,
                     generator = generator,
                     title = title,
                     author = author,
                     chapter = chapter,
+                    identity = chapterIdentity,
                     pass = pass,
                     knownCharacters = knownCharacters,
                 )
@@ -379,6 +500,8 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = block.startChapterIndex,
             blockEnd = block.endChapterIndex,
             blockSummary = null,
+            chapterSources = mapOf(chapter.index to chapter.text),
+            narrator = narrator,
             summaryKnowledgeType = KnowledgeType.EXPLICIT.name,
         )
         if (!written.ok) {
@@ -389,25 +512,71 @@ class KnowledgeV2IngestionService @Inject constructor(
     }
 
     private suspend fun extractLocalPassWithRetry(
+        bookId: String,
         generator: TextGenerator,
         title: String,
         author: String,
         chapter: BookChapter,
+        identity: com.booknext.app.data.local.db.ChapterIdentityEntity,
         pass: KnowledgeLocalPass,
         knownCharacters: List<String>,
     ): KnowledgeChunkExtractor.Result {
         var attempt = 1
         while (true) {
-            val result = KnowledgeChunkExtractor.extract(
+            val startedAt = System.currentTimeMillis()
+            var result = try {
+                KnowledgeChunkExtractor.extract(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    chapters = listOf(chapter),
+                    includeBlockSummary = false,
+                    attempt = attempt,
+                    forceEvents = true,
+                    localPass = pass,
+                    knownCharacters = knownCharacters,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                attemptRecorder.recordUnexpectedFailure(
+                    bookId = bookId,
+                    chapters = listOf(chapter),
+                    identities = mapOf(chapter.index to identity),
+                    model = generator.label,
+                    mode = KnowledgeExtractionAttemptMode.MULTI_PASS,
+                    passIndex = pass.index,
+                    promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
+                    schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                    startedAt = startedAt,
+                    failure = KnowledgeRetryPolicy.classify(error),
+                )
+                throw error
+            }
+            attemptRecorder.recordResult(
+                bookId = bookId,
+                chapters = listOf(chapter),
+                identities = mapOf(chapter.index to identity),
+                model = generator.label,
+                mode = KnowledgeExtractionAttemptMode.MULTI_PASS,
+                passIndex = pass.index,
+                promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = startedAt,
+                result = result,
+            )
+            result = confirmPendingEvents(
+                bookId = bookId,
                 generator = generator,
                 title = title,
                 author = author,
                 chapters = listOf(chapter),
-                includeBlockSummary = false,
+                identities = mapOf(chapter.index to identity),
+                model = generator.label,
+                promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
                 attempt = attempt,
-                forceEvents = true,
-                localPass = pass,
-                knownCharacters = knownCharacters,
+                result = result,
             )
             if (!result.failed) return result
             val action = KnowledgeRetryPolicy.action(
@@ -419,6 +588,247 @@ class KnowledgeV2IngestionService @Inject constructor(
             delay(KnowledgeRetryPolicy.retryDelayMs(attempt, result.failureType))
             attempt++
         }
+    }
+
+    private suspend fun refineFlaggedEvents(
+        bookId: String,
+        title: String,
+        block: KnowledgeBlockPlan,
+        generator: TextGenerator,
+        identities: Map<Int, ChapterIdentityEntity>,
+        attempt: Int,
+        result: KnowledgeChunkExtractor.Result,
+    ): KnowledgeChunkExtractor.Result {
+        val draft = result.draft ?: return result
+        val sourceByIndex = block.chapters.associateBy { it.index }
+        val flaggedChapterIds = draft.chapters.mapNotNull { chapter ->
+            val source = sourceByIndex[chapter.chapterIndex] ?: return@mapNotNull null
+            val density = KnowledgeEventDensityPolicy.evaluate(
+                source.text.length,
+                chapter.events.size,
+            )
+            val hasMicroActions = chapter.events.any { event ->
+                com.booknext.app.ai.KnowledgeGoldenEvaluation.isLikelyMicroAction(
+                    event.text,
+                    event.participants,
+                )
+            }
+            chapter.chapterIndex.takeIf { density.overdense || hasMicroActions }
+        }.toSet()
+        if (flaggedChapterIds.isEmpty()) return result
+
+        val chapters = draft.chapters.toMutableList()
+        val failed = result.failedChapterIds.toMutableSet()
+        val chapterStates = result.chapterStates.toMutableMap()
+        val eventStates = result.eventStates.toMutableMap()
+        val issues = draft.issues.toMutableList()
+        var removedEvents = 0
+        var refinementFailure: KnowledgeCallFailure? = null
+
+        flaggedChapterIds.forEach { chapterIndex ->
+            val arrayIndex = chapters.indexOfFirst { it.chapterIndex == chapterIndex }
+            val original = chapters.getOrNull(arrayIndex) ?: return@forEach
+            val source = sourceByIndex[chapterIndex] ?: return@forEach
+            val startedAt = System.currentTimeMillis()
+            val refined = KnowledgeEventRefiner.refine(
+                generator = generator,
+                bookTitle = title,
+                chapter = source,
+                chapterSummary = original.summary,
+                candidates = original.events,
+                attempt = attempt,
+            )
+            attemptRecorder.recordEventRefinement(
+                bookId = bookId,
+                chapter = source,
+                identity = identities[chapterIndex],
+                model = generator.label,
+                promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = startedAt,
+                refinement = refined,
+            )
+            if (refined.failed) {
+                if (chapterIndex in failed) {
+                    refinementFailure = refined.failureType
+                }
+                issues += "章节 $chapterIndex 事件精炼失败：${refined.errorMessage.orEmpty()}"
+                return@forEach
+            }
+            val events = if (refined.confirmedEmpty) emptyList() else refined.events
+            val refinedDensity = KnowledgeEventDensityPolicy.evaluate(
+                source.text.length,
+                events.size,
+            )
+            if (refinedDensity.overdense) {
+                refinementFailure = KnowledgeCallFailure.EVENT_OVERDENSE
+                failed += chapterIndex
+                issues += "章节 $chapterIndex 事件精炼后仍超过密度上限 ${refinedDensity.hardMax}"
+                return@forEach
+            }
+            chapters[arrayIndex] = original.copy(
+                events = events,
+                eventsConfirmedEmpty = refined.confirmedEmpty,
+            )
+            val completion = if (events.isNotEmpty()) {
+                KnowledgeExtractionCompletion.COMPLETE
+            } else {
+                KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            }
+            chapterStates[chapterIndex] = com.booknext.app.ai.KnowledgeChapterExtractionState(
+                status = completion,
+                issues = listOf("事件精炼 ${original.events.size}→${events.size}"),
+            )
+            eventStates[chapterIndex] = completion
+            failed -= chapterIndex
+            removedEvents += (original.events.size - events.size).coerceAtLeast(0)
+            issues += "章节 $chapterIndex 事件精炼：${original.events.size}→${events.size}"
+        }
+
+        val outputFailureType = when {
+            result.formatMismatch -> KnowledgeCallFailure.FORMAT
+            result.finishReason.equals("length", ignoreCase = true) ->
+                KnowledgeCallFailure.OUTPUT_TRUNCATED
+            else -> null
+        }
+        val allResolved = failed.isEmpty() && outputFailureType == null
+        val failureType = if (allResolved) {
+            KnowledgeCallFailure.NONE
+        } else {
+            refinementFailure
+                ?: outputFailureType
+                ?: result.failureType.takeIf { it != KnowledgeCallFailure.NONE }
+                ?: KnowledgeCallFailure.EVENT_OVERDENSE
+        }
+        val failedChapterIds = if (failed.isEmpty() && outputFailureType != null) {
+            result.failedChapterIds
+        } else {
+            failed
+        }
+        val distinctIssues = issues.distinct()
+        return result.copy(
+            draft = draft.copy(chapters = chapters, issues = distinctIssues),
+            failed = !allResolved,
+            errorMessage = distinctIssues.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            resultCategory = if (allResolved) {
+                "success_with_refinement"
+            } else {
+                KnowledgeRetryPolicy.category(failureType)
+            },
+            failureType = failureType,
+            failedChapterIds = failedChapterIds,
+            droppedEvents = result.droppedEvents + removedEvents,
+            chapterStates = chapterStates,
+            eventStates = eventStates,
+        )
+    }
+
+    private suspend fun confirmPendingEvents(
+        bookId: String,
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        chapters: List<BookChapter>,
+        identities: Map<Int, com.booknext.app.data.local.db.ChapterIdentityEntity>,
+        model: String,
+        promptVersion: Int,
+        schemaVersion: Int,
+        attempt: Int,
+        result: KnowledgeChunkExtractor.Result,
+    ): KnowledgeChunkExtractor.Result {
+        val pending = chapters.filter { chapter ->
+            result.eventStates[chapter.index] ==
+                com.booknext.app.ai.KnowledgeExtractionCompletion.PARTIAL &&
+                result.chapterStates[chapter.index]?.status ==
+                com.booknext.app.ai.KnowledgeExtractionCompletion.PARTIAL
+        }
+        var resolved = result
+        pending.forEach { chapter ->
+            val startedAt = System.currentTimeMillis()
+            val confirmation = try {
+                KnowledgeChunkExtractor.confirmEventPresence(
+                    generator = generator,
+                    title = title,
+                    author = author,
+                    chapter = chapter,
+                    attempt = attempt,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                attemptRecorder.recordEventConfirmation(
+                    bookId = bookId,
+                    chapter = chapter,
+                    identity = identities[chapter.index],
+                    model = model,
+                    status = KnowledgeChunkExtractor.EventPresence.UNKNOWN,
+                    promptVersion = promptVersion,
+                    schemaVersion = schemaVersion,
+                    startedAt = startedAt,
+                    finishReason = null,
+                    errorCode = KnowledgeRetryPolicy.classify(error).name,
+                )
+                return@forEach
+            }
+            attemptRecorder.recordEventConfirmation(
+                bookId = bookId,
+                chapter = chapter,
+                identity = identities[chapter.index],
+                model = model,
+                status = confirmation.status,
+                promptVersion = promptVersion,
+                schemaVersion = schemaVersion,
+                startedAt = startedAt,
+                finishReason = confirmation.finishReason,
+                errorCode = confirmation.failureType.takeUnless {
+                    it == KnowledgeCallFailure.NONE
+                }?.name,
+            )
+            if (confirmation.status == KnowledgeChunkExtractor.EventPresence.NONE) {
+                resolved = KnowledgeEventConfirmationPolicy.applyNoEvents(resolved, chapter.index)
+            } else if (confirmation.status == KnowledgeChunkExtractor.EventPresence.PRESENT) {
+                val fallbackStartedAt = System.currentTimeMillis()
+                val fallback = try {
+                    KnowledgeChunkExtractor.extractEventCandidates(
+                        generator = generator,
+                        title = title,
+                        author = author,
+                        chapter = chapter,
+                        attempt = attempt,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    null
+                }
+                if (fallback != null) {
+                    attemptRecorder.recordEventFallback(
+                        bookId = bookId,
+                        chapter = chapter,
+                        identity = identities[chapter.index],
+                        model = model,
+                        fallback = fallback,
+                        promptVersion = promptVersion,
+                        schemaVersion = schemaVersion,
+                        startedAt = fallbackStartedAt,
+                    )
+                    when {
+                        fallback.events.isNotEmpty() ->
+                            resolved = KnowledgeEventConfirmationPolicy.applyEvents(
+                                resolved,
+                                chapter.index,
+                                fallback.events,
+                            )
+                        fallback.confirmedEmpty ->
+                            resolved = KnowledgeEventConfirmationPolicy.applyNoEvents(
+                                resolved,
+                                chapter.index,
+                            )
+                    }
+                }
+            }
+        }
+        return resolved
     }
 
     /**
@@ -450,6 +860,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = block.startChapterIndex,
             blockEnd = block.endChapterIndex,
             blockSummary = null,
+            chapterSources = mapOf(chapter.index to chapter.text),
             summaryKnowledgeType = KnowledgeType.LOCAL_FALLBACK.name,
         )
         return written.ok
@@ -463,18 +874,49 @@ class KnowledgeV2IngestionService @Inject constructor(
         chapter: BookChapter,
         generator: TextGenerator,
     ): String? {
-        val extracted = KnowledgeChunkExtractor.extract(
-            generator = generator,
-            title = title,
-            author = author,
+        val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
+        val startedAt = System.currentTimeMillis()
+        val extracted = try {
+            KnowledgeChunkExtractor.extract(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = listOf(chapter),
+                includeBlockSummary = false,
+                forceEvents = true,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            attemptRecorder.recordUnexpectedFailure(
+                bookId = bookId,
+                chapters = listOf(chapter),
+                identities = identities,
+                model = generator.label,
+                mode = KnowledgeExtractionAttemptMode.DIRECT,
+                passIndex = 0,
+                promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+                schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+                startedAt = startedAt,
+                failure = KnowledgeRetryPolicy.classify(error),
+            )
+            throw error
+        }
+        attemptRecorder.recordResult(
+            bookId = bookId,
             chapters = listOf(chapter),
-            includeBlockSummary = false,
-            forceEvents = true,
+            identities = identities,
+            model = generator.label,
+            mode = KnowledgeExtractionAttemptMode.DIRECT,
+            passIndex = 0,
+            promptVersion = KnowledgeChunkPrompts.PROMPT_VERSION,
+            schemaVersion = KnowledgeChunkPrompts.SCHEMA_VERSION,
+            startedAt = startedAt,
+            result = extracted,
         )
         val draft = extracted.draft ?: return extracted.errorMessage ?: "事件补齐失败"
         val valid = draft.chapters.firstOrNull { it.chapterIndex == chapter.index }
             ?: return extracted.errorMessage ?: "事件补齐结果缺少目标章节"
-        val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
         val written = writer.writeBlock(
             bookId = bookId,
             model = generator.label,
@@ -484,6 +926,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             blockStart = chapter.index,
             blockEnd = chapter.index,
             blockSummary = null,
+            chapterSources = mapOf(chapter.index to chapter.text),
             summaryKnowledgeType = KnowledgeType.EXPLICIT.name,
         )
         return if (written.ok) null else written.message

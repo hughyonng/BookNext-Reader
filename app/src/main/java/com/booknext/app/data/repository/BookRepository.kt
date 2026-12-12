@@ -9,6 +9,7 @@ import com.booknext.app.data.service.CoverService
 import com.booknext.app.util.MobiException
 import com.booknext.app.util.MobiToEpub
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -29,6 +30,9 @@ class BookRepository @Inject constructor(
     private val bookFileService: BookFileService,
     private val coverService: CoverService,
     @ApplicationContext private val context: Context,
+    private val knowledgePassageStore: KnowledgePassageStore,
+    private val knowledgeSearchIndexer: KnowledgeSearchIndexer,
+    private val knowledgeVectorStore: KnowledgeVectorStore,
 ) {
     // ── Observables ────────────────────────────────────
     fun observeAll(): Flow<List<BookEntity>> = bookDao.observeAll()
@@ -43,7 +47,10 @@ class BookRepository @Inject constructor(
     // ── Single CRUD ────────────────────────────────────
     suspend fun getById(id: String): BookEntity? = bookDao.getById(id)
     suspend fun upsert(book: BookEntity) = bookDao.upsert(book)
-    suspend fun deleteById(bookId: String) = bookDao.deleteById(bookId)
+    suspend fun deleteById(bookId: String) {
+        bookDao.deleteById(bookId)
+        deleteKnowledgeIndex(bookId)
+    }
     suspend fun toggleFavorite(bookId: String) = bookDao.toggleFavorite(bookId)
     suspend fun updateCategory(bookId: String, category: String) = bookDao.updateCategory(bookId, category)
     suspend fun getByCategory(category: String): List<BookEntity> = bookDao.getByCategory(category)
@@ -65,6 +72,7 @@ class BookRepository @Inject constructor(
             ?.filter { it.name.startsWith("${bookId}_") }
             ?.forEach { it.delete() }
         bookDao.deleteById(bookId)
+        deleteKnowledgeIndex(bookId)
     }
 
     /**
@@ -76,8 +84,30 @@ class BookRepository @Inject constructor(
             val p = b.filePath
             p.isNullOrBlank() || !File(p).exists()
         }
-        gone.forEach { bookDao.deleteById(it.bookId) }
+        gone.forEach {
+            bookDao.deleteById(it.bookId)
+            deleteKnowledgeIndex(it.bookId)
+        }
         gone.size
+    }
+
+    private suspend fun deleteKnowledgeIndex(bookId: String) {
+        if (bookId.isBlank()) return
+        try {
+            knowledgePassageStore.deleteBook(bookId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            android.util.Log.w("BookNext", "清理段落检索索引失败：$bookId", e)
+        }
+        try {
+            knowledgeVectorStore.deleteBook(bookId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            android.util.Log.w("BookNext", "清理向量索引失败：$bookId", e)
+        }
+        knowledgeSearchIndexer.deleteBook(bookId)
     }
 
     // ── Progress ───────────────────────────────────────

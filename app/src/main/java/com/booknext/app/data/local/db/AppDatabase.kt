@@ -34,8 +34,11 @@ import androidx.room.RoomDatabase
         KnowledgeBlockEntity::class,
         KnowledgeDependencyEntity::class,
         KnowledgeLocalPassEntity::class,
+        KnowledgeExtractionAttemptEntity::class,
+        ChapterSourceMetaEntity::class,
+        EntityAttributeEntity::class,
     ],
-    version = 17,
+    version = 24,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -57,6 +60,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeEventGraphDao(): KnowledgeEventGraphDao
     abstract fun knowledgeDependencyDao(): KnowledgeDependencyDao
     abstract fun knowledgeLocalPassDao(): KnowledgeLocalPassDao
+    abstract fun knowledgeExtractionAttemptDao(): KnowledgeExtractionAttemptDao
+    abstract fun chapterSourceMetaDao(): ChapterSourceMetaDao
+    abstract fun entityAttributeDao(): EntityAttributeDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -233,6 +239,97 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL(KnowledgeLocalPassSchema.CREATE_TABLE)
                 KnowledgeLocalPassSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v18：逐章持久化每次模型抽取尝试和统一完成度，供截断、质量和进度审计。 */
+        val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(KnowledgeExtractionAttemptSchema.CREATE_TABLE)
+                KnowledgeExtractionAttemptSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v19：持久化章节来源分类，供知识抽取和完成进度排除明确的前置/版权/目录内容。 */
+        val MIGRATION_18_19 = object : androidx.room.migration.Migration(18, 19) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(ChapterSourceMetaSchema.CREATE_TABLE)
+                ChapterSourceMetaSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v20：给事件参与者补置信度、解析方法和去重唯一索引。 */
+        val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `event_participants` ADD COLUMN `confidence` TEXT NOT NULL DEFAULT 'HIGH'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `event_participants` ADD COLUMN `resolutionMethod` TEXT NOT NULL DEFAULT 'legacy'",
+                )
+                db.execSQL(
+                    "DELETE FROM `event_participants` WHERE `id` NOT IN (" +
+                        "SELECT MIN(`id`) FROM `event_participants` GROUP BY `eventId`,`entityId`)",
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_event_participants_eventId_entityId`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_participants_eventId_entityId` " +
+                        "ON `event_participants` (`eventId`, `entityId`)",
+                )
+            }
+        }
+
+        /** v21：记录每章事件完成度，支持只补抽尚未确认的零事件章节。 */
+        val MIGRATION_20_21 = object : androidx.room.migration.Migration(20, 21) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `chapter_knowledge_status` " +
+                        "ADD COLUMN `eventStatus` TEXT NOT NULL DEFAULT 'legacy_unknown'",
+                )
+            }
+        }
+
+        /** v22：把源文件缺章从模型失败中拆出来，避免误计入重试预算。 */
+        val MIGRATION_21_22 = object : androidx.room.migration.Migration(21, 22) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `book_knowledge_state` " +
+                        "ADD COLUMN `sourceMissingChapters` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
+        /** v23：持久化实体属性，先承载物品分类、质量和过滤原因。 */
+        val MIGRATION_22_23 = object : androidx.room.migration.Migration(22, 23) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(EntityAttributeSchema.CREATE_TABLE)
+                EntityAttributeSchema.CREATE_INDICES.forEach { db.execSQL(it) }
+            }
+        }
+
+        /** v24：持久化 evidence 字符坐标、坐标基准和来源，旧数据明确标为待回填。 */
+        val MIGRATION_23_24 = object : androidx.room.migration.Migration(23, 24) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `charStart` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `charEnd` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `sourceContentHash` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `offsetBasis` TEXT NOT NULL DEFAULT 'unknown'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `knowledge_evidence` " +
+                        "ADD COLUMN `offsetSource` TEXT NOT NULL DEFAULT 'legacy_missing'",
+                )
             }
         }
     }

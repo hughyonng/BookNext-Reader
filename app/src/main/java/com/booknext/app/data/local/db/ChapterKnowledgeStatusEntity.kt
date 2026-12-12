@@ -38,6 +38,7 @@ data class ChapterKnowledgeStatusEntity(
     val attemptCount: Int = 0,
     val lastError: String? = null,
     val updatedAt: Long = 0L,
+    val eventStatus: String = ChapterKnowledgeStatus.LEGACY_UNKNOWN,
 )
 
 /** [ChapterKnowledgeStatusEntity.summaryStatus]/[ChapterKnowledgeStatusEntity.characterStatus] 的取值 */
@@ -50,6 +51,8 @@ object ChapterKnowledgeStatus {
     const val EMPTY_CONFIRMED = "empty_confirmed"
     /** 这次没拿到有效结果（调用失败，或者看起来像漏写格式）——不覆盖旧数据，等重试 */
     const val FAILED = "failed"
+    /** 旧版本没有逐章事件完成度；只有零事件章节会被定向补抽。 */
+    const val LEGACY_UNKNOWN = "legacy_unknown"
 }
 
 object ChapterKnowledgeStatusSchema {
@@ -75,6 +78,16 @@ interface ChapterKnowledgeStatusDao {
 
     @Query("SELECT * FROM chapter_knowledge_status WHERE bookId=:bookId AND chapterIndex=:chapterIndex LIMIT 1")
     suspend fun forChapter(bookId: String, chapterIndex: Int): ChapterKnowledgeStatusEntity?
+
+    @Query(
+        "SELECT DISTINCT s.chapterIndex FROM chapter_knowledge_status s " +
+            "WHERE s.bookId=:bookId AND s.summaryStatus='done' " +
+            "AND s.eventStatus IN ('legacy_unknown','failed') " +
+            "AND NOT EXISTS (" +
+            "SELECT 1 FROM event_sources e WHERE e.bookId=s.bookId AND e.chapterIndex=s.chapterIndex" +
+            ")",
+    )
+    suspend fun zeroEventChaptersNeedingConfirmation(bookId: String): List<Int>
 
     @Query("DELETE FROM chapter_knowledge_status WHERE bookId=:bookId AND chapterIndex=:chapterIndex")
     suspend fun clearChapter(bookId: String, chapterIndex: Int)

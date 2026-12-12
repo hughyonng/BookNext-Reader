@@ -21,7 +21,7 @@ enum class KnowledgeType {
     LEGACY_UNVERIFIED,
 }
 
-enum class EntityMentionStatus { PENDING, RESOLVED, SUSPECTED, FAILED }
+enum class EntityMentionStatus { PENDING, RESOLVED, SUSPECTED, FAILED, FILTERED_QUALITY }
 
 @Entity(
     tableName = "canonical_entities",
@@ -91,6 +91,20 @@ data class ChapterEntityMentionEntity(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+object KnowledgeEvidenceOffsetBasis {
+    const val RAW_CHAPTER = "raw_chapter"
+    const val NORMALIZED_CHAPTER = "normalized_chapter"
+    const val UNKNOWN = "unknown"
+}
+
+object KnowledgeEvidenceOffsetSource {
+    const val PERSISTED = "persisted"
+    const val QUOTE_LOOKUP_UNIQUE = "quote_lookup_unique"
+    const val QUOTE_LOOKUP_ORDERED = "quote_lookup_ordered"
+    const val LEGACY_MISSING = "legacy_missing"
+    const val UNRESOLVED = "unresolved"
+}
+
 @Entity(
     tableName = "entity_suspected_links",
     indices = [
@@ -135,6 +149,11 @@ data class KnowledgeEvidenceEntity(
     val beforeText: String = "",
     val afterText: String = "",
     val contentHash: String = "",
+    val charStart: Long = 0L,
+    val charEnd: Long = 0L,
+    val sourceContentHash: String = "",
+    val offsetBasis: String = KnowledgeEvidenceOffsetBasis.UNKNOWN,
+    val offsetSource: String = KnowledgeEvidenceOffsetSource.LEGACY_MISSING,
     val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -165,6 +184,8 @@ object KnowledgeEntityGraphSchema {
             "`chapterIndex` INTEGER NOT NULL, `formatType` TEXT NOT NULL, `locatorType` TEXT NOT NULL, " +
             "`locatorData` TEXT NOT NULL, `quoteText` TEXT NOT NULL, `normalizedText` TEXT NOT NULL, " +
             "`beforeText` TEXT NOT NULL, `afterText` TEXT NOT NULL, `contentHash` TEXT NOT NULL, " +
+            "`charStart` INTEGER NOT NULL, `charEnd` INTEGER NOT NULL, " +
+            "`sourceContentHash` TEXT NOT NULL, `offsetBasis` TEXT NOT NULL, `offsetSource` TEXT NOT NULL, " +
             "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`evidenceId`))",
     )
 
@@ -254,6 +275,9 @@ interface KnowledgeEntityGraphDao {
 
     @Query("DELETE FROM chapter_entity_mentions WHERE bookId=:bookId AND stableChapterId=:stableChapterId")
     suspend fun clearMentionsForChapter(bookId: String, stableChapterId: String)
+
+    @Query("DELETE FROM chapter_entity_mentions WHERE bookId=:bookId AND entityId=:entityId")
+    suspend fun clearMentionsForEntity(bookId: String, entityId: String)
 
     @Query("DELETE FROM entity_aliases WHERE bookId=:bookId")
     suspend fun clearAliases(bookId: String)

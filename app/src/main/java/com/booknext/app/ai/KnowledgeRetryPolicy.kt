@@ -12,6 +12,8 @@ enum class KnowledgeCallFailure {
     FORMAT,
     CHAPTER_SET_MISMATCH,
     EVIDENCE_MISMATCH,
+    EVENT_OVERDENSE,
+    EVENT_UNDER_EXTRACTED,
     PARSE_ERROR,
     CANCELLED,
 }
@@ -38,6 +40,8 @@ object KnowledgeRetryPolicy {
         "no_ch" -> KnowledgeCallFailure.FORMAT
         "chapter_set_mismatch" -> KnowledgeCallFailure.CHAPTER_SET_MISMATCH
         "evidence_mismatch" -> KnowledgeCallFailure.EVIDENCE_MISMATCH
+        "event_overdense" -> KnowledgeCallFailure.EVENT_OVERDENSE
+        "event_under_extracted" -> KnowledgeCallFailure.EVENT_UNDER_EXTRACTED
         "parse_error" -> KnowledgeCallFailure.PARSE_ERROR
         "success_with_drops" -> KnowledgeCallFailure.NONE
         "cancelled" -> KnowledgeCallFailure.CANCELLED
@@ -82,6 +86,8 @@ object KnowledgeRetryPolicy {
         KnowledgeCallFailure.FORMAT -> "no_ch"
         KnowledgeCallFailure.CHAPTER_SET_MISMATCH -> "chapter_set_mismatch"
         KnowledgeCallFailure.EVIDENCE_MISMATCH -> "evidence_mismatch"
+        KnowledgeCallFailure.EVENT_OVERDENSE -> "event_overdense"
+        KnowledgeCallFailure.EVENT_UNDER_EXTRACTED -> "event_under_extracted"
         KnowledgeCallFailure.PARSE_ERROR -> "parse_error"
         KnowledgeCallFailure.CANCELLED -> "cancelled"
     }
@@ -114,6 +120,12 @@ object KnowledgeRetryPolicy {
             KnowledgeCallFailure.EVIDENCE_MISMATCH ->
                 if (hasFailedChapters) KnowledgeFailureAction.RETRY_FAILED_CHAPTERS
                 else KnowledgeFailureAction.LEGACY_FALLBACK
+            KnowledgeCallFailure.EVENT_OVERDENSE ->
+                if (attempt < MAX_SAME_BATCH_ATTEMPTS) KnowledgeFailureAction.RETRY_SAME_BATCH
+                else KnowledgeFailureAction.SPLIT_BATCH
+            KnowledgeCallFailure.EVENT_UNDER_EXTRACTED ->
+                if (attempt < MAX_SAME_BATCH_ATTEMPTS) KnowledgeFailureAction.RETRY_SAME_BATCH
+                else KnowledgeFailureAction.SPLIT_BATCH
             KnowledgeCallFailure.OUTPUT_TRUNCATED -> KnowledgeFailureAction.SPLIT_BATCH
             KnowledgeCallFailure.PARSE_ERROR ->
                 if (attempt < MAX_SAME_BATCH_ATTEMPTS) KnowledgeFailureAction.RETRY_SAME_BATCH

@@ -19,9 +19,9 @@ object KnowledgeNamePolicy {
     )
     private val genericItems = setOf(
         "希望", "控制", "情况", "事情", "问题", "意见", "消息", "时间",
-        "力量", "生命", "世界", "书籍", "东西", "衣服", "纸条", "点心",
-        "矿石", "食物", "水", "钱", "票子", "物品", "工具",
+        "力量", "生命", "世界", "东西", "物品",
     )
+    private val firstPersonAliases = setOf("我", "俺", "咱")
     private val factionSuffixes = listOf(
         "党委", "党支部", "支部", "教会", "教廷", "王国", "帝国", "公国",
         "联邦", "联盟", "同盟", "公司", "商会", "议会", "委员会", "指挥部",
@@ -41,10 +41,11 @@ object KnowledgeNamePolicy {
     }
 
     fun usableEntityName(name: String): Boolean {
-        return usableAlias(name)
+        return name.trim() !in firstPersonAliases && usableAlias(name)
     }
 
     fun usableEntityName(name: String, type: String): Boolean {
+        if (name.trim() in firstPersonAliases) return false
         if (!usableAlias(name)) return false
         val normalized = ChapterIdentityPlanner.normalizeForIdentity(name)
         return when (normalizeType(type)) {
@@ -79,6 +80,7 @@ object KnowledgeNamePolicy {
 
     fun usableAlias(alias: String): Boolean {
         val clean = alias.trim()
+        if (clean in firstPersonAliases) return true
         if (clean.length < 2) return false
         if (clean in placeholders || clean in genericTitles) return false
         return ChapterIdentityPlanner.normalizeForIdentity(clean).isNotBlank()

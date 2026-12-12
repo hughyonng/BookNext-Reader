@@ -8,6 +8,7 @@ import com.booknext.app.ai.CharacterCard
 import com.booknext.app.ai.CharacterMerger
 import com.booknext.app.ai.KnowledgeCoverage
 import com.booknext.app.ai.KnowledgeCite
+import com.booknext.app.ai.KnowledgePassageHit
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.KnowledgeAccessScope
@@ -38,7 +39,8 @@ class AiBookMaterialProvider @Inject constructor(
         var coverageNote = ""
         var overviewInsufficient = false
         val knowledgeCites = mutableListOf<KnowledgeCite>()
-        val excerpts = when (val route = AskIntent.route(question)) {
+        val intentRoute = AskIntent.route(question)
+        val excerpts = when (intentRoute) {
             AskIntent.Route.RANGE -> {
                 val rangeRef = AskIntent.rangeRef(question)
                 if (rangeRef == null) {
@@ -109,7 +111,7 @@ class AiBookMaterialProvider @Inject constructor(
                 }
             }
             else -> {
-                if (route == AskIntent.Route.OVERVIEW && bookKey.isNotBlank()) {
+                if (intentRoute == AskIntent.Route.OVERVIEW && bookKey.isNotBlank()) {
                     if (visibleSummaries.isNotEmpty()) {
                         knowledgeContext = visibleSummaries.map { it.objectText }
                         val first = visibleSummaries.first().chapterIndex
@@ -170,11 +172,27 @@ class AiBookMaterialProvider @Inject constructor(
             knowledgeContext = knowledgeContext + graphLines
             if (coverageNote.isBlank()) coverageNote = "新版结构知识仅覆盖当前可见章节"
         }
+        val passageHits = if (graph != null && bookKey.isNotBlank() &&
+            intentRoute != AskIntent.Route.RANGE &&
+            intentRoute != AskIntent.Route.POSITIONAL
+        ) {
+            runCatching {
+                knowledgeSearch.searchPassages(
+                    snapshot = graph,
+                    query = searchHint,
+                    limit = 3,
+                    chapters = snap.chapters,
+                ).hits
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val finalExcerpts = mergePassageExcerpts(excerpts, passageHits, snap)
         return AskMaterial(
             messages = ReadPrompts.askBookMessages(
-                title, author, question, excerpts, history, guard, knowledgeContext, coverageNote, overviewInsufficient,
+                title, author, question, finalExcerpts, history, guard, knowledgeContext, coverageNote, overviewInsufficient,
             ),
-            excerpts = excerpts,
+            excerpts = finalExcerpts,
             overviewInsufficient = overviewInsufficient,
             knowledgeCites = knowledgeCites.distinctBy { it.id },
         )
@@ -302,6 +320,41 @@ class AiBookMaterialProvider @Inject constructor(
         return BookCorpus.search(question, pool, 6).ifEmpty {
             BookCorpus.nearPosition(snap.passages, if (guard) snap.pos else null, 6)
         }
+    }
+
+    /**
+     * 保留原有内存 BM25 的排序，同时补入持久化 passage 的精确命中。
+     *
+     * 持久化 passage 负责跨章节、跨重启的原文召回；内存检索负责当前阅读快照和
+     * 已读范围的快速回退。两者都在 [snap] 的可见章节范围内，命中文本再用
+     * chapterIndex + charStart/charEnd 映射回当前正文，避免旧索引文本直接作为引用。
+     */
+    private fun mergePassageExcerpts(
+        base: List<com.booknext.app.ai.Passage>,
+        hits: List<KnowledgePassageHit>,
+        snap: AiCorpus.Snapshot,
+    ): List<com.booknext.app.ai.Passage> {
+        if (hits.isEmpty()) return base
+        val extra = hits.mapIndexedNotNull { index, hit ->
+            val chapter = snap.chapters.firstOrNull { it.index == hit.chapterIndex }
+                ?: return@mapIndexedNotNull null
+            if (hit.quote.isBlank() || hit.charStart < 0 || hit.charEnd <= hit.charStart ||
+                hit.charEnd > chapter.text.length
+            ) {
+                return@mapIndexedNotNull null
+            }
+            com.booknext.app.ai.Passage(
+                id = 1_000_000 + index,
+                chapter = hit.chapterIndex,
+                title = hit.chapterTitle.ifBlank { chapter.title },
+                start = hit.charStart,
+                text = hit.quote,
+                chapterLength = chapter.text.length,
+            )
+        }
+        return (base + extra)
+            .distinctBy { listOf(it.chapter, it.start, it.text.trim().take(80)) }
+            .take(8)
     }
 
     private suspend fun graphSnapshot(

@@ -18,7 +18,8 @@ enum class KnowledgeLocalPass(
     ;
 
     companion object {
-        const val PROMPT_VERSION = 1
+        /** 第 9 版要求第一人称章节输出叙述者，并让事件遍使用已知别名归一“我/俺/咱”。 */
+        const val PROMPT_VERSION = 9
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }
@@ -34,15 +35,17 @@ object KnowledgeLocalPassMerger {
             "合并结果必须属于同一章"
         }
         val summaries = ordered.map { it.summary.trim() }.filter { it.isNotBlank() }
+        val mergedEvents = mergeEvents(ordered.flatMap { it.events })
         return KnowledgeChapterDraft(
             chapterIndex = chapterIndex,
             summary = summaries.firstOrNull().orEmpty(),
             summaryEvidence = "",
-            events = mergeEvents(ordered.flatMap { it.events }),
+            events = mergedEvents,
             characters = mergeNamed(ordered.flatMap { it.characters }, "PERSON"),
             places = mergeNamed(ordered.flatMap { it.places }, "PLACE"),
             factions = mergeNamed(ordered.flatMap { it.factions }, "FACTION"),
             items = mergeNamed(ordered.flatMap { it.items }, "ITEM"),
+            eventsConfirmedEmpty = mergedEvents.isEmpty() && ordered.any { it.eventsConfirmedEmpty },
         )
     }
 
@@ -62,6 +65,14 @@ object KnowledgeLocalPassMerger {
                             ChapterIdentityPlanner.normalizeForIdentity(it) == normalized
                         } ?: normalized
                     },
+                actorMention = previous.actorMention.ifBlank { value.actorMention },
+                patientMention = previous.patientMention.ifBlank { value.patientMention },
+                eventType = if (previous.eventType == "ACTION") value.eventType else previous.eventType,
+                importance = when {
+                    previous.importance == "KEY" || value.importance == "KEY" -> "KEY"
+                    previous.importance == "NORMAL" || value.importance == "NORMAL" -> "NORMAL"
+                    else -> "MINOR"
+                },
             )
         }
         return seen.values.toList()

@@ -6,13 +6,25 @@ import com.booknext.app.ai.AiModelSelection
 import com.booknext.app.ai.AiSettings
 import com.booknext.app.ai.AiSurface
 import com.booknext.app.ai.BookChapter
+import com.booknext.app.ai.KnowledgeChapterSourceKind
 import com.booknext.app.ai.KnowledgeBuildMode
 import com.booknext.app.ai.KnowledgeBuildProgress
+import com.booknext.app.ai.KnowledgeExtractionCompletion
+import com.booknext.app.ai.KnowledgeVectorIndexAvailability
+import com.booknext.app.ai.KnowledgeVectorIndexCoordinator
+import com.booknext.app.ai.KnowledgeVectorIndexProgress
+import com.booknext.app.ai.VectorModelState
+import com.booknext.app.ai.VectorModelStore
+import com.booknext.app.ai.VectorModels
+import com.booknext.app.ai.VectorSettings
 import com.booknext.app.data.local.db.BookEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
+import com.booknext.app.data.local.db.ChapterKnowledgeStatusDao
+import com.booknext.app.data.local.db.ChapterSourceMetaDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
+import com.booknext.app.data.local.db.KnowledgeExtractionAttemptDao
 import com.booknext.app.data.local.db.KnowledgeRunEventEntity
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.KnowledgeAccessScope
@@ -25,8 +37,11 @@ import com.booknext.app.ui.reader.KnowledgeReviewUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class KnowledgeQualityCounts(
@@ -34,9 +49,18 @@ data class KnowledgeQualityCounts(
     val places: Int = 0,
     val factions: Int = 0,
     val items: Int = 0,
+    val filteredItems: Int = 0,
     val events: Int = 0,
     val aliases: Int = 0,
     val suspected: Int = 0,
+    val failedChapters: Int = 0,
+    val sourceMissingChapters: Int = 0,
+    val nonBodyChapters: Int = 0,
+    val partialAttempts: Int = 0,
+    val invalidAttempts: Int = 0,
+    val truncatedAttempts: Int = 0,
+    val noParticipantEvents: Int = 0,
+    val zeroEventChapters: Int = 0,
 )
 
 @HiltViewModel
@@ -44,12 +68,18 @@ class KnowledgeDetailViewModel @Inject constructor(
     private val books: BookRepository,
     private val content: KnowledgeBookContentLoader,
     private val stateDao: KnowledgeBuildStateDao,
+    private val chapterStatusDao: ChapterKnowledgeStatusDao,
+    private val chapterSourceMetaDao: ChapterSourceMetaDao,
+    private val attemptDao: KnowledgeExtractionAttemptDao,
     private val dependencyDao: KnowledgeDependencyDao,
     private val eventDao: KnowledgeEventGraphDao,
     private val knowledgeRead: KnowledgeReadRepository,
     private val knowledge: AiBookKnowledgeCoordinator,
     private val knowledgeReview: KnowledgeReviewCoordinator,
     private val settings: AiSettings,
+    private val vectorIndex: KnowledgeVectorIndexCoordinator,
+    private val vectorSettings: VectorSettings,
+    private val vectorModelStore: VectorModelStore,
 ) : ViewModel(), KnowledgeReviewActions {
     private val _book = MutableStateFlow<BookEntity?>(null)
     val book: StateFlow<BookEntity?> = _book
@@ -74,6 +104,23 @@ class KnowledgeDetailViewModel @Inject constructor(
     val quality: StateFlow<KnowledgeQualityCounts> = _quality
 
     val progress: StateFlow<Map<String, KnowledgeBuildProgress>> = knowledge.progress
+    val vectorProgress: StateFlow<Map<String, KnowledgeVectorIndexProgress>> = vectorIndex.progress
+    val vectorAvailability: StateFlow<KnowledgeVectorIndexAvailability> = combine(
+        vectorSettings.enabled,
+        vectorSettings.modelId,
+        vectorModelStore.state,
+    ) { enabled, modelId, states ->
+        val model = VectorModels.byId(modelId)
+        KnowledgeVectorIndexAvailability(
+            enabled = enabled,
+            model = model,
+            modelReady = model != null && states[model.id] is VectorModelState.Ready,
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        KnowledgeVectorIndexAvailability(),
+    )
     override val knowledgeReviewState: StateFlow<KnowledgeReviewUiState> = knowledgeReview.state
 
     private val _selection = MutableStateFlow(settings.modelSelection(AiSurface.KNOWLEDGE))
@@ -143,14 +190,42 @@ class KnowledgeDetailViewModel @Inject constructor(
             val snapshot = knowledgeRead.snapshot(
                 KnowledgeAccessScope(bookId, Int.MAX_VALUE, guardEnabled = false, includeLowTrust = false),
             )
+            val sourceMeta = runCatching { chapterSourceMetaDao.forBook(bookId) }
+                .getOrDefault(emptyList())
+            val zeroEventChapters = runCatching {
+                chapterStatusDao.zeroEventChaptersNeedingConfirmation(bookId)
+            }.getOrDefault(emptyList())
+            val participantEventIds = snapshot.eventParticipants.map { it.eventId }.toSet()
             _quality.value = KnowledgeQualityCounts(
                 people = snapshot.entities.count { it.entityType == "PERSON" },
                 places = snapshot.entities.count { it.entityType == "PLACE" },
                 factions = snapshot.entities.count { it.entityType == "FACTION" },
                 items = snapshot.entities.count { it.entityType == "ITEM" },
+                filteredItems = snapshot.filteredItems,
                 events = snapshot.events.size,
                 aliases = snapshot.aliases.size,
                 suspected = snapshot.suspectedLinks.size,
+                failedChapters = _buildState.value?.failedChapters ?: 0,
+                sourceMissingChapters = _buildState.value?.sourceMissingChapters
+                    ?: sourceMeta.count { it.sourceKind == KnowledgeChapterSourceKind.SOURCE_MISSING.name },
+                nonBodyChapters = sourceMeta.count {
+                    it.sourceKind !in setOf(
+                        KnowledgeChapterSourceKind.BODY.name,
+                        KnowledgeChapterSourceKind.UNKNOWN.name,
+                        KnowledgeChapterSourceKind.SOURCE_MISSING.name,
+                    )
+                },
+                partialAttempts = attemptDao.countByStatus(
+                    bookId,
+                    KnowledgeExtractionCompletion.PARTIAL.name,
+                ),
+                invalidAttempts = attemptDao.countByStatus(
+                    bookId,
+                    KnowledgeExtractionCompletion.INVALID.name,
+                ),
+                truncatedAttempts = attemptDao.truncatedCount(bookId),
+                noParticipantEvents = snapshot.events.count { it.eventId !in participantEventIds },
+                zeroEventChapters = zeroEventChapters.size,
             )
         }
     }
@@ -165,6 +240,15 @@ class KnowledgeDetailViewModel @Inject constructor(
     }
 
     fun dismissOffer() = knowledge.dismiss()
+
+    fun buildVectorIndex() {
+        if (bookId.isBlank() || _chapters.value.isEmpty()) return
+        vectorIndex.start(bookId, _chapters.value)
+    }
+
+    fun cancelVectorIndex() {
+        if (bookId.isNotBlank()) vectorIndex.cancel(bookId)
+    }
 
     fun setSelection(value: AiModelSelection) {
         if (_selection.value == value) return

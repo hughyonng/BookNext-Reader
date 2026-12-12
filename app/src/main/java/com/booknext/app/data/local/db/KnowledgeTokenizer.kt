@@ -13,7 +13,7 @@ object KnowledgeTokenizer {
         "how", "why", "when", "which", "not", "but", "its", "into", "about",
     )
     private val CHINESE_STOP = setOf(
-        "什么", "怎么", "为什么", "哪里", "哪些", "是不", "不是", "一个", "这个", "那个",
+        "什么", "为什", "怎么", "哪里", "哪些", "是不", "不是", "一个", "这个", "那个",
         "我们", "他们", "你们", "以及", "这本", "本书", "书里", "里面",
     )
 

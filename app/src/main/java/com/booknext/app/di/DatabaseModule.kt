@@ -18,6 +18,9 @@ import com.booknext.app.data.local.db.KnowledgeEntityGraphDao
 import com.booknext.app.data.local.db.KnowledgeEventGraphDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.KnowledgeLocalPassDao
+import com.booknext.app.data.local.db.KnowledgeExtractionAttemptDao
+import com.booknext.app.data.local.db.ChapterSourceMetaDao
+import com.booknext.app.data.local.db.EntityAttributeDao
 import com.booknext.app.data.local.db.BilingualTranslationDao
 import com.booknext.app.data.local.db.AnnotationDao
 import com.booknext.app.data.local.db.ReadingSessionDao
@@ -27,6 +30,9 @@ import com.booknext.app.data.repository.AnnotationRepository
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.ChapterRepository
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
+import com.booknext.app.data.repository.KnowledgePassageStore
+import com.booknext.app.data.repository.KnowledgeSearchIndexer
+import com.booknext.app.data.repository.KnowledgeVectorStore
 import com.booknext.app.data.repository.ReadingSessionRepository
 import com.booknext.app.data.service.BookFileService
 import com.booknext.app.data.service.CoverService
@@ -62,6 +68,13 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_14_15,
                 AppDatabase.MIGRATION_15_16,
                 AppDatabase.MIGRATION_16_17,
+                AppDatabase.MIGRATION_17_18,
+                AppDatabase.MIGRATION_18_19,
+                AppDatabase.MIGRATION_19_20,
+                AppDatabase.MIGRATION_20_21,
+                AppDatabase.MIGRATION_21_22,
+                AppDatabase.MIGRATION_22_23,
+                AppDatabase.MIGRATION_23_24,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
@@ -88,6 +101,10 @@ object DatabaseModule {
     @Provides fun provideKnowledgeEventGraphDao(db: AppDatabase): KnowledgeEventGraphDao = db.knowledgeEventGraphDao()
     @Provides fun provideKnowledgeDependencyDao(db: AppDatabase): KnowledgeDependencyDao = db.knowledgeDependencyDao()
     @Provides fun provideKnowledgeLocalPassDao(db: AppDatabase): KnowledgeLocalPassDao = db.knowledgeLocalPassDao()
+    @Provides fun provideKnowledgeExtractionAttemptDao(db: AppDatabase): KnowledgeExtractionAttemptDao =
+        db.knowledgeExtractionAttemptDao()
+    @Provides fun provideChapterSourceMetaDao(db: AppDatabase): ChapterSourceMetaDao = db.chapterSourceMetaDao()
+    @Provides fun provideEntityAttributeDao(db: AppDatabase): EntityAttributeDao = db.entityAttributeDao()
 
     // ── Prefs ──────────────────────────────────────────
 
@@ -105,7 +122,18 @@ object DatabaseModule {
         bookFileService: BookFileService,
         coverService: CoverService,
         @ApplicationContext ctx: Context,
-    ): BookRepository = BookRepository(bookDao, bookFileService, coverService, ctx)
+        knowledgePassageStore: KnowledgePassageStore,
+        knowledgeSearchIndexer: KnowledgeSearchIndexer,
+        knowledgeVectorStore: KnowledgeVectorStore,
+    ): BookRepository = BookRepository(
+        bookDao,
+        bookFileService,
+        coverService,
+        ctx,
+        knowledgePassageStore,
+        knowledgeSearchIndexer,
+        knowledgeVectorStore,
+    )
 
     @Provides @Singleton
     fun provideAnnotationRepository(dao: AnnotationDao): AnnotationRepository =

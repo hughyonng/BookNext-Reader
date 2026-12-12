@@ -6,15 +6,19 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include <dlfcn.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "llama.h"
+
+extern "C" int sqlite3_vec_init(void *db, char **pzErrMsg, const void *pApi);
 
 #define LOG_TAG "BookNextMT"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -169,6 +173,103 @@ Java_com_booknext_app_offline_LlamaNative_nativeLoad(JNIEnv * env, jobject, jstr
     llama_set_abort_callback(ctx, abort_cb, e);
     LOGI("离线翻译模型已加载，线程 %d，上下文 %u", cp.n_threads, cp.n_ctx);
     return reinterpret_cast<jlong>(e);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_booknext_app_data_local_db_SqliteVecNative_nativeRegister(JNIEnv *, jobject) {
+    void * sqlite = dlopen("libsqliteJni.so", RTLD_NOW | RTLD_GLOBAL);
+    if (sqlite == nullptr) return -1;
+    using AutoExtension = int (*)(void (*)(void));
+    auto auto_extension = reinterpret_cast<AutoExtension>(dlsym(sqlite, "sqlite3_auto_extension"));
+    if (auto_extension == nullptr) return -2;
+    return auto_extension(reinterpret_cast<void (*)(void)>(sqlite3_vec_init));
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_booknext_app_offline_LlamaNative_nativeLoadEmbedding(
+    JNIEnv * env, jobject, jstring jpath, jint n_threads, jint n_ctx, jboolean cls_pooling) {
+    std::call_once(g_backend_once, [] { llama_backend_init(); });
+    const std::string path = to_std(env, jpath);
+
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    llama_model * model = llama_model_load_from_file(path.c_str(), mp);
+    if (model == nullptr) {
+        throw_java(env, "load_failed");
+        return 0;
+    }
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) (n_ctx > 0 ? n_ctx : 512);
+    // embedding 必须让整段文本一次进入同一个 ubatch；上限由用户选择的 n_ctx 控制。
+    cp.n_batch = cp.n_ctx;
+    cp.n_ubatch = cp.n_ctx;
+    cp.n_threads = n_threads > 0 ? n_threads : 4;
+    cp.n_threads_batch = cp.n_threads;
+    cp.embeddings = true;
+    cp.pooling_type = cls_pooling ? LLAMA_POOLING_TYPE_CLS : LLAMA_POOLING_TYPE_MEAN;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (ctx == nullptr) {
+        llama_model_free(model);
+        throw_java(env, "ctx_failed");
+        return 0;
+    }
+
+    auto * e = new Engine();
+    e->model = model;
+    e->ctx = ctx;
+    e->vocab = llama_model_get_vocab(model);
+    llama_set_embeddings(ctx, true);
+    llama_set_abort_callback(ctx, abort_cb, e);
+    return reinterpret_cast<jlong>(e);
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_booknext_app_offline_LlamaNative_nativeEmbed(
+    JNIEnv * env, jobject, jlong handle, jstring jtext) {
+    auto * e = reinterpret_cast<Engine *>(handle);
+    if (e == nullptr) { throw_java(env, "load_failed"); return nullptr; }
+    std::lock_guard<std::mutex> lock(e->busy);
+    e->cancel.store(false);
+    llama_memory_clear(llama_get_memory(e->ctx), true);
+
+    const std::string text = to_std(env, jtext);
+    std::vector<llama_token> toks = tokenize(e->vocab, text);
+    const int32_t n_ctx = (int32_t) llama_n_ctx(e->ctx);
+    if (toks.empty()) { throw_java(env, "empty_text"); return nullptr; }
+    if ((int32_t) toks.size() > n_ctx) { throw_java(env, "text_too_long"); return nullptr; }
+    if (llama_decode(e->ctx, llama_batch_get_one(toks.data(), (int32_t) toks.size())) != 0) {
+        throw_java(env, "embed_failed");
+        return nullptr;
+    }
+    const int32_t dim = llama_model_n_embd(e->model);
+    const float * raw = llama_get_embeddings_seq(e->ctx, 0);
+    if (raw == nullptr || dim <= 0) {
+        throw_java(env, "embedding_unavailable");
+        return nullptr;
+    }
+    std::vector<float> out((size_t) dim);
+    double norm = 0.0;
+    for (int32_t i = 0; i < dim; ++i) {
+        out[i] = raw[i];
+        norm += (double) raw[i] * (double) raw[i];
+    }
+    const double scale = norm > 0.0 ? 1.0 / std::sqrt(norm) : 1.0;
+    for (int32_t i = 0; i < dim; ++i) out[i] = (float) (out[i] * scale);
+    jfloatArray result = env->NewFloatArray(dim);
+    if (result != nullptr) env->SetFloatArrayRegion(result, 0, dim, out.data());
+    return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_booknext_app_offline_LlamaNative_nativeCountTokens(
+    JNIEnv * env, jobject, jlong handle, jstring jtext) {
+    auto * e = reinterpret_cast<Engine *>(handle);
+    if (e == nullptr) { throw_java(env, "load_failed"); return 0; }
+    std::lock_guard<std::mutex> lock(e->busy);
+    const std::string text = to_std(env, jtext);
+    if (text.empty()) return 0;
+    return (jint) tokenize(e->vocab, text).size();
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL

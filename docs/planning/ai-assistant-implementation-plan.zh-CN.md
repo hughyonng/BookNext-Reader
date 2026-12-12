@@ -660,6 +660,15 @@ errorCode
 
 目标：先收住阅读页核心问答，不改行为，不加新权限规则。
 
+状态：**已完成（2026-12-12）**。
+
+- 新增 `domain/bookqa/AskBookModels.kt`、`AskBookUseCase.kt`。
+- 移动 `AiBookMaterialProvider`、`AskMaterial`、`ToolMaterial`。
+- 阅读页改用 `Flow<AskBookEvent>`，保留增量输出、缓存、引用和防剧透扫描。
+- 新增 `AskBookUseCaseCharacterizationTest`。
+- 完整 JVM 单测通过。
+- Debug 主源码与 AndroidTest 源码编译通过。
+
 新建：
 
 ```text

@@ -1,0 +1,230 @@
+package com.booknext.app.domain.bookqa
+
+import com.booknext.app.ai.AiCache
+import com.booknext.app.ai.AiCacheKeys
+import com.booknext.app.ai.AiChunk
+import com.booknext.app.ai.AiCorpus
+import com.booknext.app.ai.CiteRef
+import com.booknext.app.ai.Passage
+import com.booknext.app.ai.PromptVersions
+import com.booknext.app.ai.ReadPrompts
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
+
+/** Shared book-question path for the reader sheet and the future App-level assistant. */
+@Singleton
+class AskBookUseCase @Inject constructor(
+    private val materials: BookQaMaterialSource,
+    private val cache: AiCache,
+) {
+    fun execute(request: AskBookRequest): Flow<AskBookEvent> = flow {
+        val snapshot = request.snapshot
+        if (request.mode != AskBookMode.READER_CONTEXT || snapshot == null) {
+            emit(AskBookEvent.Failed("当前正文还在准备，请稍后重试"))
+            return@flow
+        }
+        emit(AskBookEvent.Started(request.generator.label))
+        try {
+            val tool = request.tool
+            if (tool == null) {
+                executeAsk(request, snapshot)
+            } else {
+                executeTool(request, snapshot, tool)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emit(AskBookEvent.Failed(e.message ?: "读取知识库失败"))
+        }
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.executeAsk(
+        request: AskBookRequest,
+        snapshot: AiCorpus.Snapshot,
+    ) {
+        val material = withContext(Dispatchers.Default) {
+            materials.ask(
+                question = request.modelQuestion,
+                snap = snapshot,
+                title = request.title,
+                author = request.author,
+                guard = request.guardEnabled,
+                history = request.history,
+                bookKey = request.bookId,
+                searchHint = request.searchHint,
+            )
+        }
+        emit(AskBookEvent.ContextReady(willGenerate = true))
+        val answer = collectAnswer(request, material.messages)
+            ?: return
+        emit(AskBookEvent.Completed(askResult(request, material, answer)))
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.executeTool(
+        request: AskBookRequest,
+        snapshot: AiCorpus.Snapshot,
+        tool: ReadPrompts.Tool,
+    ) {
+        val prepared = withContext(Dispatchers.Default) {
+            materials.tool(
+                tool = tool,
+                snap = snapshot,
+                title = request.title,
+                author = request.author,
+                guard = request.guardEnabled,
+                bookKey = request.bookId,
+            )
+        }
+        if (prepared == null) {
+            emit(AskBookEvent.Failed("这一节还没有可用的文字，或还没读到内容"))
+            return
+        }
+
+        val cacheKey = toolCacheKey(request, snapshot, tool, prepared)
+        val cached = if (request.force) null else cache.get(cacheKey)
+        if (cached != null) {
+            emit(
+                AskBookEvent.ContextReady(
+                    scope = prepared.scope,
+                    people = prepared.people,
+                    willGenerate = false,
+                ),
+            )
+            emit(
+                AskBookEvent.Completed(
+                    toolResult(
+                        request = request,
+                        prepared = prepared,
+                        answer = cached,
+                        fromCache = true,
+                    ),
+                ),
+            )
+            return
+        }
+
+        emit(
+            AskBookEvent.ContextReady(
+                scope = prepared.scope,
+                people = prepared.people,
+                willGenerate = true,
+            ),
+        )
+        val answer = collectAnswer(request, prepared.messages)
+            ?: return
+        if (answer.isNotBlank()) cache.put(cacheKey, "tool", answer)
+        emit(
+            AskBookEvent.Completed(
+                toolResult(
+                    request = request,
+                    prepared = prepared,
+                    answer = answer,
+                    fromCache = false,
+                ),
+            ),
+        )
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.collectAnswer(
+        request: AskBookRequest,
+        messages: List<com.booknext.app.ai.ChatMessage>,
+    ): String? {
+        val answer = StringBuilder()
+        var failure: AiChunk.Failed? = null
+        request.generator.stream(messages).collect { chunk ->
+            when (chunk) {
+                is AiChunk.Text -> {
+                    answer.append(chunk.text)
+                    emit(AskBookEvent.TextDelta(chunk.text))
+                }
+                is AiChunk.Failed -> failure = chunk
+                is AiChunk.Stalled -> Unit
+                AiChunk.Done -> Unit
+            }
+        }
+        val failed = failure
+        if (failed != null) {
+            emit(AskBookEvent.Failed(failed.message))
+            return null
+        }
+        return answer.toString()
+    }
+
+    internal companion object {
+        fun askResult(
+            request: AskBookRequest,
+            material: AskMaterial,
+            answer: String,
+        ): AskBookResult {
+            val cited = ReadPrompts.citations(answer, material.excerpts.size)
+            val citations = if (cited.isNotEmpty()) {
+                cited.map { citeOf(it, material.excerpts[it - 1]) }
+            } else {
+                material.excerpts.take(3).mapIndexed { index, passage ->
+                    citeOf(index + 1, passage)
+                }
+            }
+            return AskBookResult(
+                answer = answer,
+                excerpts = material.excerpts,
+                citations = citations,
+                citesAreRefs = cited.isEmpty(),
+                knowledgeCites = material.knowledgeCites,
+                overviewInsufficient = material.overviewInsufficient,
+                engine = request.generator.label,
+            )
+        }
+
+        fun toolResult(
+            request: AskBookRequest,
+            prepared: ToolMaterial,
+            answer: String,
+            fromCache: Boolean,
+        ): AskBookResult = AskBookResult(
+            answer = answer,
+            knowledgeCites = prepared.knowledgeCites,
+            scope = prepared.scope,
+            fromCache = fromCache,
+            engine = request.generator.label,
+        )
+
+        fun toolCacheKey(
+            request: AskBookRequest,
+            snapshot: AiCorpus.Snapshot,
+            tool: ReadPrompts.Tool,
+            prepared: ToolMaterial,
+        ): String = AiCacheKeys.of(
+            "tool_" + tool.key,
+            request.bookId + "|" + snapshot.pos.chapter + "|" +
+                prepared.cacheKeyPart + "|" + request.guardEnabled,
+            "",
+            request.generator.cacheTag,
+            PromptVersions.TOOL,
+        )
+
+        fun citeOf(number: Int, passage: Passage): CiteRef =
+            CiteRef(
+                number,
+                passage.chapter,
+                passage.progression,
+                passage.title,
+                passage.text.take(80),
+            )
+    }
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class BookQaModule {
+    @Binds
+    abstract fun bindMaterialSource(provider: AiBookMaterialProvider): BookQaMaterialSource
+}

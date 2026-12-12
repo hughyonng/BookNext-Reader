@@ -1,4 +1,4 @@
-package com.booknext.app.ui.reader
+package com.booknext.app.domain.bookqa
 
 import com.booknext.app.ai.AiCorpus
 import com.booknext.app.ai.AskIntent
@@ -22,8 +22,8 @@ class AiBookMaterialProvider @Inject constructor(
     private val chapterKnowledge: ChapterKnowledgeRepository,
     private val knowledgeRead: KnowledgeReadRepository,
     private val knowledgeSearch: KnowledgeSearchService,
-) {
-    suspend fun ask(
+) : BookQaMaterialSource {
+    override suspend fun ask(
         question: String,
         snap: AiCorpus.Snapshot,
         title: String,
@@ -31,7 +31,7 @@ class AiBookMaterialProvider @Inject constructor(
         guard: Boolean,
         history: List<Pair<String, String>>,
         bookKey: String,
-        searchHint: String = question,
+        searchHint: String,
     ): AskMaterial {
         val graph = graphSnapshot(bookKey, snap, guard)
         val visibleSummaries = graph?.let(::v2SummaryFacts).orEmpty()
@@ -198,7 +198,7 @@ class AiBookMaterialProvider @Inject constructor(
         )
     }
 
-    suspend fun tool(
+    override suspend fun tool(
         tool: ReadPrompts.Tool,
         snap: AiCorpus.Snapshot,
         title: String,

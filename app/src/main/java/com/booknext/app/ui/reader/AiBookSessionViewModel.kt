@@ -3,11 +3,8 @@ package com.booknext.app.ui.reader
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.booknext.app.ai.AiCache
-import com.booknext.app.ai.AiCacheKeys
 import com.booknext.app.ai.AiChatStore
 import com.booknext.app.ai.AiChats
-import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiConfig
 import com.booknext.app.ai.AiCorpus
 import com.booknext.app.ai.AiEngine
@@ -24,13 +21,15 @@ import com.booknext.app.ai.ChatKind
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.CiteRef
 import com.booknext.app.ai.KnowledgeBuildMode
-import com.booknext.app.ai.Passage
-import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.ai.SpoilerGuard
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
 import com.booknext.app.data.repository.KnowledgeReadRepository
+import com.booknext.app.domain.bookqa.AskBookEvent
+import com.booknext.app.domain.bookqa.AskBookMode
+import com.booknext.app.domain.bookqa.AskBookRequest
+import com.booknext.app.domain.bookqa.AskBookUseCase
 import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeDependencyDao
 import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
@@ -54,7 +53,6 @@ import kotlinx.coroutines.withContext
 class AiBookSessionViewModel @Inject constructor(
     private val engine: AiEngine,
     private val settings: AiSettings,
-    private val cache: AiCache,
     private val chats: AiChatStore,
     private val instructionStore: AiInstructionStore,
     @ApplicationContext private val context: Context,
@@ -65,7 +63,7 @@ class AiBookSessionViewModel @Inject constructor(
     private val knowledgeEventGraphDao: KnowledgeEventGraphDao,
     private val knowledge: AiBookKnowledgeCoordinator,
     private val knowledgeReview: KnowledgeReviewCoordinator,
-    private val materials: AiBookMaterialProvider,
+    private val askBook: AskBookUseCase,
     private val sideActions: AiBookSideActions,
 ) : ViewModel(), KnowledgeReviewActions {
     private val prefs = context.getSharedPreferences(AiSettings.PREFS, Context.MODE_PRIVATE)
@@ -336,97 +334,73 @@ class AiBookSessionViewModel @Inject constructor(
         val index = _turns.value.size
         _turns.value = _turns.value + BookTurn(question, engine = generator.label)
 
+        val request = AskBookRequest(
+            bookId = bid,
+            title = title,
+            author = author,
+            question = question,
+            modelQuestion = modelQuestion,
+            searchHint = searchHint,
+            mode = AskBookMode.READER_CONTEXT,
+            snapshot = snap,
+            guardEnabled = _guard.value,
+            history = history,
+            generator = generator,
+            tool = tool,
+            force = force,
+        )
         requestJob = viewModelScope.launch {
-            if (tool != null) {
-                val prepared = withContext(Dispatchers.Default) {
-                    materials.tool(tool, snap, title, author, _guard.value, bid)
-                }
-                if (prepared == null) {
-                    update(index) { copy(loading = false, error = "这一节还没有可用的文字，或还没读到内容") }
-                    return@launch
-                }
-                _people.value = prepared.people
-                val key = AiCacheKeys.of(
-                    "tool_" + tool.key,
-                    bid + "|" + snap.pos.chapter + "|" + prepared.cacheKeyPart + "|" + _guard.value,
-                    "",
-                    generator.cacheTag,
-                    PromptVersions.TOOL,
-                )
-                val cached = if (force) null else cache.get(key)
-                if (cached != null) {
-                    update(index) {
-                        copy(
-                            answer = cached,
-                            loading = false,
-                            scope = prepared.scope,
-                            fromCache = true,
-                            knowledgeCites = prepared.knowledgeCites,
-                        )
+            val streamed = StringBuilder()
+            var shouldResumeKnowledge = false
+            try {
+                askBook.execute(request).collect { event ->
+                    when (event) {
+                        is AskBookEvent.Started -> Unit
+                        is AskBookEvent.ContextReady -> {
+                            if (event.scope.isNotBlank()) {
+                                update(index) { copy(scope = event.scope) }
+                            }
+                            if (event.people.isNotEmpty()) _people.value = event.people
+                            if (event.willGenerate) {
+                                knowledge.pauseForUserRequest()
+                            }
+                            shouldResumeKnowledge = true
+                        }
+                        is AskBookEvent.TextDelta -> {
+                            streamed.append(event.text)
+                            val scope = _turns.value.getOrNull(index)?.scope.orEmpty()
+                            update(index) { copy(answer = streamed.toString(), scope = scope) }
+                        }
+                        is AskBookEvent.Completed -> {
+                            val result = event.result
+                            update(index) {
+                                copy(
+                                    answer = result.answer,
+                                    loading = false,
+                                    cites = result.citations,
+                                    citesAreRefs = result.citesAreRefs,
+                                    scope = result.scope,
+                                    fromCache = result.fromCache,
+                                    knowledgeCites = result.knowledgeCites,
+                                    uncited = _guard.value &&
+                                        result.excerpts.isNotEmpty() &&
+                                        result.citesAreRefs,
+                                )
+                            }
+                            scanUnread(index, result.answer, bid, snap.pos.chapter)
+                            saveChat()
+                        }
+                        is AskBookEvent.Failed -> {
+                            update(index) { copy(loading = false, error = event.message) }
+                        }
                     }
-                    scanUnread(index, cached, bid, snap.pos.chapter)
-                    saveChat()
+                }
+            } finally {
+                if (shouldResumeKnowledge) {
                     knowledge.resumeAfterRequest(snap.chapters, snap.pos.chapter)
-                    return@launch
-                }
-                knowledge.pauseForUserRequest()
-                stream(index, generator, prepared.messages, prepared.scope)
-                val answer = _turns.value.getOrNull(index)?.answer.orEmpty()
-                update(index) { copy(knowledgeCites = prepared.knowledgeCites) }
-                if (answer.isNotBlank() && _turns.value.getOrNull(index)?.error == null) {
-                    cache.put(key, "tool", answer)
-                    scanUnread(index, answer, bid, snap.pos.chapter)
-                }
-            } else {
-                val material = withContext(Dispatchers.Default) {
-                    materials.ask(modelQuestion, snap, title, author, _guard.value, history, bid, searchHint)
-                }
-                knowledge.pauseForUserRequest()
-                stream(index, generator, material.messages, "")
-                val turn = _turns.value.getOrNull(index) ?: return@launch
-                val cited = ReadPrompts.citations(turn.answer, material.excerpts.size)
-                val refs = if (cited.isNotEmpty()) cited.map { citeOf(it, material.excerpts[it - 1]) }
-                else material.excerpts.take(3).mapIndexed { i, p -> citeOf(i + 1, p) }
-                val unread = if (_guard.value && bid.isNotBlank() && turn.answer.isNotBlank()) {
-                    withContext(Dispatchers.Default) {
-                        SpoilerGuard.unreadMentions(turn.answer, knowledgeRead.knownEntities(bid), snap.pos.chapter)
-                    }
-                } else emptyList()
-                update(index) {
-                    copy(
-                        cites = refs,
-                        citesAreRefs = cited.isEmpty(),
-                        knowledgeCites = material.knowledgeCites,
-                        unreadMentions = unread,
-                        uncited = _guard.value && material.excerpts.isNotEmpty() && cited.isEmpty(),
-                    )
                 }
             }
-            if (_turns.value.getOrNull(index)?.error == null) saveChat()
-            knowledge.resumeAfterRequest(snap.chapters, snap.pos.chapter)
         }
-    }
-
-    private suspend fun stream(
-        index: Int,
-        generator: com.booknext.app.ai.TextGenerator,
-        messages: List<com.booknext.app.ai.ChatMessage>,
-        scope: String,
-    ) {
-        val sb = StringBuilder()
-        var failure: AiChunk.Failed? = null
-        generator.stream(messages).collect { chunk ->
-            when (chunk) {
-                is AiChunk.Text -> {
-                    sb.append(chunk.text)
-                    update(index) { copy(answer = sb.toString(), scope = scope) }
-                }
-                is AiChunk.Failed -> failure = chunk
-                is AiChunk.Stalled -> {}
-                AiChunk.Done -> {}
-            }
-        }
-        update(index) { copy(loading = false, error = failure?.message) }
     }
 
     /** B8：所有书籍工具（包括新增的时间线和伏笔疑点）都必须经过未读实体扫描。 */
@@ -524,8 +498,6 @@ class AiBookSessionViewModel @Inject constructor(
     }
 
     private fun bookKey(): String = bookId.ifBlank { corpus.value?.bookKey.orEmpty() }
-    private fun citeOf(number: Int, passage: Passage) =
-        CiteRef(number, passage.chapter, passage.progression, passage.title, passage.text.take(80))
 
     override fun onCleared() {
         requestJob?.cancel()

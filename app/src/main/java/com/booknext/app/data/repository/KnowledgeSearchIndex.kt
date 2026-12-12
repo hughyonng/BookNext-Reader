@@ -87,6 +87,8 @@ class KnowledgeSearchIndexer @Inject constructor(
             })
             val chapters = snapshot.eventSources.groupBy { it.eventId }
                 .mapValues { (_, sources) -> sources.minOf { it.chapterIndex } }
+            val participantsByEvent = snapshot.eventParticipants.groupBy { it.eventId }
+            val eventsById = snapshot.events.associateBy { it.eventId }
             addAll(snapshot.events.map {
                 Document(
                     docId = it.eventId,
@@ -105,6 +107,29 @@ class KnowledgeSearchIndexer @Inject constructor(
                     chapterIndex = it.endChapter,
                     title = "第${it.startChapter + 1}~${it.endChapter + 1}章",
                     body = it.summary,
+                )
+            })
+            val sourcesByEvidence = snapshot.eventSources.groupBy { it.evidenceId }
+            addAll(snapshot.evidence.map { evidence ->
+                val linkedEvents = sourcesByEvidence[evidence.evidenceId]
+                    .orEmpty()
+                    .mapNotNull { source -> eventsById[source.eventId] }
+                    .distinctBy { it.eventId }
+                val eventContext = linkedEvents.flatMap { event ->
+                    val participants = participantsByEvent[event.eventId]
+                        .orEmpty()
+                        .mapNotNull { participant -> entityText[participant.entityId] }
+                    listOf(event.title, event.description, event.cause, event.result) + participants
+                }
+                Document(
+                    docId = evidenceDocumentId(evidence.evidenceId),
+                    bookId = evidence.bookId,
+                    chapterIndex = evidence.chapterIndex,
+                    title = evidence.quoteText,
+                    body = (listOf(evidence.normalizedText) + eventContext)
+                        .filter { value -> value.isNotBlank() }
+                        .distinct()
+                        .joinToString(" "),
                 )
             })
         }.filter { document ->
@@ -159,12 +184,14 @@ class KnowledgeSearchIndexer @Inject constructor(
                     "SELECT docId FROM `${KnowledgeSearchSchema.TABLE}` " +
                         "WHERE `${KnowledgeSearchSchema.TABLE}` MATCH ? AND bookId=? " +
                         "AND CAST(chapterIndex AS INTEGER)<=? " +
+                        "AND docId NOT LIKE ? " +
                         "ORDER BY bm25(`${KnowledgeSearchSchema.TABLE}`) LIMIT ?",
                 ).use { statement ->
                     statement.bindText(1, match)
                     statement.bindText(2, bookId)
                     statement.bindLong(3, maxVisibleChapterIndex.toLong())
-                    statement.bindLong(4, limit.toLong())
+                    statement.bindText(4, "$EVIDENCE_DOC_PREFIX%")
+                    statement.bindLong(5, limit.toLong())
                     buildList {
                         while (statement.step()) add(statement.getText(0))
                     }
@@ -173,6 +200,43 @@ class KnowledgeSearchIndexer @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            emptyList()
+        }
+    }
+
+    suspend fun searchEvidenceIds(
+        bookId: String,
+        maxVisibleChapterIndex: Int,
+        query: String,
+        limit: Int,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val match = KnowledgeSearchSchema.matchQuery(query) ?: return@withContext emptyList()
+        try {
+            withConnection { c ->
+                c.prepare(
+                    "SELECT docId FROM `${KnowledgeSearchSchema.TABLE}` " +
+                        "WHERE `${KnowledgeSearchSchema.TABLE}` MATCH ? AND bookId=? " +
+                        "AND CAST(chapterIndex AS INTEGER)<=? " +
+                        "AND docId LIKE ? " +
+                        "ORDER BY bm25(`${KnowledgeSearchSchema.TABLE}`, 0.0, 0.0, 0.0, 5.0, 1.0) " +
+                        "LIMIT ?",
+                ).use { statement ->
+                    statement.bindText(1, match)
+                    statement.bindText(2, bookId)
+                    statement.bindLong(3, maxVisibleChapterIndex.toLong())
+                    statement.bindText(4, "$EVIDENCE_DOC_PREFIX%")
+                    statement.bindLong(5, limit.toLong())
+                    buildList {
+                        while (statement.step()) {
+                            add(statement.getText(0).removePrefix(EVIDENCE_DOC_PREFIX))
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w("BookNext", "evidence 检索失败", e)
             emptyList()
         }
     }
@@ -278,5 +342,11 @@ class KnowledgeSearchIndexer @Inject constructor(
             if (runCatching { connection.prepare(sql).use { it.step() } }.isSuccess) return
         }
         error("当前 SQLite 构建没有可用的 FTS 模块")
+    }
+
+    companion object {
+        private const val EVIDENCE_DOC_PREFIX = "evidence:"
+
+        fun evidenceDocumentId(evidenceId: String): String = EVIDENCE_DOC_PREFIX + evidenceId
     }
 }

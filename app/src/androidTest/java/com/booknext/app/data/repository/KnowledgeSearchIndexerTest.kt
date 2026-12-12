@@ -2,7 +2,10 @@ package com.booknext.app.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.booknext.app.data.local.db.EventSourceEntity
 import com.booknext.app.data.local.db.KnowledgeEventEntity
+import com.booknext.app.data.local.db.KnowledgeEvidenceEntity
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -123,6 +126,73 @@ class KnowledgeSearchIndexerTest {
         }
         assertTrue(results.first.isEmpty())
         assertTrue(results.second.contains(event.eventId))
+
+        kotlinx.coroutines.runBlocking { indexer.deleteBook(bookId) }
+    }
+
+    @Test
+    fun evidenceFirstDocumentsDoNotLeakIntoProductionKnowledgeSearch() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val indexer = KnowledgeSearchIndexer(context)
+        val bookId = "indexer-evidence-first"
+        val event = event(bookId, "交付密信", "人物完成交接")
+        val evidence = KnowledgeEvidenceEntity(
+            evidenceId = "$bookId-evidence",
+            bookId = bookId,
+            stableChapterId = "$bookId-chapter-1",
+            chapterIndex = 1,
+            formatType = "text",
+            locatorType = "chapter_quote",
+            locatorData = "$bookId-chapter-1",
+            quoteText = "甲把密信交给乙",
+            normalizedText = "甲把密信交给乙",
+        )
+        val snapshot = KnowledgeSnapshot(
+            scope = KnowledgeAccessScope(bookId, maxVisibleChapterIndex = 10),
+            entities = emptyList(),
+            aliases = emptyList(),
+            mentions = emptyList(),
+            evidence = listOf(evidence),
+            facts = emptyList(),
+            events = listOf(event),
+            eventParticipants = emptyList(),
+            eventSources = listOf(
+                EventSourceEntity(
+                    eventId = event.eventId,
+                    bookId = bookId,
+                    evidenceId = evidence.evidenceId,
+                    stableChapterId = evidence.stableChapterId,
+                    chapterIndex = evidence.chapterIndex,
+                ),
+            ),
+            suspectedLinks = emptyList(),
+            blocks = emptyList(),
+            filteredItems = 0,
+        )
+
+        kotlinx.coroutines.runBlocking {
+            indexer.deleteBook(bookId)
+            indexer.ensureSnapshotIndexed(snapshot)
+        }
+
+        val results = kotlinx.coroutines.runBlocking {
+            Triple(
+                indexer.searchEvidenceIds(bookId, 10, "密信", 10),
+                indexer.searchIds(bookId, 10, "密信", 10),
+                indexer.searchIds(bookId, 10, "交付", 10),
+            )
+        }
+        val evidenceFirstHits = kotlinx.coroutines.runBlocking {
+            KnowledgeSearchService(indexer, null).searchEvidenceFirst(snapshot, "密信", 8)
+        }
+        assertTrue(results.first.contains(evidence.evidenceId))
+        assertFalse(results.second.contains(KnowledgeSearchIndexer.evidenceDocumentId(evidence.evidenceId)))
+        assertTrue(results.third.contains(event.eventId))
+        assertTrue(
+            evidenceFirstHits.any {
+                it.id == event.eventId && it.evidenceId == evidence.evidenceId
+            },
+        )
 
         kotlinx.coroutines.runBlocking { indexer.deleteBook(bookId) }
     }

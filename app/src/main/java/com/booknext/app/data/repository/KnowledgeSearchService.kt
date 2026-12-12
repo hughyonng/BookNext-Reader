@@ -84,6 +84,142 @@ class KnowledgeSearchService @Inject constructor(
         ),
     )
 
+    /**
+     * 评测专用 evidence-first 路径：先检索原文 evidence，再回指事实和事件。
+     * 不替换现有知识库检索，也不参与生产问答。
+     */
+    suspend fun searchEvidenceFirst(
+        snapshot: KnowledgeSnapshot,
+        query: String,
+        limit: Int = 8,
+    ): List<KnowledgeSearchHit> = withContext(Dispatchers.Default) {
+        if (query.isBlank()) return@withContext emptyList()
+        try {
+            indexer.ensureSnapshotIndexed(snapshot)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return@withContext emptyList()
+        }
+        val maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
+            snapshot.scope.maxVisibleChapterIndex
+        } else {
+            Int.MAX_VALUE
+        }
+        val directEvidenceIds = try {
+            indexer.searchEvidenceIds(
+                bookId = snapshot.scope.bookId,
+                maxVisibleChapterIndex = maxVisibleChapterIndex,
+                query = query,
+                limit = limit * 4,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        val evidenceById = snapshot.evidence.associateBy { it.evidenceId }
+        val eventsById = snapshot.events.associateBy { it.eventId }
+        val sourcesByEvent = snapshot.eventSources.groupBy { it.eventId }
+        val sourcesByEvidence = snapshot.eventSources.groupBy { it.evidenceId }
+        val factsByEvidence = snapshot.facts
+            .filter { it.evidenceId != null }
+            .groupBy { it.evidenceId }
+        val participantsByEvent = snapshot.eventParticipants.groupBy { it.eventId }
+        val queryEntityIds = KnowledgeQueryAliasExpander.expand(snapshot, query).matchedEntityIds
+        val queryMentionChapters = snapshot.mentions
+            .filter { it.entityId in queryEntityIds }
+            .map { it.chapterIndex }
+            .toSet()
+        val aliasesByEntity = snapshot.aliases.groupBy { it.entityId }
+        val entityText = snapshot.entities.associate { entity ->
+            val aliases = aliasesByEntity[entity.entityId].orEmpty().map { it.aliasText }
+            entity.entityId to (listOf(entity.canonicalName) + aliases).distinct().joinToString(" ")
+        }
+        val evidenceIds = directEvidenceIds
+            .distinct()
+            .take(limit * 4)
+        if (evidenceIds.isEmpty()) return@withContext emptyList()
+        val hits = LinkedHashMap<String, KnowledgeSearchHit>()
+
+        val orderedEvidenceIds = evidenceIds.withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<String>> { (_, evidenceId) ->
+                    if (queryEntityIds.isEmpty()) {
+                        false
+                    } else {
+                        val evidence = evidenceById[evidenceId]
+                        val participantMatch = sourcesByEvidence[evidenceId].orEmpty().any { source ->
+                            participantsByEvent[source.eventId].orEmpty().any {
+                                it.entityId in queryEntityIds
+                            }
+                        }
+                        participantMatch ||
+                            (evidence != null && evidence.chapterIndex in queryMentionChapters)
+                    }
+                }.thenBy { it.index },
+            )
+            .map { it.value }
+
+        orderedEvidenceIds.forEachIndexed { evidenceRank, evidenceId ->
+            val evidence = evidenceById[evidenceId] ?: return@forEachIndexed
+            val score = 1.0 / (evidenceRank + 1)
+            sourcesByEvidence[evidenceId].orEmpty().forEach { source ->
+                val event = eventsById[source.eventId] ?: return@forEach
+                val eventSources = sourcesByEvent[event.eventId].orEmpty()
+                val participants = participantsByEvent[event.eventId].orEmpty()
+                    .mapNotNull { entityText[it.entityId] }
+                    .joinToString(" ")
+                hits.putIfAbsent(
+                    "event:${event.eventId}",
+                    KnowledgeSearchHit(
+                        kind = "event",
+                        id = event.eventId,
+                        startChapter = eventSources.minOfOrNull { it.chapterIndex }
+                            ?: evidence.chapterIndex,
+                        endChapter = eventSources.maxOfOrNull { it.chapterIndex }
+                            ?: evidence.chapterIndex,
+                        evidenceId = evidence.evidenceId,
+                        quote = evidence.quoteText,
+                        text = listOf(
+                            evidence.quoteText,
+                            event.title,
+                            event.description,
+                            event.result,
+                            participants,
+                        ).filter { it.isNotBlank() }.joinToString(" "),
+                        score = score,
+                    ),
+                )
+            }
+            factsByEvidence[evidenceId].orEmpty().forEach { fact ->
+                hits.putIfAbsent(
+                    "fact:${fact.factId}",
+                    KnowledgeSearchHit(
+                        kind = "fact:${fact.factType}",
+                        id = fact.factId,
+                        startChapter = fact.chapterIndex,
+                        endChapter = fact.chapterIndex,
+                        evidenceId = evidence.evidenceId,
+                        quote = evidence.quoteText,
+                        text = listOf(evidence.quoteText, fact.predicate, fact.objectText)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" "),
+                        score = score,
+                    ),
+                )
+            }
+        }
+        hits.values
+            .sortedWith(
+                compareByDescending<KnowledgeSearchHit> { it.score }
+                    .thenBy { it.chapterIndex }
+                    .thenBy { it.id },
+            )
+            .take(limit)
+    }
+
     suspend fun search(
         snapshot: KnowledgeSnapshot,
         query: String,

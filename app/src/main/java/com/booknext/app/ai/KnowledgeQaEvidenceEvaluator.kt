@@ -14,6 +14,7 @@ data class KnowledgeQaEvaluationInput(
     val aliasPassageResult: KnowledgePassageSearchResult,
     val productionPassageResult: KnowledgePassageSearchResult,
     val subqueryResults: List<KnowledgePassageSearchResult>,
+    val evidenceFirstHits: List<KnowledgeSearchHit> = emptyList(),
 )
 
 data class KnowledgeQaEvidenceObservation(
@@ -34,6 +35,16 @@ data class KnowledgeQaCaseResult(
     val knowledgeUniqueRank: Int,
     val knowledgeUpperRank: Int,
     val knowledgeLocatorObservations: List<KnowledgeQaEvidenceObservation>,
+    val evidenceFirstMatchedConditions: Int,
+    val evidenceFirstRank: Int,
+    val evidenceFirstCompleteRank: Int,
+    val evidenceFirstSameChapterRank: Int,
+    val evidenceFirstUniqueRank: Int,
+    val evidenceFirstUpperRank: Int,
+    val evidenceFirstTop: String,
+    val evidenceFirstMaxChapter: Int,
+    val withEvidenceFirstMatchedConditions: Int,
+    val withEvidenceFirstCompleteRank: Int,
     val aliasPassageRank: Int,
     val productionPassageRank: Int,
     val productionCompleteRank: Int,
@@ -54,7 +65,9 @@ data class KnowledgeQaCaseResult(
 object KnowledgeQaEvidenceEvaluator {
     fun evaluate(input: KnowledgeQaEvaluationInput): KnowledgeQaCaseResult {
         val case = input.case
-        val locator = evaluateKnowledgeLocator(input)
+        val locator = evaluateKnowledgeLocator(input, input.knowledgeHits)
+        val evidenceFirstRanks = conditionRanks(input.evidenceFirstHits, case)
+        val evidenceFirstLocator = evaluateKnowledgeLocator(input, input.evidenceFirstHits)
         val matches = case.conditions.map { condition ->
             val knowledgeRank = input.knowledgeHits.indexOfFirst { hit ->
                 hit.matches(condition)
@@ -70,6 +83,12 @@ object KnowledgeQaEvidenceEvaluator {
         }
         val unionRanks = matches.map { it.unionRank }
         val productionRanks = matches.map { it.productionPassageRank }
+        val withEvidenceFirstRanks = matches.mapIndexed { index, match ->
+            minPositive(
+                match.knowledgeRank,
+                minPositive(match.productionPassageRank, evidenceFirstRanks[index]),
+            )
+        }
         val completeRank = when (case.combine) {
             KnowledgeQaCombine.ALL -> unionRanks.maxOfOrNull { it }
                 ?.takeIf { rank -> rank > 0 && unionRanks.all { it > 0 } }
@@ -97,6 +116,18 @@ object KnowledgeQaEvidenceEvaluator {
             knowledgeUniqueRank = locator.uniqueRank,
             knowledgeUpperRank = locator.upperRank,
             knowledgeLocatorObservations = locator.observations,
+            evidenceFirstMatchedConditions = evidenceFirstRanks.count { it > 0 },
+            evidenceFirstRank = firstPositive(evidenceFirstRanks),
+            evidenceFirstCompleteRank = completeRank(case.combine, evidenceFirstRanks),
+            evidenceFirstSameChapterRank = evidenceFirstLocator.sameChapterRank,
+            evidenceFirstUniqueRank = evidenceFirstLocator.uniqueRank,
+            evidenceFirstUpperRank = evidenceFirstLocator.upperRank,
+            evidenceFirstTop = input.evidenceFirstHits.take(3).joinToString("|") { hit ->
+                "${hit.kind}@${hit.startChapter}:${hit.quote.take(24)}"
+            },
+            evidenceFirstMaxChapter = input.evidenceFirstHits.maxOfOrNull { it.endChapter } ?: -1,
+            withEvidenceFirstMatchedConditions = withEvidenceFirstRanks.count { it > 0 },
+            withEvidenceFirstCompleteRank = completeRank(case.combine, withEvidenceFirstRanks),
             aliasPassageRank = firstPositive(matches.map { it.aliasPassageRank }),
             productionPassageRank = firstPositive(productionRanks),
             productionCompleteRank = productionCompleteRank,
@@ -145,8 +176,28 @@ object KnowledgeQaEvidenceEvaluator {
                 }
         }
 
+    private fun conditionRanks(
+        hits: List<KnowledgeSearchHit>,
+        case: KnowledgeQaCase,
+    ): List<Int> = case.conditions.map { condition ->
+        hits.indexOfFirst { hit -> hit.matches(condition) }
+            .let { index -> if (index >= 0) index + 1 else 0 }
+    }
+
+    private fun completeRank(
+        combine: KnowledgeQaCombine,
+        ranks: List<Int>,
+    ): Int = when (combine) {
+        KnowledgeQaCombine.ALL -> ranks.maxOfOrNull { it }
+            ?.takeIf { rank -> rank > 0 && ranks.all { it > 0 } }
+            ?: 0
+
+        KnowledgeQaCombine.ANY_OF -> firstPositive(ranks)
+    }
+
     private fun evaluateKnowledgeLocator(
         input: KnowledgeQaEvaluationInput,
+        hits: List<KnowledgeSearchHit>,
     ): KnowledgeLocatorEvaluation {
         val chapterByIndex = input.chapters.associateBy { it.index }
         val evidenceById = input.snapshot.evidence.associateBy { it.evidenceId }
@@ -166,7 +217,7 @@ object KnowledgeQaEvidenceEvaluator {
         var uniqueRank = 0
         var upperRank = 0
 
-        input.knowledgeHits.forEachIndexed { index, hit ->
+        hits.forEachIndexed { index, hit ->
             val evidence = when {
                 hit.kind == "event" -> sourcesByEvent[hit.id]
                     .orEmpty()

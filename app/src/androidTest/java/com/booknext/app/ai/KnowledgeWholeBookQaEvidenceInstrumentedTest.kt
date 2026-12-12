@@ -79,6 +79,11 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 query = case.question,
                 limit = RESULT_LIMIT,
             )
+            val evidenceFirstHits = knowledgeSearch.searchEvidenceFirst(
+                snapshot = snapshot,
+                query = case.question,
+                limit = RESULT_LIMIT,
+            )
             val productionPassage = knowledgeSearch.searchPassages(
                 snapshot = snapshot,
                 query = case.question,
@@ -114,6 +119,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                     aliasPassageResult = aliasPassage,
                     productionPassageResult = productionPassage,
                     subqueryResults = subqueries,
+                    evidenceFirstHits = evidenceFirstHits,
                 ),
             )
             Log.i(
@@ -130,6 +136,17 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                     "knowledgeSameChapterRank=${result.knowledgeSameChapterRank} " +
                     "knowledgeUniqueRank=${result.knowledgeUniqueRank} " +
                     "knowledgeUpperRank=${result.knowledgeUpperRank} " +
+                    "evidenceFirstConditions=" +
+                    "${result.evidenceFirstMatchedConditions}/${case.conditionCount} " +
+                    "evidenceFirstRank=${result.evidenceFirstRank} " +
+                    "evidenceFirstCompleteRank=${result.evidenceFirstCompleteRank} " +
+                    "evidenceFirstSameChapterRank=${result.evidenceFirstSameChapterRank} " +
+                    "evidenceFirstUniqueRank=${result.evidenceFirstUniqueRank} " +
+                    "evidenceFirstUpperRank=${result.evidenceFirstUpperRank} " +
+                    "evidenceFirstTop=${result.evidenceFirstTop} " +
+                    "withEvidenceFirstConditions=" +
+                    "${result.withEvidenceFirstMatchedConditions}/${case.conditionCount} " +
+                    "withEvidenceFirstCompleteRank=${result.withEvidenceFirstCompleteRank} " +
                     "aliasPassageRank=${result.aliasPassageRank} " +
                     "productionPassageRank=${result.productionPassageRank} " +
                     "unionRank=${result.unionRank} completeRank=${result.completeRank} " +
@@ -170,6 +187,7 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 val maxVisible = result.case.visibleThrough
                     ?: chaptersByLabel.getValue(result.case.bookLabel).maxOf { it.index }
                 result.knowledgeMaxChapter <= maxVisible &&
+                    result.evidenceFirstMaxChapter <= maxVisible &&
                     result.aliasPassageMaxChapter <= maxVisible &&
                     result.productionPassageMaxChapter <= maxVisible
             },
@@ -190,6 +208,9 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val knowledgeSameChapterHitAtK = baselineResults.count {
             it.knowledgeSameChapterRank in 1..RESULT_LIMIT
         }
+        val evidenceFirstUniqueLocatorHitAtK = baselineResults.count {
+            it.evidenceFirstUniqueRank in 1..RESULT_LIMIT
+        }
         assertTrue(
             "unique evidence locator 不应少于展示文本 anchor 命中：" +
                 "locator=$knowledgeUniqueLocatorHitAtK text=$knowledgeTextHitAtK",
@@ -199,6 +220,12 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             "同章诊断命中不应少于 unique evidence locator：" +
                 "sameChapter=$knowledgeSameChapterHitAtK locator=$knowledgeUniqueLocatorHitAtK",
             knowledgeSameChapterHitAtK >= knowledgeUniqueLocatorHitAtK,
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=BASELINE comparison knowledgeUniqueLocator=" +
+                "$knowledgeUniqueLocatorHitAtK/${baselineResults.size} " +
+                "evidenceFirstUniqueLocator=$evidenceFirstUniqueLocatorHitAtK/${baselineResults.size}",
         )
 
         logSummary("ALL", results)
@@ -258,6 +285,12 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
         val knowledgeSameChapterRanks = results.map { it.knowledgeSameChapterRank }
         val knowledgeUniqueRanks = results.map { it.knowledgeUniqueRank }
         val knowledgeUpperRanks = results.map { it.knowledgeUpperRank }
+        val evidenceFirstRanks = results.map { it.evidenceFirstRank }
+        val evidenceFirstCompleteRanks = results.map { it.evidenceFirstCompleteRank }
+        val evidenceFirstSameChapterRanks = results.map { it.evidenceFirstSameChapterRank }
+        val evidenceFirstUniqueRanks = results.map { it.evidenceFirstUniqueRank }
+        val evidenceFirstUpperRanks = results.map { it.evidenceFirstUpperRank }
+        val withEvidenceFirstCompleteRanks = results.map { it.withEvidenceFirstCompleteRank }
         val aliasPassageRanks = results.map { it.aliasPassageRank }
         val productionPassageRanks = results.map { it.productionPassageRank }
         val productionCompleteRanks = results.map { it.productionCompleteRank }
@@ -278,6 +311,36 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
             TAG,
             "SUMMARY scope=$scope n=${results.size} knowledgeUpperLocator " +
                 metrics(knowledgeUpperRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} evidenceFirst " +
+                metrics(evidenceFirstRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} evidenceFirstSameChapter " +
+                metrics(evidenceFirstSameChapterRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} evidenceFirstUniqueLocator " +
+                metrics(evidenceFirstUniqueRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} evidenceFirstUpperLocator " +
+                metrics(evidenceFirstUpperRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} evidenceFirstComplete " +
+                metrics(evidenceFirstCompleteRanks),
+        )
+        Log.i(
+            TAG,
+            "SUMMARY scope=$scope n=${results.size} withEvidenceFirstComplete " +
+                metrics(withEvidenceFirstCompleteRanks),
         )
         Log.i(TAG, "SUMMARY scope=$scope n=${results.size} aliasPassage ${metrics(aliasPassageRanks)}")
         Log.i(
@@ -300,6 +363,16 @@ class KnowledgeWholeBookQaEvidenceInstrumentedTest {
                 "${results.sumOf { it.productionEvidenceMatchedConditions }}/" +
                 "${results.sumOf { it.case.conditionCount }} " +
                 "fullCoverage=${results.count { it.completeRank > 0 }}/${results.size} " +
+                "evidenceFirstConditions=" +
+                "${results.sumOf { it.evidenceFirstMatchedConditions }}/" +
+                "${results.sumOf { it.case.conditionCount }} " +
+                "evidenceFirstFullCoverage=" +
+                "${results.count { it.evidenceFirstCompleteRank > 0 }}/${results.size} " +
+                "withEvidenceFirstConditions=" +
+                "${results.sumOf { it.withEvidenceFirstMatchedConditions }}/" +
+                "${results.sumOf { it.case.conditionCount }} " +
+                "withEvidenceFirstFullCoverage=" +
+                "${results.count { it.withEvidenceFirstCompleteRank > 0 }}/${results.size} " +
                 "decomposedConditions=" +
                 "${results.sumOf { it.subqueryMatchedConditions }}/" +
                 "${results.filter { it.case.conditionCount > 1 }.sumOf { it.case.conditionCount }} " +

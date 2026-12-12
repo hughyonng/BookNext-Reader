@@ -95,7 +95,7 @@ class AppAgentRunner @Inject constructor(
                         val fingerprint = decision.name + "\u0000" + MiniJson.write(decision.arguments)
                         if (!seen.add(fingerprint)) {
                             val message = "同一工具和参数被重复请求，已跳过"
-                            lastError = message
+                            if (lastError == null) lastError = message
                             transcript += protocolError(decision.callId, message)
                             return@repeat
                         }
@@ -112,7 +112,7 @@ class AppAgentRunner @Inject constructor(
                             decision.name in setOf("app.openBook", "app.openBookByTitle")
                         ) {
                             val message = "本轮已经完成书籍导航，无需再次打开"
-                            lastError = message
+                            if (lastError == null) lastError = message
                             transcript += protocolError(decision.callId, message)
                             return@repeat
                         }
@@ -149,7 +149,7 @@ class AppAgentRunner @Inject constructor(
                             withTimeoutOrNull(tool.timeoutMs) {
                                 tool.execute(
                                     args,
-                                    ToolExecutionContext(source, session),
+                                    ToolExecutionContext(source, session, generator),
                                 )
                             }
                                 ?: throw AppToolException("TIMEOUT", "工具执行超时")

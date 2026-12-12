@@ -23,6 +23,7 @@ object AgentPrompts {
             appendLine("用户直接给出书名或作者且没有提供 bookId 时，优先调用“按书名查找并打开”的工具；只有拿到真实 bookId 后才调用依赖 ID 的打开工具。")
             appendLine("“按书名查找并打开”的工具一旦成功就已经完成导航，不得再调用 app.openBook 或重复打开。")
             appendLine("最终回答只描述本轮当前问题和本轮已经完成的工具结果，不得混入上一轮书名、未执行操作或猜测。")
+            appendLine("需要回答某本书的内容时，先取得真实 bookId，再调用 book.ask；它只使用已读知识和已保存阅读进度，不会加载整本书。")
             appendLine("当前 App 状态：${MiniJson.write(session.promptValue())}")
             appendLine("可用工具：")
             tools.forEach { tool ->
@@ -51,6 +52,7 @@ object AgentPrompts {
             appendLine("用户直接给出书名或作者且没有提供 bookId 时，优先调用“按书名查找并打开”的工具；只有拿到真实 bookId 后才调用依赖 ID 的打开工具。")
             appendLine("“按书名查找并打开”的工具一旦成功就已经完成导航，不得再调用其他打开工具或重复打开。")
             appendLine("最终回答只描述本轮当前问题和本轮已经完成的工具结果，不得混入上一轮书名、未执行操作或猜测。")
+            appendLine("需要回答某本书的内容时，先取得真实 bookId，再调用 book.ask；它只使用已读知识和已保存阅读进度，不会加载整本书。")
             appendLine("写操作必须由用户在原始本轮消息中明确提出，并遵守应用返回的确认要求。")
             appendLine("没有调用工具时，直接用简洁、自然的中文回答，不要输出 JSON 包装。")
             appendLine("当前 App 状态：${MiniJson.write(session.promptValue())}")

@@ -38,7 +38,7 @@ class AskBookUseCaseCharacterizationTest {
         )
         val source = FakeMaterialSource(material)
         val generator = FakeGenerator(listOf("答案", "[1]"))
-        val useCase = AskBookUseCase(source, AiCache(FakeCacheDao()), AiAccessGate())
+        val useCase = AskBookUseCase(source, FakeBackgroundSource(), AiCache(FakeCacheDao()), AiAccessGate())
 
         val events = mutableListOf<AskBookEvent>()
         useCase.execute(
@@ -64,7 +64,7 @@ class AskBookUseCaseCharacterizationTest {
         )
         val source = FakeMaterialSource(askMaterial = null, toolMaterial = material)
         val generator = FakeGenerator(listOf("工具答案"))
-        val useCase = AskBookUseCase(source, AiCache(FakeCacheDao()), AiAccessGate())
+        val useCase = AskBookUseCase(source, FakeBackgroundSource(), AiCache(FakeCacheDao()), AiAccessGate())
         val request = request(
             generator = generator,
             tool = ReadPrompts.Tool.RECAP,
@@ -86,6 +86,7 @@ class AskBookUseCaseCharacterizationTest {
         val generator = FakeGenerator(listOf("不应生成"))
         val useCase = AskBookUseCase(
             FakeMaterialSource(material),
+            FakeBackgroundSource(),
             AiCache(FakeCacheDao()),
             AiAccessGate(),
         )
@@ -97,6 +98,61 @@ class AskBookUseCaseCharacterizationTest {
 
         assertEquals(0, generator.calls)
         assertTrue(events.single() is AskBookEvent.Failed)
+    }
+
+    @Test
+    fun backgroundKnowledgeUsesMaterialSourceWithoutReaderSnapshot() = runBlocking {
+        val material = AskMaterial(
+            messages = listOf(ChatMessage("user", "后台知识材料")),
+            excerpts = emptyList(),
+            overviewInsufficient = false,
+            scope = "后台知识库 · 已读至第1章",
+        )
+        val background = FakeBackgroundSource(material)
+        val generator = FakeGenerator(listOf("后台答案"))
+        val useCase = AskBookUseCase(
+            FakeMaterialSource(),
+            background,
+            AiCache(FakeCacheDao()),
+            AiAccessGate(),
+        )
+        val events = mutableListOf<AskBookEvent>()
+
+        useCase.execute(
+            request(generator).copy(
+                mode = AskBookMode.BACKGROUND_KNOWLEDGE,
+                snapshot = null,
+                maxVisibleChapterIndex = 0,
+            ),
+        ).collect(events::add)
+
+        val completed = events.last() as AskBookEvent.Completed
+        assertEquals("后台答案", completed.result.answer)
+        assertEquals("后台知识库 · 已读至第1章", completed.result.scope)
+        assertEquals(listOf("后台知识材料"), generator.received.last().map { it.content })
+    }
+
+    @Test
+    fun backgroundKnowledgeWithoutReadProgressStopsBeforeGenerator() = runBlocking {
+        val generator = FakeGenerator(listOf("不应生成"))
+        val useCase = AskBookUseCase(
+            FakeMaterialSource(),
+            FakeBackgroundSource(),
+            AiCache(FakeCacheDao()),
+            AiAccessGate(),
+        )
+        val events = mutableListOf<AskBookEvent>()
+
+        useCase.execute(
+            request(generator).copy(
+                mode = AskBookMode.BACKGROUND_KNOWLEDGE,
+                snapshot = null,
+                maxVisibleChapterIndex = -1,
+            ),
+        ).collect(events::add)
+
+        assertEquals(0, generator.calls)
+        assertTrue((events.single() as AskBookEvent.Failed).message.startsWith("NO_READ_PROGRESS"))
     }
 
     private fun request(
@@ -170,6 +226,21 @@ class AskBookUseCaseCharacterizationTest {
                 emit(AiChunk.Done)
             }
         }
+    }
+
+    private class FakeBackgroundSource(
+        private val material: AskMaterial? = null,
+    ) : BackgroundBookMaterialSource {
+        override suspend fun ask(
+            bookId: String,
+            title: String,
+            author: String,
+            question: String,
+            guard: Boolean,
+            maxVisibleChapterIndex: Int,
+            history: List<Pair<String, String>>,
+            searchHint: String,
+        ): AskMaterial = requireNotNull(material)
     }
 
     private class FakeCacheDao : AiCacheDao {

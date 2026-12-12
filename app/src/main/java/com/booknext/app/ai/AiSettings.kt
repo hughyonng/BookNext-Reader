@@ -667,6 +667,8 @@ class AiSettings @Inject constructor(@ApplicationContext private val ctx: Contex
         prefs.edit().putString(bookPolicyPrefKey(bookKey), policy.key).apply()
     }
 
+    fun spoilerGuardEnabled(): Boolean = prefs.getBoolean("spoiler_guard", true)
+
     companion object {
         const val PREFS = "ai_assistant"
         const val KEY_PREFS = "ai_keys"

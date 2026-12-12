@@ -66,6 +66,7 @@ data class AskMaterial(
     val excerpts: List<Passage>,
     val overviewInsufficient: Boolean,
     val knowledgeCites: List<KnowledgeCite> = emptyList(),
+    val scope: String = "",
 )
 
 data class ToolMaterial(
@@ -97,4 +98,18 @@ interface BookQaMaterialSource {
         guard: Boolean,
         bookKey: String,
     ): ToolMaterial?
+}
+
+/** Materials available without opening or re-parsing the book file. */
+interface BackgroundBookMaterialSource {
+    suspend fun ask(
+        bookId: String,
+        title: String,
+        author: String,
+        question: String,
+        guard: Boolean,
+        maxVisibleChapterIndex: Int,
+        history: List<Pair<String, String>>,
+        searchHint: String = question,
+    ): AskMaterial
 }

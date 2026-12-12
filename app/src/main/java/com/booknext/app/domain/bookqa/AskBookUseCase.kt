@@ -28,10 +28,19 @@ import kotlinx.coroutines.withContext
 @Singleton
 class AskBookUseCase @Inject constructor(
     private val materials: BookQaMaterialSource,
+    private val backgroundMaterials: BackgroundBookMaterialSource,
     private val cache: AiCache,
     private val accessGate: AiAccessGate,
 ) {
     fun execute(request: AskBookRequest): Flow<AskBookEvent> = flow {
+        if (
+            request.mode == AskBookMode.BACKGROUND_KNOWLEDGE &&
+            request.guardEnabled &&
+            request.maxVisibleChapterIndex < 0
+        ) {
+            emit(AskBookEvent.Failed("NO_READ_PROGRESS：防剧透已开启，但这本书还没有阅读进度"))
+            return@flow
+        }
         val accessRequest = AiAccessRequest(
             source = request.source,
             bookPolicy = request.bookPolicy,
@@ -39,7 +48,14 @@ class AskBookUseCase @Inject constructor(
             maxVisibleChapterIndex = request.maxVisibleChapterIndex,
             egressTier = EgressTier.T2,
             toolRisk = ToolRisk.READ_ONLY,
-            requestedChapterIndex = request.snapshot?.pos?.chapter,
+            requestedChapterIndex = if (
+                request.mode == AskBookMode.BACKGROUND_KNOWLEDGE &&
+                request.guardEnabled
+            ) {
+                request.maxVisibleChapterIndex.coerceAtLeast(0)
+            } else {
+                request.snapshot?.pos?.chapter
+            },
             bookId = request.bookId,
         )
         val access = accessGate.checkRequest(accessRequest)
@@ -47,24 +63,62 @@ class AskBookUseCase @Inject constructor(
             emit(AskBookEvent.Failed(access.message))
             return@flow
         }
-        val snapshot = request.snapshot
-        if (request.mode != AskBookMode.READER_CONTEXT || snapshot == null) {
-            emit(AskBookEvent.Failed("当前正文还在准备，请稍后重试"))
-            return@flow
-        }
         emit(AskBookEvent.Started(request.generator.label))
         try {
-            val tool = request.tool
-            if (tool == null) {
-                executeAsk(request, snapshot, accessRequest)
-            } else {
-                executeTool(request, snapshot, tool, accessRequest)
+            when (request.mode) {
+                AskBookMode.READER_CONTEXT -> {
+                    val snapshot = request.snapshot
+                    if (snapshot == null) {
+                        emit(AskBookEvent.Failed("当前正文还在准备，请稍后重试"))
+                        return@flow
+                    }
+                    val tool = request.tool
+                    if (tool == null) {
+                        executeAsk(request, snapshot, accessRequest)
+                    } else {
+                        executeTool(request, snapshot, tool, accessRequest)
+                    }
+                }
+                AskBookMode.BACKGROUND_KNOWLEDGE -> {
+                    executeBackground(request, accessRequest)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             emit(AskBookEvent.Failed(e.message ?: "读取知识库失败"))
         }
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.executeBackground(
+        request: AskBookRequest,
+        accessRequest: AiAccessRequest,
+    ) {
+        val material = withContext(Dispatchers.Default) {
+            backgroundMaterials.ask(
+                bookId = request.bookId,
+                title = request.title,
+                author = request.author,
+                question = request.modelQuestion,
+                guard = request.guardEnabled,
+                maxVisibleChapterIndex = request.maxVisibleChapterIndex,
+                history = request.history,
+                searchHint = request.searchHint,
+            )
+        }
+        val resultAccess = accessGate.checkToolResult(accessRequest, EgressTier.T2)
+        if (!resultAccess.allowed) {
+            emit(AskBookEvent.Failed(resultAccess.message))
+            return
+        }
+        emit(
+            AskBookEvent.ContextReady(
+                scope = material.scope,
+                willGenerate = true,
+            ),
+        )
+        val answer = collectAnswer(request, material.messages) ?: return
+        emit(AskBookEvent.Completed(askResult(request, material, answer)))
     }
 
     private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.executeAsk(
@@ -211,6 +265,7 @@ class AskBookUseCase @Inject constructor(
                 citations = citations,
                 citesAreRefs = cited.isEmpty(),
                 knowledgeCites = material.knowledgeCites,
+                scope = material.scope,
                 overviewInsufficient = material.overviewInsufficient,
                 engine = request.generator.label,
             )
@@ -259,4 +314,9 @@ class AskBookUseCase @Inject constructor(
 abstract class BookQaModule {
     @Binds
     abstract fun bindMaterialSource(provider: AiBookMaterialProvider): BookQaMaterialSource
+
+    @Binds
+    abstract fun bindBackgroundMaterialSource(
+        provider: BackgroundBookMaterialProvider,
+    ): BackgroundBookMaterialSource
 }

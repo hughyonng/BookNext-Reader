@@ -33,6 +33,8 @@ data class KnowledgePassageStoredHit(
     val charStart: Int,
     val charEnd: Int,
     val score: Double,
+    /** FTS 索引里的安全预览；后台问答不能依赖这里还原原文。 */
+    val quotePreview: String = "",
 )
 
 private data class PlannedPassageChapter(
@@ -195,7 +197,8 @@ class KnowledgePassageStore @Inject constructor(
         withConnection { c ->
             c.prepare(
                 "SELECT passageId,bookId,stableChapterId,chapterIndex,chapterTitle,sourceKind,sourceHref," +
-                    "charStart,charEnd,(-bm25(`${KnowledgeSearchSchema.PASSAGE_TABLE}`)) AS score " +
+                    "charStart,charEnd,substr(body,1,320) AS quotePreview," +
+                    "(-bm25(`${KnowledgeSearchSchema.PASSAGE_TABLE}`)) AS score " +
                     "FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` " +
                     "WHERE `${KnowledgeSearchSchema.PASSAGE_TABLE}` MATCH ? " +
                     "AND bookId=? " +
@@ -225,7 +228,8 @@ class KnowledgePassageStore @Inject constructor(
                                 sourceHref = statement.getText(6),
                                 charStart = statement.getInt(7),
                                 charEnd = statement.getInt(8),
-                                score = statement.getDouble(9),
+                                score = statement.getDouble(10),
+                                quotePreview = statement.getText(9),
                             ),
                         )
                     }
@@ -240,7 +244,7 @@ class KnowledgePassageStore @Inject constructor(
             withConnection { c ->
                 c.prepare(
                     "SELECT passageId,bookId,stableChapterId,chapterIndex,chapterTitle,sourceKind,sourceHref," +
-                        "charStart,charEnd FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` " +
+                        "charStart,charEnd,substr(body,1,320) FROM `${KnowledgeSearchSchema.PASSAGE_TABLE}` " +
                         "WHERE bookId=? AND passageId=? LIMIT 1",
                 ).use { statement ->
                     statement.bindText(1, bookId)
@@ -260,6 +264,7 @@ class KnowledgePassageStore @Inject constructor(
                         charStart = statement.getInt(7),
                         charEnd = statement.getInt(8),
                         score = 0.0,
+                        quotePreview = statement.getText(9),
                     )
                 }
             }

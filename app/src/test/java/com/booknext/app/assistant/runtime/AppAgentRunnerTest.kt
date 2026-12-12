@@ -13,6 +13,7 @@ import com.booknext.app.assistant.nav.UiIntent
 import com.booknext.app.assistant.protocol.AgentDecision
 import com.booknext.app.assistant.protocol.AgentProtocol
 import com.booknext.app.assistant.tool.AppToolDefinition
+import com.booknext.app.assistant.tool.AppToolException
 import com.booknext.app.assistant.tool.AppToolRegistry
 import com.booknext.app.assistant.tool.AppToolResult
 import com.booknext.app.assistant.tool.ToolParameterSpec
@@ -166,6 +167,27 @@ class AppAgentRunnerTest {
         assertEquals(1, events.count { it is AppAgentEvent.ToolRequested })
         assertEquals(1, events.count { it is AppAgentEvent.ToolCompleted })
         assertEquals(0, events.count { it is AppAgentEvent.ToolDenied })
+    }
+
+    @Test
+    fun duplicateRetryKeepsOriginalToolFailure() = runBlocking {
+        val tool = AppToolDefinition(
+            name = "book.ask",
+            description = "ask",
+            parameters = emptyList(),
+            risk = ToolRisk.READ_ONLY,
+            egressTier = EgressTier.T2,
+        ) { _, _ ->
+            throw AppToolException("NO_READ_PROGRESS", "这本书还没有阅读进度")
+        }
+        val events = run(
+            decisions = List(5) { index ->
+                AgentDecision.ToolRequest("c$index", "book.ask", emptyMap())
+            },
+            tools = listOf(tool),
+        )
+
+        assertEquals("这本书还没有阅读进度", (events.last() as AppAgentEvent.Failed).message)
     }
 
     private suspend fun run(

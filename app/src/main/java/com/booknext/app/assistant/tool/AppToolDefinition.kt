@@ -3,12 +3,14 @@ package com.booknext.app.assistant.tool
 import com.booknext.app.ai.access.EgressTier
 import com.booknext.app.ai.access.ToolRisk
 import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.TextGenerator
 import com.booknext.app.assistant.runtime.AppSurface
 import com.booknext.app.assistant.runtime.AppSessionSnapshot
 
 data class ToolExecutionContext(
     val source: AiSource,
     val session: AppSessionSnapshot,
+    val generator: TextGenerator,
 )
 
 data class AppToolDefinition(

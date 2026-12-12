@@ -19,6 +19,62 @@ class KnowledgePassageSearchService @Inject constructor(
     private val embedding: LocalVectorEmbeddingService,
     private val vectorSettings: VectorSettings,
 ) {
+    /**
+     * Background/knowledge-only retrieval. It never loads the book file: hits use
+     * the FTS preview plus saved offsets and must be treated as locator metadata,
+     * not as a reconstructed verbatim quote.
+     */
+    suspend fun searchKnowledgeOnly(
+        bookId: String,
+        query: String,
+        maxVisibleChapterIndex: Int,
+        limit: Int = 6,
+    ): KnowledgePassageSearchResult {
+        val started = System.nanoTime()
+        val stored = try {
+            store.search(bookId, query, maxVisibleChapterIndex, limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return KnowledgePassageSearchResult(
+                emptyList(),
+                trace(
+                    started = started,
+                    candidates = 0,
+                    denseCandidates = 0,
+                    returned = 0,
+                    maxVisibleChapterIndex = maxVisibleChapterIndex,
+                    limit = limit,
+                    degraded = true,
+                    reason = e.message,
+                ),
+            )
+        }
+        val hits = stored.mapIndexed { index, hit ->
+            KnowledgePassageHit(
+                passageId = hit.passageId,
+                bookId = hit.bookId,
+                stableChapterId = hit.stableChapterId,
+                chapterIndex = hit.chapterIndex,
+                chapterTitle = hit.chapterTitle,
+                sourceKind = hit.sourceKind,
+                sourceHref = hit.sourceHref,
+                charStart = hit.charStart,
+                charEnd = hit.charEnd,
+                quote = hit.quotePreview,
+                score = hit.score,
+                rank = index + 1,
+            )
+        }
+        return result(
+            hits = hits,
+            started = started,
+            candidates = stored.size,
+            maxVisibleChapterIndex = maxVisibleChapterIndex,
+            limit = limit,
+        )
+    }
+
     suspend fun search(
         bookId: String,
         query: String,

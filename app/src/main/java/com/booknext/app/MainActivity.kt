@@ -44,6 +44,11 @@ import com.booknext.app.data.importer.OpenBookRequest
 import com.booknext.app.data.local.prefs.UiPrefs
 import com.booknext.app.ui.common.BookNextIcons
 import com.booknext.app.data.repository.BookRepository
+import com.booknext.app.assistant.nav.AppNavigationBus
+import com.booknext.app.assistant.nav.UiIntent
+import com.booknext.app.assistant.runtime.AppSessionSnapshot
+import com.booknext.app.assistant.runtime.AppSessionState
+import com.booknext.app.assistant.runtime.AppSurface
 import com.booknext.app.ui.bookshelf.BookshelfScreen
 import com.booknext.app.ui.category.CategoryScreen
 import com.booknext.app.ui.common.BookNextTheme
@@ -105,6 +110,8 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var bookImporter: BookImporter
     @Inject lateinit var bookRepository: BookRepository
     @Inject lateinit var lookStore: LookStore
+    @Inject lateinit var appNavigationBus: AppNavigationBus
+    @Inject lateinit var appSessionState: AppSessionState
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 进程被系统回收后重建时，不恢复 Readium 的阅读器 Fragment（它没有无参构造函数，恢复会闪退）；
@@ -151,6 +158,8 @@ class MainActivity : FragmentActivity() {
                         MainShell(
                             openRequest = openRequest,
                             onOpenRequestHandled = { bookImporter.consumeOpenRequest() },
+                            appNavigationBus = appNavigationBus,
+                            appSessionState = appSessionState,
                         )
                         if (importBusy) ImportingOverlay()
                         UpdateDialog()
@@ -251,11 +260,15 @@ private val TABS = listOf(
 fun MainShell(
     openRequest: OpenBookRequest? = null,
     onOpenRequestHandled: () -> Unit = {},
+    appNavigationBus: AppNavigationBus? = null,
+    appSessionState: AppSessionState? = null,
 ) {
     var tab by rememberSaveable { mutableStateOf("shelf") }
     var overlayStack by remember { mutableStateOf(listOf<Overlay>()) }
     val currentOverlay = overlayStack.lastOrNull()
     val imeVisible = WindowInsets.isImeVisible
+    val navigationCommand by (appNavigationBus?.command ?: MutableStateFlow<com.booknext.app.assistant.nav.NavigationCommand?>(null))
+        .collectAsState()
 
     fun push(o: Overlay) { overlayStack = overlayStack + o }
     fun pop() { overlayStack = overlayStack.dropLast(1) }
@@ -264,6 +277,42 @@ fun MainShell(
         val r = openRequest ?: return@LaunchedEffect
         overlayStack = listOf(Overlay.Reader(r.bookId))
         onOpenRequestHandled()
+    }
+    LaunchedEffect(navigationCommand?.commandId) {
+        val command = navigationCommand ?: return@LaunchedEffect
+        when (val intent = command.intent) {
+            is UiIntent.OpenBook -> overlayStack = listOf(Overlay.Reader(intent.bookId))
+            is UiIntent.OpenKnowledge -> {
+                overlayStack = listOf(
+                    intent.bookId?.let(Overlay::KnowledgeDetail) ?: Overlay.KnowledgeCenter,
+                )
+            }
+            is UiIntent.OpenSettings -> overlayStack = listOf(Overlay.Settings)
+            is UiIntent.SwitchTab -> {
+                if (intent.tab in TABS.map { it.key }) {
+                    overlayStack = emptyList()
+                    tab = intent.tab
+                }
+            }
+        }
+        appNavigationBus?.consume(command.commandId)
+    }
+    LaunchedEffect(tab, currentOverlay) {
+        val surface = when (currentOverlay) {
+            is Overlay.Reader -> AppSurface.READER
+            is Overlay.Settings, is Overlay.AiAssistant -> AppSurface.SETTINGS
+            is Overlay.KnowledgeCenter, is Overlay.KnowledgeDetail -> AppSurface.KNOWLEDGE
+            else -> AppSurface.HOME
+        }
+        appSessionState?.publish(
+            AppSessionSnapshot(
+                surface = surface,
+                currentTab = tab,
+                currentOverlay = currentOverlay?.let { it::class.simpleName },
+                currentBookId = (currentOverlay as? Overlay.Reader)?.bookId
+                    ?: (currentOverlay as? Overlay.KnowledgeDetail)?.bookId,
+            ),
+        )
     }
     val pending by HomeActions.pending.collectAsState()
     LaunchedEffect(pending) { if (pending == "import") { overlayStack = emptyList(); tab = "shelf" } }

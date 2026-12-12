@@ -751,6 +751,8 @@ LegacyAskBookPolicyCompatibilityTest
 
 ### P1-A1：助手核心与文本 JSON
 
+状态：**已完成（2026-12-12）**。
+
 新建：
 
 ```text
@@ -791,6 +793,18 @@ MainActivity.kt
 - 非法工具名和参数拒绝。
 
 P1 不开放写设置、改书架或知识库启停。
+
+完成结果：
+
+- `AppToolDefinition`、注册表、参数校验和结构化结果已落地。
+- `TextJsonAgentProtocol` 实现严格 JSON 工具协议，原始 JSON 不进入最终回答。
+- `AppAgentRunner` 支持最多 5 步、总超时、重复调用拦截、工具超时、结构化错误和结果回传前闸门。
+- `AppSessionState`、会话污染存储和一次性 `AppNavigationBus` 已接入 `MainShell`。
+- 首批工具包括本地搜书、最近阅读、阅读进度、知识库状态、打开书/知识库/设置。
+- 书目工具按每本书的 `BookAiPolicy` 过滤；云端不会收到 `LOCAL_ONLY` 或 `OFF` 书籍的元数据。
+- 新增工具参数、协议、导航、Agent 循环和书目出境策略测试。
+- 完整 JVM 单测、AndroidTest 编译、Debug 构建和真机冷启动通过。
+- 本轮尚未把 Runner 接到主页聊天 UI；该接线属于 P1-A3。
 
 ### P1-A2：原生工具调用适配器
 

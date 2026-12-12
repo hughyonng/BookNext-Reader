@@ -27,6 +27,10 @@ data class AppSessionSnapshot(
     val currentChapterIndex: Int? = null,
     val readingProgress: Float? = null,
     val bookAiPolicy: BookAiPolicy = BookAiPolicy.FOLLOW_GLOBAL,
+    val aiSource: String? = null,
+    val aiProviderId: String? = null,
+    val aiModel: String? = null,
+    val aiEngineLabel: String? = null,
 ) {
     fun promptValue(): Map<String, Any?> = buildMap {
         put("surface", surface.name)
@@ -37,6 +41,10 @@ data class AppSessionSnapshot(
         currentChapterIndex?.let { put("currentChapterIndex", it) }
         readingProgress?.let { put("readingProgress", it) }
         put("bookAiPolicy", bookAiPolicy.key)
+        aiSource?.let { put("aiSource", it) }
+        aiProviderId?.let { put("aiProviderId", it) }
+        aiModel?.let { put("aiModel", it) }
+        aiEngineLabel?.let { put("aiEngineLabel", it) }
     }
 }
 

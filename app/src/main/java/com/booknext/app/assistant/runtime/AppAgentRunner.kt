@@ -27,13 +27,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppAgentEvent {
     data class Started(val protocol: String, val engine: String) : AppAgentEvent
-    data class ToolRequested(val callId: String, val name: String) : AppAgentEvent
+    data class ToolRequested(
+        val callId: String,
+        val name: String,
+        val arguments: Map<String, Any?> = emptyMap(),
+    ) : AppAgentEvent
     data class ToolDenied(val callId: String, val name: String, val message: String) : AppAgentEvent
     data class ToolCompleted(
         val callId: String,
         val name: String,
         val message: String,
         val uiIntent: UiIntent? = null,
+        val data: Map<String, Any?> = emptyMap(),
     ) : AppAgentEvent
 
     data class ApprovalRequired(val callId: String, val name: String, val message: String) : AppAgentEvent
@@ -63,6 +68,8 @@ class AppAgentRunner @Inject constructor(
         val transcript = ArrayList(history)
         val seen = mutableSetOf<String>()
         var lastError: String? = null
+        var awaitingApproval = false
+        var bookNavigationDispatched = false
 
         val finished = withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
             repeat(MAX_STEPS) { step ->
@@ -77,7 +84,6 @@ class AppAgentRunner @Inject constructor(
                         return@withTimeoutOrNull false
                     }
                     is AgentDecision.ToolRequest -> {
-                        emit(AppAgentEvent.ToolRequested(decision.callId, decision.name))
                         val tool = tools.firstOrNull { it.name == decision.name }
                         if (tool == null) {
                             val message = "未知工具或当前页面不可用：${decision.name}"
@@ -91,7 +97,6 @@ class AppAgentRunner @Inject constructor(
                             val message = "同一工具和参数被重复请求，已跳过"
                             lastError = message
                             transcript += protocolError(decision.callId, message)
-                            emit(AppAgentEvent.ToolDenied(decision.callId, decision.name, message))
                             return@repeat
                         }
                         val validated = ToolArgsValidator.validate(decision.arguments, tool.parameters)
@@ -102,6 +107,16 @@ class AppAgentRunner @Inject constructor(
                             return@repeat
                         }
                         val args = (validated as ToolArgsValidation.Valid).values
+                        if (
+                            bookNavigationDispatched &&
+                            decision.name in setOf("app.openBook", "app.openBookByTitle")
+                        ) {
+                            val message = "本轮已经完成书籍导航，无需再次打开"
+                            lastError = message
+                            transcript += protocolError(decision.callId, message)
+                            return@repeat
+                        }
+                        emit(AppAgentEvent.ToolRequested(decision.callId, decision.name, decision.arguments))
                         val targetBookId = args["bookId"] as? String
                         val accessRequest = AiAccessRequest(
                             source = if (generator.isLocal) AiSource.LOCAL else AiSource.CLOUD,
@@ -124,6 +139,7 @@ class AppAgentRunner @Inject constructor(
                             return@repeat
                         }
                         if (access.decision == AiAccessDecision.REQUIRE_CONFIRM) {
+                            awaitingApproval = true
                             emit(AppAgentEvent.ApprovalRequired(decision.callId, decision.name, access.message))
                             return@withTimeoutOrNull false
                         }
@@ -158,6 +174,9 @@ class AppAgentRunner @Inject constructor(
                             return@repeat
                         }
                         trust.markEgress(chatId, result.egressTier)
+                        if (result.uiIntent is UiIntent.OpenBook) {
+                            bookNavigationDispatched = true
+                        }
                         result.uiIntent?.let(navigation::dispatch)
                         val payload = mapOf(
                             "type" to "tool_result",
@@ -173,6 +192,7 @@ class AppAgentRunner @Inject constructor(
                                 decision.name,
                                 result.message,
                                 result.uiIntent,
+                                result.data,
                             ),
                         )
                     }
@@ -182,7 +202,7 @@ class AppAgentRunner @Inject constructor(
         }
         if (finished == null) {
             emit(AppAgentEvent.Failed("助手执行超时"))
-        } else if (!finished) {
+        } else if (!finished && !awaitingApproval) {
             emit(AppAgentEvent.Failed(lastError ?: "助手没有完成请求"))
         }
     }

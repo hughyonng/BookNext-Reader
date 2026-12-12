@@ -66,6 +66,11 @@ class LibraryTools @Inject constructor(
                 .filter { visibleTo(it.bookId, context.source) }
             AppToolResult(
                 data = mapOf("books" to books.map { it.toMap() }),
+                message = if (books.isEmpty()) {
+                    "没有最近阅读记录"
+                } else {
+                    "找到 ${books.size} 本最近阅读的书籍"
+                },
                 egressTier = EgressTier.T1,
             )
         },
@@ -82,6 +87,7 @@ class LibraryTools @Inject constructor(
                 ?: throw AppToolException("NOT_FOUND", "找不到这本书")
             AppToolResult(
                 data = mapOf("book" to book.toMap()),
+                message = "《${book.title}》已读 ${(book.readingPercent * 100).toInt()}%",
                 egressTier = EgressTier.T1,
             )
         },

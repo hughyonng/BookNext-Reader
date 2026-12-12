@@ -158,7 +158,7 @@ fun AiChatConversation(
     vm: AiChatViewModel,
     modifier: Modifier = Modifier,
     emptyTitle: String = "有什么想聊的？",
-    emptyBody: String = "随时开始一段普通对话。这里不会读取当前书籍，也不会触发防剧透或引用检索。",
+    emptyBody: String = "可以聊书，也可以让我帮你找书、打开书籍、查看阅读进度或知识库状态。书籍内容仍按防剧透与授权规则处理。",
 ) {
     val turns by vm.turns.collectAsState()
     val listState = rememberLazyListState()
@@ -386,7 +386,10 @@ fun AiChatConversation(
 }
 
 @Composable
-private fun FullscreenAnswerDialog(turn: GeneralTurn, onClose: () -> Unit) {
+private fun FullscreenAnswerDialog(
+    turn: GeneralTurn,
+    onClose: () -> Unit,
+) {
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),

@@ -38,12 +38,13 @@ class NativeToolCallAgentProtocol @Inject constructor(
             return fallback(generator, tools, session, history, question)
         }
 
+        val wireTools = WireToolNames.create(tools)
         var response: com.booknext.app.ai.ToolCallingResponse? = null
         var failure: AiToolStreamChunk.Failed? = null
         try {
             caller.streamWithTools(
                 messages = AgentPrompts.nativeMessages(tools, session, history, question),
-                tools = tools.map(::toSpec),
+                tools = wireTools.specs,
             ).collect { chunk ->
                 when (chunk) {
                     is AiToolStreamChunk.Completed -> response = chunk.response
@@ -66,7 +67,7 @@ class NativeToolCallAgentProtocol @Inject constructor(
         }
         val completed = response ?: return AgentDecision.Failure("模型没有返回完整的工具调用结果")
         capabilities.markSupported(targetKey)
-        return decision(completed)
+        return decision(completed, wireTools.wireToApp)
     }
 
     private suspend fun fallback(
@@ -79,6 +80,7 @@ class NativeToolCallAgentProtocol @Inject constructor(
 
     internal fun decision(
         response: com.booknext.app.ai.ToolCallingResponse,
+        wireToApp: Map<String, String> = emptyMap(),
     ): AgentDecision {
         if (response.toolCalls.size > 1) {
             return AgentDecision.Failure("一次只能执行一个工具，请把请求拆成下一步")
@@ -92,6 +94,7 @@ class NativeToolCallAgentProtocol @Inject constructor(
             }
         }
         if (call.name.isBlank()) return AgentDecision.Failure("工具请求缺少 name")
+        val appToolName = wireToApp[call.name] ?: call.name
         val raw = call.argumentsJson.trim()
         val arguments = if (raw.isBlank()) {
             emptyMap()
@@ -101,43 +104,73 @@ class NativeToolCallAgentProtocol @Inject constructor(
         }
         val callId = call.callId.takeIf { it.isNotBlank() }
             ?: "call-" + UUID.randomUUID().toString().take(12)
-        return AgentDecision.ToolRequest(callId, call.name, arguments)
+        return AgentDecision.ToolRequest(callId, appToolName, arguments)
     }
 
-    private fun toSpec(tool: AppToolDefinition): AiToolSpec {
-        val properties = LinkedHashMap<String, Any?>()
-        val required = ArrayList<String>()
-        tool.parameters.forEach { parameter ->
-            properties[parameter.name] = parameterSchema(parameter)
-            if (parameter.required) required += parameter.name
-        }
-        val schema = LinkedHashMap<String, Any?>()
-        schema["type"] = "object"
-        schema["properties"] = properties
-        if (required.isNotEmpty()) schema["required"] = required
-        schema["additionalProperties"] = false
-        return AiToolSpec(
-            name = tool.name,
-            description = tool.description,
-            parameters = schema,
-        )
-    }
+}
 
-    private fun parameterSchema(parameter: ToolParameterSpec): Map<String, Any?> = buildMap {
-        when (parameter.type) {
-            ToolValueType.STRING -> put("type", "string")
-            ToolValueType.INTEGER -> put("type", "integer")
-            ToolValueType.NUMBER -> put("type", "number")
-            ToolValueType.BOOLEAN -> put("type", "boolean")
-            ToolValueType.ENUM -> {
-                put("type", "string")
-                put("enum", parameter.enumValues)
+internal data class WireToolNames(
+    val specs: List<AiToolSpec>,
+    val wireToApp: Map<String, String>,
+) {
+    companion object {
+        fun create(tools: List<AppToolDefinition>): WireToolNames {
+            val used = mutableSetOf<String>()
+            val mapping = LinkedHashMap<String, String>()
+            val specs = tools.map { tool ->
+                val base = tool.name.map { character ->
+                    if (character.isLetterOrDigit() || character == '_' || character == '-') {
+                        character
+                    } else {
+                        '_'
+                    }
+                }.joinToString("").ifBlank { "tool" }
+                var wireName = base
+                var suffix = 2
+                while (!used.add(wireName)) {
+                    wireName = base + "_" + suffix++
+                }
+                mapping[wireName] = tool.name
+                tool.toSpec(wireName)
             }
-            ToolValueType.STRING_LIST -> {
-                put("type", "array")
-                put("items", mapOf("type" to "string"))
-            }
+            return WireToolNames(specs, mapping)
         }
-        if (parameter.description.isNotBlank()) put("description", parameter.description)
+
+        private fun AppToolDefinition.toSpec(wireName: String): AiToolSpec {
+            val properties = LinkedHashMap<String, Any?>()
+            val required = ArrayList<String>()
+            parameters.forEach { parameter ->
+                properties[parameter.name] = parameterSchema(parameter)
+                if (parameter.required) required += parameter.name
+            }
+            val schema = LinkedHashMap<String, Any?>()
+            schema["type"] = "object"
+            schema["properties"] = properties
+            if (required.isNotEmpty()) schema["required"] = required
+            schema["additionalProperties"] = false
+            return AiToolSpec(
+                name = wireName,
+                description = description,
+                parameters = schema,
+            )
+        }
+
+        private fun parameterSchema(parameter: ToolParameterSpec): Map<String, Any?> = buildMap {
+            when (parameter.type) {
+                ToolValueType.STRING -> put("type", "string")
+                ToolValueType.INTEGER -> put("type", "integer")
+                ToolValueType.NUMBER -> put("type", "number")
+                ToolValueType.BOOLEAN -> put("type", "boolean")
+                ToolValueType.ENUM -> {
+                    put("type", "string")
+                    put("enum", parameter.enumValues)
+                }
+                ToolValueType.STRING_LIST -> {
+                    put("type", "array")
+                    put("items", mapOf("type" to "string"))
+                }
+            }
+            if (parameter.description.isNotBlank()) put("description", parameter.description)
+        }
     }
 }

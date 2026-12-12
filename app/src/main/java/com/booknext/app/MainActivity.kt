@@ -304,8 +304,9 @@ fun MainShell(
             is Overlay.KnowledgeCenter, is Overlay.KnowledgeDetail -> AppSurface.KNOWLEDGE
             else -> AppSurface.HOME
         }
+        val previous = appSessionState?.state?.value ?: AppSessionSnapshot()
         appSessionState?.publish(
-            AppSessionSnapshot(
+            previous.copy(
                 surface = surface,
                 currentTab = tab,
                 currentOverlay = currentOverlay?.let { it::class.simpleName },

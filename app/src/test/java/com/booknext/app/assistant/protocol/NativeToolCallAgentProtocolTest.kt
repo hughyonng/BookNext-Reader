@@ -103,6 +103,27 @@ class NativeToolCallAgentProtocolTest {
         assertTrue(decision is AgentDecision.Failure)
     }
 
+    @Test
+    fun wireToolNamesMatchProviderPatternAndMapBackToAppName() {
+        val second = tool.copy(name = "library_findBooks")
+        val wire = WireToolNames.create(listOf(tool, second))
+
+        assertTrue(wire.specs.all { it.name.matches(Regex("[a-zA-Z0-9_-]+")) })
+        assertEquals("library.findBooks", wire.wireToApp["library_findBooks"])
+        assertEquals("library_findBooks", wire.wireToApp["library_findBooks_2"])
+
+        val decision = NativeToolCallAgentProtocol(TextJsonAgentProtocol(), capabilityStore()).decision(
+            ToolCallingResponse(
+                content = "",
+                toolCalls = listOf(AiToolCall("call_1", "library_findBooks", "{\"query\":\"天龙\"}")),
+                finishReason = "tool_calls",
+            ),
+            wire.wireToApp,
+        )
+
+        assertEquals("library.findBooks", (decision as AgentDecision.ToolRequest).name)
+    }
+
     private fun capabilityStore() = ToolCapabilityStore(
         object : ToolCapabilityStorage {
             private val values = mutableMapOf<String, String>()

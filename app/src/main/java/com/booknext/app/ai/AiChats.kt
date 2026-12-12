@@ -1,6 +1,7 @@
 package com.booknext.app.ai
 
 import android.content.Context
+import com.booknext.app.ai.access.EgressTier
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,6 +31,7 @@ data class ChatTurn(
     val cites: List<CiteRef> = emptyList(),
     val engine: String = "",
     val knowledgeCites: List<KnowledgeCite> = emptyList(),
+    val toolTimeline: List<ChatToolEvent> = emptyList(),
 )
 
 /** 通用聊天全局共享；书籍问答按书保存。 */
@@ -50,6 +52,8 @@ data class SavedChat(
     val updatedAt: Long = System.currentTimeMillis(),
     /** 老书籍对话没有这个字段，读取时默认 BOOK。 */
     val kind: ChatKind = ChatKind.BOOK,
+    /** 会话级敏感上下文最多到过的出境级别；旧记录默认 T0。 */
+    val maxEgressTier: EgressTier = EgressTier.T0,
 )
 
 /** 「问这本书」对话的存取格式（纯函数，可单元测试） */
@@ -70,10 +74,12 @@ object AiChats {
         mapOf(
             "id" to c.id, "title" to c.title, "updatedAt" to c.updatedAt,
             "kind" to c.kind.key,
+            "maxEgressTier" to c.maxEgressTier.name,
             "turns" to c.turns.map { t ->
                 mapOf(
                     "q" to t.question, "a" to t.answer, "e" to t.engine,
                     "cites" to t.cites.map { r -> mapOf("n" to r.n, "ch" to r.chapter, "p" to r.progression, "t" to r.title, "s" to r.snippet) },
+                    "tools" to ChatToolTimeline.encode(t.toolTimeline),
                     "knowledgeCites" to t.knowledgeCites.map { k ->
                         mapOf(
                             "id" to k.id, "kind" to k.kind, "start" to k.startChapter,
@@ -119,16 +125,18 @@ object AiChats {
                     )
                 }
                 ChatTurn(
-                    q,
-                    MiniJson.str(t["a"]).orEmpty(),
-                    cites,
-                    MiniJson.str(t["e"]).orEmpty(),
-                    knowledgeCites,
+                    question = q,
+                    answer = MiniJson.str(t["a"]).orEmpty(),
+                    cites = cites,
+                    engine = MiniJson.str(t["e"]).orEmpty(),
+                    knowledgeCites = knowledgeCites,
+                    toolTimeline = ChatToolTimeline.decode(MiniJson.arr(t["tools"]) ?: emptyList()),
                 )
             }
             if (turns.isEmpty()) null
             else SavedChat(id, MiniJson.str(m["title"]).orEmpty().ifEmpty { titleFor(turns.first().question) }, turns,
-                (m["updatedAt"] as? Number)?.toLong() ?: 0L, ChatKind.of(MiniJson.str(m["kind"])))
+                (m["updatedAt"] as? Number)?.toLong() ?: 0L, ChatKind.of(MiniJson.str(m["kind"])),
+                EgressTier.entries.firstOrNull { it.name == MiniJson.str(m["maxEgressTier"]) } ?: EgressTier.T0)
         }
     }
 

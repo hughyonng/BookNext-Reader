@@ -27,6 +27,21 @@ import org.junit.Test
 
 class AppAgentRunnerTest {
     @Test
+    fun sessionSnapshotCarriesCurrentAiEngine() {
+        val state = AppSessionSnapshot(
+            aiSource = "CLOUD",
+            aiProviderId = "deepseek",
+            aiModel = "deepseek-flash",
+            aiEngineLabel = "DeepSeek · deepseek-flash",
+        ).promptValue()
+
+        assertEquals("CLOUD", state["aiSource"])
+        assertEquals("deepseek", state["aiProviderId"])
+        assertEquals("deepseek-flash", state["aiModel"])
+        assertEquals("DeepSeek · deepseek-flash", state["aiEngineLabel"])
+    }
+
+    @Test
     fun unknownToolIsRejectedAndModelCanFinish() = runBlocking {
         val events = run(
             decisions = listOf(
@@ -71,6 +86,86 @@ class AppAgentRunnerTest {
         assertTrue(events.any { it is AppAgentEvent.ToolCompleted })
         assertEquals(UiIntent.OpenBook("b1"), navigation.command.value?.intent)
         assertEquals("已打开", (events.last() as AppAgentEvent.Answer).markdown)
+    }
+
+    @Test
+    fun identicalToolRequestIsSuppressedWithoutTimelineNoise() = runBlocking {
+        var executions = 0
+        val tool = AppToolDefinition(
+            name = "library.recentBooks",
+            description = "recent",
+            parameters = emptyList(),
+            risk = ToolRisk.READ_ONLY,
+            egressTier = EgressTier.T1,
+        ) { _, _ ->
+            executions++
+            AppToolResult(message = "找到 1 本书", egressTier = EgressTier.T1)
+        }
+        val events = run(
+            decisions = listOf(
+                AgentDecision.ToolRequest("c1", "library.recentBooks", emptyMap()),
+                AgentDecision.ToolRequest("c2", "library.recentBooks", emptyMap()),
+                AgentDecision.Final("完成"),
+            ),
+            tools = listOf(tool),
+        )
+
+        assertEquals(1, executions)
+        assertEquals(1, events.count { it is AppAgentEvent.ToolRequested })
+        assertEquals(1, events.count { it is AppAgentEvent.ToolCompleted })
+        assertEquals(0, events.count { it is AppAgentEvent.ToolDenied })
+    }
+
+    @Test
+    fun secondBookNavigationIsSuppressedAcrossDifferentOpenTools() = runBlocking {
+        var firstExecutions = 0
+        var secondExecutions = 0
+        val openByTitle = AppToolDefinition(
+            name = "app.openBookByTitle",
+            description = "open by title",
+            parameters = listOf(
+                ToolParameterSpec("query", ToolValueType.STRING, required = true),
+            ),
+            risk = ToolRisk.READ_ONLY,
+            egressTier = EgressTier.T1,
+        ) { _, _ ->
+            firstExecutions++
+            AppToolResult(
+                message = "已打开",
+                egressTier = EgressTier.T1,
+                uiIntent = UiIntent.OpenBook("b1"),
+            )
+        }
+        val openById = AppToolDefinition(
+            name = "app.openBook",
+            description = "open by id",
+            parameters = listOf(
+                ToolParameterSpec("bookId", ToolValueType.STRING, required = true),
+            ),
+            risk = ToolRisk.READ_ONLY,
+            egressTier = EgressTier.T1,
+        ) { _, _ ->
+            secondExecutions++
+            AppToolResult(
+                message = "已打开",
+                egressTier = EgressTier.T1,
+                uiIntent = UiIntent.OpenBook("b1"),
+            )
+        }
+        val events = run(
+            decisions = listOf(
+                AgentDecision.ToolRequest("c1", "app.openBookByTitle", mapOf("query" to "活着")),
+                AgentDecision.ToolRequest("c2", "app.openBook", mapOf("bookId" to "b1")),
+                AgentDecision.Final("已打开"),
+            ),
+            tools = listOf(openByTitle, openById),
+        )
+
+        assertEquals(1, firstExecutions)
+        assertEquals(0, secondExecutions)
+        assertEquals(1, events.count { it is AppAgentEvent.ToolRequested })
+        assertEquals(1, events.count { it is AppAgentEvent.ToolCompleted })
+        assertEquals(0, events.count { it is AppAgentEvent.ToolDenied })
     }
 
     private suspend fun run(

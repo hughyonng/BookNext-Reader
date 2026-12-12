@@ -1,7 +1,7 @@
 # BookNext AI 助手改造计划 v2.1
 
 > 日期：2026-12-12
-> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3 已完成；下一步 P1-B
+> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3、P1-B 已完成；下一步 P2
 > 根包：`com.booknext.app`
 > 目标：把 AI 助手做成“以读书伙伴为核心、带受控执行能力的本地优先 App Agent”
 
@@ -922,10 +922,13 @@ ui/ai/AiChatScreen.kt
 
 ### P1-B：主助手问书
 
+状态：**已完成（2026-12-12）**。提交：`00d5387 feat(ai): add background book knowledge tool`。
+
 新建：
 
 ```text
 domain/bookqa/BackgroundBookMaterialProvider.kt
+domain/bookqa/BackgroundReadingScope.kt
 assistant/tools/BookQaTools.kt
 ```
 
@@ -944,6 +947,18 @@ data/repository/KnowledgePassageSearchService.kt
 - 部分知识覆盖明确说明。
 - 没有知识库时只提供“打开知识库详情”，不自动启动。
 - 进度为 0 且防剧透开启时返回 `NO_READ_PROGRESS`。
+
+完成结果：
+
+- 新增 `book.ask` 工具，先从本地书库解析真实 bookId，再进入 `BACKGROUND_KNOWLEDGE`。
+- 后台路径只使用保存的阅读进度、章节身份映射、知识库 Room 快照和 passage 元数据，不打开书籍文件，也不调用 `KnowledgeBookContentLoader`。
+- 新增 `KnowledgePassageSearchService.searchKnowledgeOnly()`：只查 passage FTS，使用受限 `quotePreview` 和偏移元数据，不加载整章或整本书。
+- 已完成阅读进度精确匹配 locator href；无法精确匹配时按阅读百分比保守回退。
+- 防剧透开启且没有阅读进度时返回明确的 `NO_READ_PROGRESS`，不生成内容。
+- 知识库未建立或可用章节为 0 时明确提示先查看知识库详情，不自动启动建库。
+- 部分知识覆盖会在返回范围中说明已完成章数、当前可读到第几章和证据覆盖范围。
+- 完整 JVM 单测 970 项通过；AndroidTest 源码编译、Debug APK 构建通过。
+- `3.0.386` 真机验证了无阅读进度路径：直接返回“防剧透已开启，但《活着》还没有阅读进度”，不再显示内部重复请求提示，无 `FATAL EXCEPTION`。
 
 ### P1-B 的关键修正：不能触发全书重新解析
 

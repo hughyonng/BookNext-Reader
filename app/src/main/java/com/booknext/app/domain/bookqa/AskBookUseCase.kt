@@ -8,6 +8,10 @@ import com.booknext.app.ai.CiteRef
 import com.booknext.app.ai.Passage
 import com.booknext.app.ai.PromptVersions
 import com.booknext.app.ai.ReadPrompts
+import com.booknext.app.ai.access.AiAccessGate
+import com.booknext.app.ai.access.AiAccessRequest
+import com.booknext.app.ai.access.EgressTier
+import com.booknext.app.ai.access.ToolRisk
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -25,8 +29,24 @@ import kotlinx.coroutines.withContext
 class AskBookUseCase @Inject constructor(
     private val materials: BookQaMaterialSource,
     private val cache: AiCache,
+    private val accessGate: AiAccessGate,
 ) {
     fun execute(request: AskBookRequest): Flow<AskBookEvent> = flow {
+        val accessRequest = AiAccessRequest(
+            source = request.source,
+            bookPolicy = request.bookPolicy,
+            guardEnabled = request.guardEnabled,
+            maxVisibleChapterIndex = request.maxVisibleChapterIndex,
+            egressTier = EgressTier.T2,
+            toolRisk = ToolRisk.READ_ONLY,
+            requestedChapterIndex = request.snapshot?.pos?.chapter,
+            bookId = request.bookId,
+        )
+        val access = accessGate.checkRequest(accessRequest)
+        if (!access.allowed) {
+            emit(AskBookEvent.Failed(access.message))
+            return@flow
+        }
         val snapshot = request.snapshot
         if (request.mode != AskBookMode.READER_CONTEXT || snapshot == null) {
             emit(AskBookEvent.Failed("当前正文还在准备，请稍后重试"))
@@ -36,9 +56,9 @@ class AskBookUseCase @Inject constructor(
         try {
             val tool = request.tool
             if (tool == null) {
-                executeAsk(request, snapshot)
+                executeAsk(request, snapshot, accessRequest)
             } else {
-                executeTool(request, snapshot, tool)
+                executeTool(request, snapshot, tool, accessRequest)
             }
         } catch (e: CancellationException) {
             throw e
@@ -50,6 +70,7 @@ class AskBookUseCase @Inject constructor(
     private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.executeAsk(
         request: AskBookRequest,
         snapshot: AiCorpus.Snapshot,
+        accessRequest: AiAccessRequest,
     ) {
         val material = withContext(Dispatchers.Default) {
             materials.ask(
@@ -63,6 +84,11 @@ class AskBookUseCase @Inject constructor(
                 searchHint = request.searchHint,
             )
         }
+        val resultAccess = accessGate.checkToolResult(accessRequest, EgressTier.T2)
+        if (!resultAccess.allowed) {
+            emit(AskBookEvent.Failed(resultAccess.message))
+            return
+        }
         emit(AskBookEvent.ContextReady(willGenerate = true))
         val answer = collectAnswer(request, material.messages)
             ?: return
@@ -73,6 +99,7 @@ class AskBookUseCase @Inject constructor(
         request: AskBookRequest,
         snapshot: AiCorpus.Snapshot,
         tool: ReadPrompts.Tool,
+        accessRequest: AiAccessRequest,
     ) {
         val prepared = withContext(Dispatchers.Default) {
             materials.tool(
@@ -86,6 +113,11 @@ class AskBookUseCase @Inject constructor(
         }
         if (prepared == null) {
             emit(AskBookEvent.Failed("这一节还没有可用的文字，或还没读到内容"))
+            return
+        }
+        val resultAccess = accessGate.checkToolResult(accessRequest, EgressTier.T2)
+        if (!resultAccess.allowed) {
+            emit(AskBookEvent.Failed(resultAccess.message))
             return
         }
 

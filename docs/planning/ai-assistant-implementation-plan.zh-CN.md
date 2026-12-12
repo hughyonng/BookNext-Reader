@@ -713,6 +713,8 @@ AskBookUseCaseCharacterizationTest
 
 ### Phase 0.5：`AiAccessGate`
 
+状态：**已完成（2026-12-12）**。
+
 新建：
 
 ```text
@@ -738,6 +740,14 @@ LegacyAskBookPolicyCompatibilityTest
 - `OFF` 和 `LOCAL_ONLY` 规则可结构化返回。
 - 旧阅读页和新用例得到一致的书级策略结果。
 - 出境级别和会话污染规则可单测。
+
+完成结果：
+
+- `AskBookUseCase` 在准备材料前先过请求闸门。
+- 材料准备完成后、发送给生成器前再执行结果级别校验。
+- `OFF` 书籍不会调用材料提供器或模型生成器。
+- `LOCAL_ONLY + 云端`、T3 云端、超已读章节均被拒绝。
+- SAFE_MUTATION、会话污染和结果出境升级已有纯单元测试。
 
 ### P1-A1：助手核心与文本 JSON
 

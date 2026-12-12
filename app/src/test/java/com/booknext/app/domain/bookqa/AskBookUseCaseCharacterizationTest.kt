@@ -5,12 +5,15 @@ import com.booknext.app.ai.AiCacheDao
 import com.booknext.app.ai.AiCacheEntity
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiCorpus
+import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.BookChapter
+import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.ChatMessage
 import com.booknext.app.ai.Passage
 import com.booknext.app.ai.ReadPos
 import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.TextGenerator
+import com.booknext.app.ai.access.AiAccessGate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -35,7 +38,7 @@ class AskBookUseCaseCharacterizationTest {
         )
         val source = FakeMaterialSource(material)
         val generator = FakeGenerator(listOf("答案", "[1]"))
-        val useCase = AskBookUseCase(source, AiCache(FakeCacheDao()))
+        val useCase = AskBookUseCase(source, AiCache(FakeCacheDao()), AiAccessGate())
 
         val events = mutableListOf<AskBookEvent>()
         useCase.execute(
@@ -61,7 +64,7 @@ class AskBookUseCaseCharacterizationTest {
         )
         val source = FakeMaterialSource(askMaterial = null, toolMaterial = material)
         val generator = FakeGenerator(listOf("工具答案"))
-        val useCase = AskBookUseCase(source, AiCache(FakeCacheDao()))
+        val useCase = AskBookUseCase(source, AiCache(FakeCacheDao()), AiAccessGate())
         val request = request(
             generator = generator,
             tool = ReadPrompts.Tool.RECAP,
@@ -71,6 +74,29 @@ class AskBookUseCaseCharacterizationTest {
         useCase.execute(request).collect {}
 
         assertEquals(1, generator.calls)
+    }
+
+    @Test
+    fun accessGateStopsDisabledBookBeforeAnyGeneratorCall() = runBlocking {
+        val material = AskMaterial(
+            messages = listOf(ChatMessage("user", "不应发送")),
+            excerpts = emptyList(),
+            overviewInsufficient = false,
+        )
+        val generator = FakeGenerator(listOf("不应生成"))
+        val useCase = AskBookUseCase(
+            FakeMaterialSource(material),
+            AiCache(FakeCacheDao()),
+            AiAccessGate(),
+        )
+        val events = mutableListOf<AskBookEvent>()
+
+        useCase.execute(
+            request(generator = generator).copy(bookPolicy = BookAiPolicy.OFF),
+        ).collect(events::add)
+
+        assertEquals(0, generator.calls)
+        assertTrue(events.single() is AskBookEvent.Failed)
     }
 
     private fun request(
@@ -90,7 +116,10 @@ class AskBookUseCaseCharacterizationTest {
             chapters = listOf(BookChapter(0, "第一章", "第一段原文第二段原文")),
             pos = ReadPos(0, 0.5),
         ),
+        source = AiSource.LOCAL,
+        bookPolicy = BookAiPolicy.FOLLOW_GLOBAL,
         guardEnabled = true,
+        maxVisibleChapterIndex = 0,
         history = emptyList(),
         generator = generator,
         tool = tool,

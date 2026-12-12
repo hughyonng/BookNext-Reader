@@ -1,6 +1,8 @@
 package com.booknext.app.domain.bookqa
 
 import com.booknext.app.ai.AiCorpus
+import com.booknext.app.ai.AiSource
+import com.booknext.app.ai.BookAiPolicy
 import com.booknext.app.ai.CharacterCard
 import com.booknext.app.ai.ChatMessage
 import com.booknext.app.ai.CiteRef
@@ -23,7 +25,10 @@ data class AskBookRequest(
     val searchHint: String = question,
     val mode: AskBookMode,
     val snapshot: AiCorpus.Snapshot?,
+    val source: AiSource,
+    val bookPolicy: BookAiPolicy,
     val guardEnabled: Boolean,
+    val maxVisibleChapterIndex: Int,
     val history: List<Pair<String, String>>,
     val generator: TextGenerator,
     val tool: ReadPrompts.Tool? = null,

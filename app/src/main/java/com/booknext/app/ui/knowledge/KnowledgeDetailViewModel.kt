@@ -10,6 +10,7 @@ import com.booknext.app.ai.KnowledgeChapterSourceKind
 import com.booknext.app.ai.KnowledgeBuildMode
 import com.booknext.app.ai.KnowledgeBuildProgress
 import com.booknext.app.ai.KnowledgeExtractionCompletion
+import com.booknext.app.ai.KnowledgeRebuildCoordinator
 import com.booknext.app.ai.KnowledgeVectorIndexAvailability
 import com.booknext.app.ai.KnowledgeVectorIndexCoordinator
 import com.booknext.app.ai.KnowledgeVectorIndexProgress
@@ -36,6 +37,7 @@ import com.booknext.app.ui.reader.KnowledgeReviewCoordinator
 import com.booknext.app.ui.reader.KnowledgeReviewUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +77,7 @@ class KnowledgeDetailViewModel @Inject constructor(
     private val eventDao: KnowledgeEventGraphDao,
     private val knowledgeRead: KnowledgeReadRepository,
     private val knowledge: AiBookKnowledgeCoordinator,
+    private val rebuild: KnowledgeRebuildCoordinator,
     private val knowledgeReview: KnowledgeReviewCoordinator,
     private val settings: AiSettings,
     private val vectorIndex: KnowledgeVectorIndexCoordinator,
@@ -102,6 +105,10 @@ class KnowledgeDetailViewModel @Inject constructor(
     val completedBlocks: StateFlow<Int> = _completedBlocks
     private val _quality = MutableStateFlow(KnowledgeQualityCounts())
     val quality: StateFlow<KnowledgeQualityCounts> = _quality
+    private val _rebuilding = MutableStateFlow(false)
+    val rebuilding: StateFlow<Boolean> = _rebuilding
+    private val _rebuildError = MutableStateFlow<String?>(null)
+    val rebuildError: StateFlow<String?> = _rebuildError
 
     val progress: StateFlow<Map<String, KnowledgeBuildProgress>> = knowledge.progress
     val vectorProgress: StateFlow<Map<String, KnowledgeVectorIndexProgress>> = vectorIndex.progress
@@ -129,13 +136,17 @@ class KnowledgeDetailViewModel @Inject constructor(
     val mode: StateFlow<KnowledgeBuildMode> = _mode
 
     private var bookId = ""
+    private var sessionGeneration = 0L
+    private var qualityJob: Job? = null
     private val jobs = ArrayList<Job>()
 
     fun open(id: String) {
         if (bookId == id && _book.value != null) return
+        val generation = ++sessionGeneration
         bookId = id
         jobs.forEach(Job::cancel)
         jobs.clear()
+        qualityJob?.cancel()
         _loading.value = true
         _error.value = null
         _book.value = null
@@ -146,56 +157,84 @@ class KnowledgeDetailViewModel @Inject constructor(
         _staleBlocks.value = 0
         _completedBlocks.value = 0
         _quality.value = KnowledgeQualityCounts()
+        _rebuilding.value = false
+        _rebuildError.value = null
         _selection.value = settings.modelSelection(AiSurface.KNOWLEDGE)
         _mode.value = settings.knowledgeBuildMode()
         viewModelScope.launch {
             val bookResult = runCatching { books.getById(id) ?: error("找不到这本书") }
             val book = bookResult.getOrElse {
-                _error.value = it.message ?: "读取这本书的知识库失败"
-                _loading.value = false
+                if (isCurrentSession(id, generation)) {
+                    _error.value = it.message ?: "读取这本书的知识库失败"
+                    _loading.value = false
+                }
                 return@launch
             }
+            if (!isCurrentSession(id, generation)) return@launch
             _book.value = book
             knowledge.open(id, book.title, book.author)
-            observe()
-            refreshQuality()
+            observe(id, generation)
+            refreshQuality(id, generation)
             runCatching { content.load(id) }
-                .onSuccess { _chapters.value = it }
-                .onFailure { _error.value = it.message ?: "读取正文失败，暂时只能查看已有进度" }
-            _loading.value = false
+                .onSuccess { if (isCurrentSession(id, generation)) _chapters.value = it }
+                .onFailure {
+                    if (isCurrentSession(id, generation)) {
+                        _error.value = it.message ?: "读取正文失败，暂时只能查看已有进度"
+                    }
+                }
+            if (isCurrentSession(id, generation)) _loading.value = false
         }
     }
 
-    private fun observe() {
+    private fun observe(id: String, generation: Long) {
         jobs += viewModelScope.launch {
-            stateDao.observeState(bookId).collect { _buildState.value = it }
+            stateDao.observeState(id).collect {
+                if (isCurrentSession(id, generation)) _buildState.value = it
+            }
         }
         jobs += viewModelScope.launch {
-            stateDao.observeRecentEvents(bookId).collect { _events.value = it }
+            stateDao.observeRecentEvents(id).collect {
+                if (isCurrentSession(id, generation)) _events.value = it
+            }
         }
         jobs += viewModelScope.launch {
-            eventDao.observeV2SummaryChapterIndices(bookId).collect { _covered.value = it.toSet() }
+            eventDao.observeV2SummaryChapterIndices(id).collect {
+                if (isCurrentSession(id, generation)) _covered.value = it.toSet()
+            }
         }
         jobs += viewModelScope.launch {
-            dependencyDao.observeStaleBlockCount(bookId).collect { _staleBlocks.value = it }
+            dependencyDao.observeStaleBlockCount(id).collect {
+                if (isCurrentSession(id, generation)) _staleBlocks.value = it
+            }
         }
         jobs += viewModelScope.launch {
-            dependencyDao.observeCompletedBlockCount(bookId).collect { _completedBlocks.value = it }
+            dependencyDao.observeCompletedBlockCount(id).collect {
+                if (isCurrentSession(id, generation)) _completedBlocks.value = it
+            }
         }
     }
 
     fun refreshQuality() {
-        if (bookId.isBlank()) return
-        viewModelScope.launch {
+        val id = bookId
+        val generation = sessionGeneration
+        if (id.isBlank()) return
+        refreshQuality(id, generation)
+    }
+
+    private fun refreshQuality(id: String, generation: Long) {
+        qualityJob?.cancel()
+        qualityJob = viewModelScope.launch {
             val snapshot = knowledgeRead.snapshot(
-                KnowledgeAccessScope(bookId, Int.MAX_VALUE, guardEnabled = false, includeLowTrust = false),
+                KnowledgeAccessScope(id, Int.MAX_VALUE, guardEnabled = false, includeLowTrust = false),
             )
-            val sourceMeta = runCatching { chapterSourceMetaDao.forBook(bookId) }
+            val sourceMeta = runCatching { chapterSourceMetaDao.forBook(id) }
                 .getOrDefault(emptyList())
             val zeroEventChapters = runCatching {
-                chapterStatusDao.zeroEventChaptersNeedingConfirmation(bookId)
+                chapterStatusDao.zeroEventChaptersNeedingConfirmation(id)
             }.getOrDefault(emptyList())
+            val buildState = runCatching { stateDao.stateFor(id) }.getOrNull()
             val participantEventIds = snapshot.eventParticipants.map { it.eventId }.toSet()
+            if (!isCurrentSession(id, generation)) return@launch
             _quality.value = KnowledgeQualityCounts(
                 people = snapshot.entities.count { it.entityType == "PERSON" },
                 places = snapshot.entities.count { it.entityType == "PLACE" },
@@ -205,8 +244,8 @@ class KnowledgeDetailViewModel @Inject constructor(
                 events = snapshot.events.size,
                 aliases = snapshot.aliases.size,
                 suspected = snapshot.suspectedLinks.size,
-                failedChapters = _buildState.value?.failedChapters ?: 0,
-                sourceMissingChapters = _buildState.value?.sourceMissingChapters
+                failedChapters = buildState?.failedChapters ?: 0,
+                sourceMissingChapters = buildState?.sourceMissingChapters
                     ?: sourceMeta.count { it.sourceKind == KnowledgeChapterSourceKind.SOURCE_MISSING.name },
                 nonBodyChapters = sourceMeta.count {
                     it.sourceKind !in setOf(
@@ -216,14 +255,14 @@ class KnowledgeDetailViewModel @Inject constructor(
                     )
                 },
                 partialAttempts = attemptDao.countByStatus(
-                    bookId,
+                    id,
                     KnowledgeExtractionCompletion.PARTIAL.name,
                 ),
                 invalidAttempts = attemptDao.countByStatus(
-                    bookId,
+                    id,
                     KnowledgeExtractionCompletion.INVALID.name,
                 ),
-                truncatedAttempts = attemptDao.truncatedCount(bookId),
+                truncatedAttempts = attemptDao.truncatedCount(id),
                 noParticipantEvents = snapshot.events.count { it.eventId !in participantEventIds },
                 zeroEventChapters = zeroEventChapters.size,
             )
@@ -233,6 +272,39 @@ class KnowledgeDetailViewModel @Inject constructor(
     fun confirm() {
         if (_chapters.value.isEmpty()) return
         knowledge.confirm(_chapters.value, currentChapter())
+    }
+
+    fun rebuild() {
+        val id = bookId
+        val generation = sessionGeneration
+        val currentBook = _book.value
+        val chapterSnapshot = _chapters.value
+        if (id.isBlank() || currentBook == null || chapterSnapshot.isEmpty() || _rebuilding.value) return
+        _rebuilding.value = true
+        _rebuildError.value = null
+        viewModelScope.launch {
+            try {
+                rebuild.clearForRebuild(id)
+                if (!isCurrentSession(id, generation)) return@launch
+                knowledgeReview.close()
+                _buildState.value = null
+                _events.value = emptyList()
+                _covered.value = emptySet()
+                _staleBlocks.value = 0
+                _completedBlocks.value = 0
+                _quality.value = KnowledgeQualityCounts()
+                refreshQuality(id, generation)
+                knowledge.open(id, currentBook.title, currentBook.author)
+                knowledge.confirm(chapterSnapshot, currentChapter = 0)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (isCurrentSession(id, generation)) {
+                    _rebuildError.value = e.message ?: "重新建立知识库失败"
+                }
+            } finally {
+                if (isCurrentSession(id, generation)) _rebuilding.value = false
+            }
+        }
     }
 
     fun pause() {
@@ -268,7 +340,9 @@ class KnowledgeDetailViewModel @Inject constructor(
     fun localOptions() = settings.localModelOptions()
 
     override fun openKnowledgeReview() {
-        knowledgeReview.open(bookId, _chapters.value.lastIndex.coerceAtLeast(0), guardEnabled = false)
+        val id = bookId
+        if (id.isBlank()) return
+        knowledgeReview.open(id, _chapters.value.lastIndex.coerceAtLeast(0), guardEnabled = false)
     }
 
     override fun mergeKnowledgeEntities(sourceEntityId: String, targetEntityId: String) =
@@ -289,4 +363,7 @@ class KnowledgeDetailViewModel @Inject constructor(
         val number = raw.takeWhile(Char::isDigit).toIntOrNull() ?: 0
         return number.coerceIn(0, _chapters.value.lastIndex.coerceAtLeast(0))
     }
+
+    private fun isCurrentSession(id: String, generation: Long): Boolean =
+        bookId == id && sessionGeneration == generation
 }

@@ -282,6 +282,9 @@ interface KnowledgeEntityGraphDao {
     @Query("DELETE FROM entity_aliases WHERE bookId=:bookId")
     suspend fun clearAliases(bookId: String)
 
+    @Query("DELETE FROM entity_suspected_links WHERE bookId=:bookId")
+    suspend fun clearSuspectedLinks(bookId: String)
+
     @Query("DELETE FROM entity_aliases WHERE bookId=:bookId AND entityId LIKE 'legacy\\_%' ESCAPE '\\'")
     suspend fun clearLegacyAliases(bookId: String)
 

@@ -150,6 +150,13 @@ class KnowledgeVectorIndexCoordinator @Inject constructor(
         }
     }
 
+    /** 重建知识库前取消向量任务并移除旧进度；协程仍由 finally 负责释放 jobs 槽位。 */
+    fun resetForRebuild(bookId: String) {
+        jobs[bookId]?.cancel()
+        if (jobs[bookId]?.isActive != true) activeBookId.compareAndSet(bookId, null)
+        _progress.update { it - bookId }
+    }
+
     private fun update(
         bookId: String,
         transform: (KnowledgeVectorIndexProgress) -> KnowledgeVectorIndexProgress,

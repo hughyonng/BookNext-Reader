@@ -356,6 +356,20 @@ class BookKnowledgeScheduler @Inject constructor(
     }
 
     /**
+     * 重建前彻底作废这本书的旧世代。和 [cancel] 不同，这里不写“已暂停”状态，
+     * 因为调用方随后会删除整份派生数据；旧任务即使从模型调用中返回，也会因世代变化放弃落库。
+     */
+    fun resetForRebuild(bookId: String) {
+        generations[bookId] = (generations[bookId] ?: 0L) + 1
+        jobs.remove(bookId)?.cancel()
+        _progress.update { it - bookId }
+        activeBookId.compareAndSet(bookId, null)
+        persistedStartedAt.remove(bookId)
+        lastFailureAt.remove(bookId)
+        userPaused.remove(bookId)
+    }
+
+    /**
      * 2026-12-05 A7 复核修复新增：用户发起了需要立刻响应的请求（问这本书/章节工具），让这本书的
      * 后台抽取任务马上让路——不会让用户的请求排在后台一长串还没发出去的调用后面才轮到。
      * 实现和 [cancel] 完全一样（协作式取消），单独起名字只是让调用点的意图更清楚：这不是"用户不要

@@ -69,10 +69,13 @@ fun KnowledgeDetailScreen(
     val vectorAvailability by vm.vectorAvailability.collectAsState()
     val vectorProgress by vm.vectorProgress.collectAsState()
     val events by vm.events.collectAsState()
+    val rebuilding by vm.rebuilding.collectAsState()
+    val rebuildError by vm.rebuildError.collectAsState()
     val live by KnowledgeLiveStatus.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(KnowledgeDetailTab.OVERVIEW) }
     var reviewOpen by remember { mutableStateOf(false) }
     var startConfirm by remember { mutableStateOf(false) }
+    var rebuildConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(covered.size) { vm.refreshQuality() }
 
@@ -155,10 +158,13 @@ fun KnowledgeDetailScreen(
                         completedBlocks = completedBlocks,
                         staleBlocks = staleBlocks,
                         canBuild = chapters.isNotEmpty(),
+                        rebuilding = rebuilding,
+                        rebuildError = rebuildError,
                         vectorAvailability = vectorAvailability,
                         vectorProgress = vectorProgress[bookId],
                         onBuildVector = vm::buildVectorIndex,
                         onCancelVector = vm::cancelVectorIndex,
+                        onRebuild = { rebuildConfirm = true },
                         onToggle = {
                             if (running) {
                                 vm.pause()
@@ -213,6 +219,31 @@ fun KnowledgeDetailScreen(
             },
         )
     }
+    if (rebuildConfirm) {
+        AlertDialog(
+            onDismissRequest = { rebuildConfirm = false },
+            title = { Text("重新建立知识库") },
+            text = {
+                Text(
+                    "这会清除本书现有的人物、事件、关系、原文证据、检索索引和人工纠错，" +
+                        "并从第 1 章开始重新整理。书籍文件、阅读进度、批注和书签都会保留。" +
+                        "\n\n如果当前选择的是在线模型，重新建立时会把整本书正文发送给该服务商。",
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !rebuilding,
+                    onClick = {
+                        rebuildConfirm = false
+                        vm.rebuild()
+                    },
+                ) { Text("清除并重新建立") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rebuildConfirm = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -261,10 +292,13 @@ private fun OverviewTab(
     completedBlocks: Int,
     staleBlocks: Int,
     canBuild: Boolean,
+    rebuilding: Boolean,
+    rebuildError: String?,
     vectorAvailability: KnowledgeVectorIndexAvailability,
     vectorProgress: KnowledgeVectorIndexProgress?,
     onBuildVector: () -> Unit,
     onCancelVector: () -> Unit,
+    onRebuild: () -> Unit,
     onToggle: () -> Unit,
 ) {
     Column(
@@ -309,9 +343,35 @@ private fun OverviewTab(
                     }
                     Button(
                         onClick = onToggle,
-                        enabled = running || (canBuild && !(total > 0 && done >= total && !running)),
+                        enabled = !rebuilding &&
+                            (running || (canBuild && !(total > 0 && done >= total && !running))),
                     ) {
                         Text(if (running) "暂停" else if (done > 0) "继续建立" else "现在建立")
+                    }
+                }
+                if (rebuilding) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("正在清除旧知识库，随后从第 1 章重新建立", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!rebuilding && total > 0 && done >= total && !running) {
+                    OutlinedButton(
+                        onClick = onRebuild,
+                        enabled = !rebuilding,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (rebuilding) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (rebuilding) "正在清除旧知识库" else "重新建立")
                     }
                 }
                 Text(
@@ -329,6 +389,13 @@ private fun OverviewTab(
                 error?.takeIf { it.isNotBlank() }?.let {
                     Text(
                         KnowledgeProgressFormat.friendlyError(it),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                rebuildError?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        it,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

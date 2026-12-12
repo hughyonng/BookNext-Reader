@@ -261,6 +261,18 @@ interface KnowledgeEventGraphDao {
     @Query("DELETE FROM knowledge_events WHERE bookId=:bookId")
     suspend fun clearEvents(bookId: String)
 
+    @Query(
+        "DELETE FROM event_participants WHERE eventId IN (" +
+            "SELECT eventId FROM knowledge_events WHERE bookId=:bookId)",
+    )
+    suspend fun clearParticipantsForBook(bookId: String)
+
+    @Query("DELETE FROM event_sources WHERE bookId=:bookId")
+    suspend fun clearSourcesForBook(bookId: String)
+
+    @Query("DELETE FROM event_links WHERE bookId=:bookId")
+    suspend fun clearLinksForBook(bookId: String)
+
     @Query("SELECT eventId FROM event_sources WHERE bookId=:bookId AND stableChapterId=:stableChapterId")
     suspend fun eventIdsForChapter(bookId: String, stableChapterId: String): List<String>
 

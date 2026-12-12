@@ -42,6 +42,13 @@ class KnowledgeReviewCoordinator @Inject constructor(
         reload()
     }
 
+    fun close() {
+        loadJob?.cancel()
+        mutationJob?.cancel()
+        bookId = ""
+        _state.value = KnowledgeReviewUiState()
+    }
+
     fun reload() {
         if (bookId.isBlank()) return
         loadJob?.cancel()

@@ -299,10 +299,12 @@ fun MainShell(
             return
         }
         is Overlay.KnowledgeDetail -> {
-            com.booknext.app.ui.knowledge.KnowledgeDetailScreen(
-                bookId = o.bookId,
-                onBack = { pop() },
-            )
+            key(o.bookId) {
+                com.booknext.app.ui.knowledge.KnowledgeDetailScreen(
+                    bookId = o.bookId,
+                    onBack = { pop() },
+                )
+            }
             return
         }
         is Overlay.SelectionMenu -> { com.booknext.app.ui.settings.SelectionMenuSettingsScreen(onBack = { pop() }); return }

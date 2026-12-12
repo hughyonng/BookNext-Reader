@@ -644,6 +644,42 @@ P3-B 应定义为：
 
 真实设备迁移后，六书实体、事实、事件和 evidence 数量保持不变；P3-A 得到相同结果。
 
+### 7.3.2 QA schema 与 pilot 实现状态
+
+2026-12-12 已完成 Phase 1 的评测基础设施：
+
+- QA schema 已从 instrumentation test 拆出。
+- 现有 18 题原样迁移为 `BASELINE`。
+- 新增 18 道 `PILOT` 题：
+  - 3 道别名门控硬负例。
+  - 2 道双证据题。
+  - 1 道三证据题。
+- 章节组改为“书名 + 章节”并查集，禁止不同书的同号章节误合并。
+- 条件级 evaluator 已独立。
+- 原测试文件只负责设备加载和执行。
+
+Baseline 逐项复现：
+
+- production passage hit@8：50.0%
+- production passage MRR：0.2981
+- alias passage hit@8：33.3%
+- knowledge unique locator：22.2%
+- knowledge same-chapter：38.9%
+- 完整覆盖：7/18
+
+Pilot 首轮仅用于 schema 验证，不作为架构决策依据：
+
+- production passage hit@8：55.6%
+- production passage MRR：0.2866
+- knowledge unique locator：5.6%
+- 完整覆盖：9/18
+
+Pilot 说明：
+
+- schema 可以表达硬负例、多证据和章节组。
+- 18 道 pilot 仍太小，不允许据此决定别名门控或查询分解。
+- 下一步应先做 schema 人工审查，再扩到 100 dev + 45 hold-out。
+
 不增加：
 
 - 条件权重。

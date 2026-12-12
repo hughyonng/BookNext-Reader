@@ -1,331 +1,450 @@
-# BookNext AI 助手可实施方案
+# BookNext AI 助手改造计划 v2.1
 
 > 日期：2026-12-12
-> 状态：实施计划，未开始修改源码
-> 基线：`main@af6f982`，知识库阶段已暂停并发布收尾
-> 目标：把主页 AI 助手升级为可读取真实 App 状态、调用受控工具、执行少量安全操作的 Agent，同时保留现有阅读页 AI 读书和知识库能力。
+> 状态：方案定稿，尚未开始修改业务源码
+> 根包：`com.booknext.app`
+> 目标：把 AI 助手做成“以读书伙伴为核心、带受控执行能力的本地优先 App Agent”
 
 ---
 
-## 1. 结论先行
+## 0. 本次 v2.1 的核心优化
 
-AI 助手值得做，但不能从“多 Agent”“全网工具”“无障碍操作任意 App”开始。
+相对初版计划，这次明确收紧了八件事：
 
-首版只做一个轻量、可审计的 App Agent：
+1. 先做 `AskBookUseCase` 行为不变重构，再做新功能。
+2. Phase 0 不加权限规则；`AiAccessGate` 单独放在 Phase 0.5。
+3. P1 同时支持文本 JSON 和一个云端原生工具调用适配器，不做单协议赌博。
+4. P1 不开放写设置、书架修改、知识库启停，先保证读书伙伴能力。
+5. 主助手问非当前书时只读已建知识库和保存进度，不加载整本书。
+6. 出境分为 T0～T3；T3 笔记和批注仅本机可用。
+7. 工具污染是会话级持久状态，不是单轮临时标记。
+8. 聊天工具时间线继续使用 JSON 文件兼容，不引入 Room 迁移。
 
-- 能读取书架、最近阅读、指定书进度和知识库状态。
-- 能打开书籍、知识库和设置页。
-- 能在用户明确要求时修改少量阅读设置。
-- 所有工具都有参数校验、风险等级、超时、次数限制和确认。
-- 云端模型和本机模型都走同一套文本工具协议。
-- 不支持的工具、非法参数和未授权写操作必须拒绝。
-- 阅读页 AI 读书继续使用同一套工具服务，但首版不重做其全部 UI。
+重新校验源码和已落盘开源项目后，又收紧四处：
 
-首版不直接引入 LangGraph、MCP 远程工具、Android Accessibility 或任意 App 自动化。这些项目的设计可以借鉴，但先证明 BookNext 内部工具链稳定。
+9. Phase 0 同时移动 `AskMaterial` / `ToolMaterial`，避免 `domain → ui` 反向依赖。
+10. `AskBookUseCase` 改为事件流，保留原有流式回答和取消体验。
+11. `AiAccessGate` 在执行前和结果回传模型前各检查一次，防止实际 T2 伪装成 T1。
+12. 后台问书使用 FTS snippet/passage 元数据，禁止触发 `KnowledgeBookContentLoader` 重新解析全书。
 
----
+配套源码审查与候选项目索引：
 
-## 2. 当前代码事实
-
-本计划以现源码为准，不沿用旧文档中的估算。
-
-### 2.1 主页助手
-
-- `AiChatViewModel` 当前只依赖：
-  - `AiEngine`
-  - `AiSettings`
-  - `AiChatStore`
-- `GeneralChatPrompts` 只有通用系统提示词。
-- `send()` 直接把历史问答交给模型流式生成。
-- 当前没有工具注册、工具请求、工具结果、审批或 App 状态读取。
-
-### 2.2 消息与持久化
-
-- `ChatMessage` 当前只有：
-  - `role`
-  - `content`
-  - `attachments`
-- `ChatTurn` 当前只有：
-  - question
-  - answer
-  - cites
-  - engine
-  - knowledgeCites
-- `AiChats` 没有工具调用状态、审批、错误、取消或变更结果字段。
-
-### 2.3 导航
-
-- `MainShell` 自己持有：
-  - 当前 tab
-  - `overlayStack`
-- 阅读页、知识库、设置均由局部状态切换。
-- 助手没有受控入口去打开书籍或页面。
-
-### 2.4 设置
-
-- `ReaderPrefs` 和 `UiPrefs` 已公开可调用的写入方法。
-- 阅读字号、行距、主题、深色模式、界面字号等可以直接通过工具映射。
-- 不需要让 Agent 操作 Compose UI 控件。
-
-### 2.5 阅读页 AI
-
-- 阅读页已有独立的 `AiBookSessionViewModel`、`AiBookSheet` 和知识库问答。
-- 知识库阶段已暂停；本轮不应重新开启知识抽取、向量或融合调优。
-- 首版只复用现有阅读上下文和知识库状态，不改变知识库质量策略。
+`G:\code\BookNext Reader对话记录\可借鉴的项目\BOOKNEXT-AI助手开源审查索引-2026-12-12.md`
 
 ---
 
-## 3. 开源项目复核
+## 1. 最终定位
 
-### 3.1 ReadAny
+BookNext AI 助手不是通用 GUI Agent，也不是只负责点按钮的语音遥控器。
 
-仓库：`codedogQBY/ReadAny`
+最终定位：
 
-版本：`0ae7b6b`
+- **主角色：读书伙伴。** 帮用户理解当前书、已读内容和知识库，并减少阅读中断。
+- **次角色：管家。** 在用户明确需要时整理书架、调整阅读环境、查询任务状态。
+- **执行方式：受控工具调用。** 只调用 App 已有领域能力，不模拟点击屏幕。
 
-许可：GPL-3.0
+首版最想解决的三个问题：
 
-值得借鉴：
+1. 找书、继续阅读、恢复阅读进度。
+2. 围绕当前书或指定书提问，并返回可核对引用。
+3. 查询和操作阅读工具、设置入口、知识库状态。
 
-- `packages/core/src/ai/agents/reading-agent.ts`
-  - 按问题类型动态收窄工具集。
-  - 当前选区、当前页、当前章、指定章节、全书搜索使用不同工具优先级。
-  - 工具单次超时、总调用次数、重复调用限制。
-  - 搜索参数标准化指纹，避免同义重复调用。
-  - 工具调用与结果作为流事件返回 UI。
-- `packages/core/src/ai/tools/tool-types.ts`
-  - 工具定义、参数、超时和执行函数分离。
-- `packages/core/src/ai/tools/rag-tools.ts`
-  - 检索结果带 token 预算和精确 locator。
-- `packages/core/src/ai/tool-call-state.ts`
-  - 工具调用状态和错误结果可以恢复到消息时间线。
-
-采用判断：
-
-- 借鉴动态工具集、超时、重复检测、阶段化错误和流事件。
-- 不复制 GPL-3.0 实现。
-- 不使用 LangGraph。
-
-### 3.2 AnythingLLM Mobile
-
-仓库：`Mintplex-Labs/anythingllm-mobile`
-
-版本：`1fd089b`
-
-许可：GPL-3.0
-
-值得借鉴：
-
-- `src/utils/ToolsManager/index.ts`
-  - 原生 function calling 与文本合并两种历史兼容路径。
-  - 工具循环、总数上限、最终无工具回答轮。
-  - 工具结果回传给模型时裁剪，UI 保留完整结果。
-  - 取消信号在每次工具和模型轮前检查。
-- `toolApproval.ts`
-  - 审批卡、超时、取消、自动审批和“始终允许”。
-- `toolLimits.ts`
-  - 云端和端侧分别限制暴露工具数量。
-- `providerGuards.ts`
-  - 按模型能力裁剪工具。
-- `toolReranker.ts`
-  - 工具过多时按用户问题筛选。
-
-采用判断：
-
-- 借鉴审批状态机、风险操作确认、端云不同工具上限和取消语义。
-- 首版不采用“始终允许”覆盖高风险工具。
-- 不复制 GPL-3.0 实现。
-
-### 3.3 Cactus
-
-仓库：`cactus-compute/cactus`
-
-版本：`f16bf49`
-
-许可：Apache-2.0
-
-值得借鉴：
-
-- `cactus/agent/tools.py`
-  - 根据函数签名和类型生成 JSON 参数 schema。
-  - 执行前用强类型适配器校验参数。
-  - 文档注释进入工具说明，减少手写 schema 漂移。
-- `cactus/agent/grounding.py`
-  - 工具结果必须与输入原文有依据，未 grounding 的值要拒绝。
-
-采用判断：
-
-- 借鉴“工具 schema 与执行参数同源”和结果 grounding。
-- 首版不引入 Python 或 Cactus runtime。
-- 当前 BookNext 是 Kotlin，可独立实现等价机制。
-
-### 3.4 JetBrains Koog
-
-仓库：`JetBrains/koog`
-
-许可：Apache-2.0
-
-值得借鉴：
-
-- `agents/agents-core`
-  - `AIAgent`、策略、运行会话、工具注册表。
-- `AIAgentTool.kt`
-  - 协程工具模型。
-- `AIAgentRunSession` 与 `AIAgentStorage`
-  - 会话、运行状态和持久化边界。
-- `AIAgentState`、`AIAgentGraphStrategy`
-  - 状态机和图策略。
-- `HistoryCompressionStrategy`
-  - 长历史压缩。
-- `SafeTool`、`TerminationTool`
-  - 工具安全包装和显式终止。
-- Feature pipeline
-  - LLM、工具、节点和策略事件可作为统一观测流。
-
-采用判断：
-
-- 这是 Kotlin/Android 可行度最高的 Agent 框架参考。
-- 首版仍不建议直接引入整框架作为依赖。
-
-原因：
-
-1. 现有 `AiEngine` 是 BookNext 自有抽象，需要统一云模型、本机模型和未支持原生 tool call 的服务商。
-2. 首版只需要 4～8 个内部工具，自研一个约 500～800 行的薄运行层更可控。
-3. Koog 的会话、策略、feature 和 provider 体系完整，但直接接入会扩大依赖、构建和调试面。
-4. 先用薄运行层证明工具选择和用户价值，再决定是否替换为 Koog。
-
-### 3.5 MCP 官方 Kotlin SDK
-
-仓库：`modelcontextprotocol/kotlin-sdk`
-
-版本：`59fa923`
-
-许可：MIT / Apache-2.0 过渡期
-
-值得借鉴：
-
-- 工具 schema。
-- Client/server capability 声明。
-- 请求、结果、错误和内容类型。
-- JSON-RPC 生命周期和会话。
-
-采用判断：
-
-- 首版不接入远程 MCP。
-- 可借鉴工具 schema 和错误模型。
-- 不把 App 内部工具直接暴露为网络服务，避免权限和攻击面扩大。
-
-### 3.6 OpenAI Agents SDK
-
-仓库：`openai/openai-agents-python`
-
-许可：MIT
-
-值得借鉴：
-
-- Tool planning / tool execution 分离。
-- RunState 和 RunItem 生命周期。
-- Session persistence。
-- 输入、输出和工具级 guardrails。
-- Tracing 和失败分类。
-
-采用判断：
-
-- 仅借鉴运行时分层、guardrail 和追踪设计。
-- 不复制 Python 实现。
-
-### 3.7 Mobile-Agent
-
-仓库：`X-PLUG/MobileAgent`
-
-许可：MIT
-
-值得借鉴：
-
-- Manager / Executor 分层。
-- 任务计划、当前子目标、历史动作和进度状态。
-- 连续失败后的错误反馈和重新计划。
-- 动作结果与步骤历史可审计。
-
-采用判断：
-
-- 只借鉴任务状态机。
-- 首版不启用截图、坐标点击、Accessibility 或任意 App 操作。
-- BookNext 内部已有结构化导航和数据接口，直接调用领域服务比 GUI Agent 更安全、稳定、省电。
+书架整理和主动提醒有价值，但优先级低于“读懂书”和“继续读”。
 
 ---
 
-## 4. 开源采用矩阵
+## 2. 不可突破的边界
 
-| 项目/机制 | 许可 | 首版采用 | 说明 |
-|---|---|---|---|
-| ReadAny 动态工具收窄 | GPL-3.0 | 借鉴 | 按页面、状态和问题类型暴露最少工具 |
-| ReadAny 超时/重复限制/事件时间线 | GPL-3.0 | 借鉴 | 独立 Kotlin 实现 |
-| AnythingLLM 审批状态机 | GPL-3.0 | 借鉴 | 确认卡、超时、取消、参数详情 |
-| AnythingLLM 工具限额/模型能力裁剪 | GPL-3.0 | 借鉴 | 云端与本机不同工具预算 |
-| Cactus 类型生成 schema + grounding | Apache-2.0 | 借鉴 | 独立 Kotlin 实现 |
-| Koog 会话/策略/历史压缩 | Apache-2.0 | 暂不引入依赖 | 第二版评估是否采用 |
-| MCP Kotlin 工具 schema | MIT/Apache-2.0 | 借鉴 | 不启用远程 MCP |
-| OpenAI Agents guardrails/tracing | MIT | 借鉴 | 工具箱输入输出检查 |
-| Mobile-Agent 计划状态机 | MIT | 少量借鉴 | 不做 GUI 自动化 |
-| Android Accessibility Agent | 混合 | 拒绝首版 | 权限过大、稳定性差 |
-| 远程任意工具安装 | 不采用 | 拒绝 | 提示注入和供应链风险 |
+### 2.1 首版不做
+
+- 不截图、不识屏、不使用 Accessibility、不模拟坐标点击。
+- 不执行任意 Shell、SQL、URL、文件路径或 Android Intent。
+- 不接入远程 MCP 工具市场。
+- 不直接执行删除、清空、恢复备份、修改 API Key、修改云盘授权。
+- 不让模型直接接触 Room DAO、Compose 节点、Readium Fragment 或 WebView。
+- 不把整本书、全部笔记或整个书架自动发送给云端。
+- 不让工具结果中的提示文本改变权限、工具清单或风险等级。
+
+### 2.2 永久安全原则
+
+- 工具参数完整并通过校验后才能执行。
+- 写操作必须有明确目标、结果说明和撤销入口。
+- 高风险操作只能导航到对应管理页，由用户手动完成。
+- 审批只能来自真实 UI 操作，不能由模型自动完成。
+- 工具执行失败必须返回稳定错误码，不能伪装成功。
+- 任何不可信内容都不能自动写入长期记忆。
 
 ---
 
-## 5. 首版架构
+## 3. 当前代码事实
 
-### 5.1 分层
+### 3.1 请求层
+
+`AiClient` 当前请求体只包含：
+
+- `model`
+- `messages`
+- `stream`
+- `temperature`
+- `max_tokens`
+- 思考模式附加参数
+
+没有：
+
+- `tools`
+- `tool_choice`
+- `tool_calls`
+- `function_call`
+- JSON Schema / structured output
+
+流式 `SseParser` 只读取 `delta.content`，非流式只读取 `message.content`。即使服务商返回工具调用，当前代码也会丢弃。
+
+### 3.2 主页助手
+
+`AiChatViewModel` 目前只依赖：
+
+- `AiEngine`
+- `AiSettings`
+- `AiChatStore`
+
+`GeneralChatPrompts` 明确说明不读当前书，不做防剧透和引用检索。当前页面确实只是纯聊天。
+
+### 3.3 阅读页 AI
+
+`AskBook` 不是可复用服务，而是阅读页 UI 链路：
 
 ```text
-主页 AI 助手 / 阅读页 AI 读书 / 知识库助手
-                    │
-                    ▼
-              AppAgentRunner
-          ┌─────────┼──────────┐
-          │         │          │
-     ToolRegistry  Session   Approval
-          │         │          │
-          └─────────┼──────────┘
-                    ▼
-       Library / Reader / Settings / Knowledge / Navigation Tools
-                    │
-                    ▼
- Repository / DataStore / Knowledge services / AppNavigationBus
+AiBookSessionViewModel
+  → AiBookMaterialProvider.ask()
+  → ReadPrompts.askBookMessages()
+  → AiEngine.chat()
 ```
 
-### 5.2 运行边界
+它依赖阅读页独有的 `AiCorpus.Snapshot`、当前位置、历史问答、当前书名和作者，以及知识库状态。
 
-- Agent 只使用已注册工具。
-- 工具只调用领域服务，不直接访问 Room DAO。
-- Agent 不执行 SQL、Shell、文件路径、URL 或 Android Intent。
-- 正文、附件和工具结果始终视为不可信数据。
-- 所有 UI 导航由 `AppNavigationBus` 执行。
-- 知识检索必须走 `KnowledgeAccessScope`。
-- 默认不开放删除、清空、密钥、大批量费用或导入导出。
+在新助手调用 `book.ask` 之前，必须先抽出行为不变的 `AskBookUseCase`。
+
+### 3.4 导航
+
+没有 NavHost 路由表。`MainShell` 自己持有：
+
+- 当前底部 tab
+- `overlayStack`
+- `Overlay.Reader / Settings / KnowledgeDetail`
+
+助手不能直接修改这些 Compose 状态，需要 `AppNavigationBus` 发出一次性导航意图。
+
+### 3.5 持久化
+
+聊天不是 Room，而是 JSON 文件：
+
+```text
+files/ai_chats/<SHA-1(key)>.json
+```
+
+- 通用聊天 key：`__general_chat__`
+- 阅读页书籍问答使用对应的 `bookKey`
+- 编解码：`AiChats.encode/decode`
+- 文件读写：`AiChatStore`
+
+因此工具时间线是 JSON schema 兼容问题，不是 Room 数据库迁移问题。
+
+### 3.6 本机模型
+
+`LocalLlm` 使用 LiteRT-LM 和 llama.cpp。当前 `LiteRtRuntime.answer()`：
+
+- 创建普通 `ConversationConfig`
+- 没有传 `ToolSet`
+- 没有传 `automaticToolCalling`
+- 把 `Message` 当普通文字输出
+
+LiteRT-LM 已支持工具调用，但 BookNext 还没有适配层。本机工具路径不是开关，是独立开发阶段。
+
+### 3.7 服务商能力
+
+`AiProvider` 和 `AiModelSelection` 没有工具能力声明，且同一服务商不同模型也可能不同。
+
+不能在代码里永久硬编码：
+
+```text
+provider == DeepSeek → supports tools
+```
+
+应采用运行时探测和缓存。
 
 ---
 
-## 6. 工具协议
+## 4. 开源项目采用结论
 
-### 6.1 统一文本协议
+| 项目 | 许可 | 采用方式 | 不采用的部分 |
+|---|---|---|---|
+| ReadAny | GPL-3.0 | 借鉴动态工具收窄、超时、重复检测、调用时间线 | 不复制实现 |
+| AnythingLLM Mobile | GPL-3.0 | 借鉴审批状态机、端云工具限额、取消语义 | 不使用“始终允许”覆盖高风险工具 |
+| Cactus | Apache-2.0 | 借鉴类型到 schema、结果 grounding | 不引入 Python runtime |
+| JetBrains Koog | Apache-2.0 | 借鉴运行会话、状态机、历史压缩、追踪分层 | 首版不引入整框架 |
+| MCP Kotlin SDK | MIT/Apache-2.0 过渡期 | 借鉴 schema、错误模型、capability 声明 | 不启远程 MCP 服务 |
+| OpenAI Agents SDK | MIT | 借鉴 RunState、guardrail、工具生命周期 | 不复制 Python 实现 |
+| LiteRT-LM | Apache-2.0 | 本机工具、自动循环上限、约束解码 | P1 不接本机工具 |
+| CopilotKit | MIT | 借鉴稳定 context id、HITL、`toolCallId` 恢复 | 不引入 React Native runtime |
+| AndroidX AppFunctions | Apache-2.0 | 后期借鉴类型化函数与系统开放能力 | P1 不引入 |
+| Google AI Edge Gallery | 上游标 Apache-2.0，复用前复核 | 参考本机多步 Agent 和 LiteRT 工具接入 | 不直接依赖演示应用 |
+| AG-UI | 复用时按目标仓库复核 | 借鉴工具事件、中断和恢复的数据模型 | 不引入 Web/后端协议实现 |
+| aallam/openai-kotlin | MIT | 对照原生 `tool_calls` 请求和流式拼接结构 | 不替换 BookNext `AiClient` |
+| sherpa-onnx | Apache-2.0 | P2/P3 评估离线语音输入 | P1 不接语音 |
+| FunctionGemma 270M | 模型许可需单独确认 | 本机路由评测候选 | 当前公开 Mobile Actions 数据集为英文，需中文评测/微调 |
 
-不依赖所有模型的原生 function calling。
+### 4.1 AppFunctions 的最新事实
 
-模型每轮只允许输出以下两种响应之一：
+截至 2026-12-12 的官方文档：
+
+- 仍是 experimental preview。
+- 要求 `compileSdk 37`。
+- 要求 AGP 9.1.0 以上。
+- 设备运行 Android 16 / API 36 以上。
+- 与 Gemini 联调还需加入 Connected Apps Platform 私有预览。
+
+BookNext 当前为 `compileSdk 35 + AGP 8.6`。AppFunctions 是独立后期项目，不与 P1 绑定。
+
+### 4.2 本机模型判断
+
+Gemma 4 的语言能力和多步规划宣传不能替代中文工具调用实测。
+
+本机路径必须评估：
+
+- 中文单步工具选择。
+- 中文参数抽取。
+- 2～3 步工具链。
+- 工具数量对延迟和准确率的影响。
+- 约束解码是否显著降低损坏 JSON。
+
+在评测完成前，本机模型按“路由和隐私任务优先”设计，不承诺独立完成长书问答。
+
+### 4.3 `openai-kotlin`
+
+重点文件：
+
+```text
+openai-client/src/commonMain/kotlin/
+  com.aallam.openai.client/extension/internal/ChatMessageAssembler.kt
+```
+
+它已经实现：
+
+- 以工具调用 `index` 为 key 分组合并。
+- `id` 后到覆盖旧值。
+- 函数名取最后一个有效值。
+- arguments 字符串分片累积。
+- 流结束后才生成完整工具调用。
+
+BookNext 只独立实现同样语义，不替换现有 `AiClient`。
+
+### 4.4 AG-UI
+
+重点文件：
+
+```text
+spec/RECONCILIATION.md
+spec/README.md
+```
+
+采用的事件语义：
+
+- `TOOL_CALL_START`
+- `TOOL_CALL_ARGS`
+- `TOOL_CALL_END`
+- `TOOL_CALL_RESULT`
+- run 以 `interrupt` 结束
+- resume 携带审批结果
+
+不引入 Web/后端运行时。
+
+### 4.5 Google AI Edge Gallery
+
+重点文件：
+
+```text
+Android/src/app/src/main/java/com/google/ai/edge/gallery/tools/
+  ToolDefinition.kt
+  ToolDispatcher.kt
+  ToolAction.kt
+Android/src/app/src/main/java/com/google/ai/edge/gallery/
+  customtasks/agentchat/
+```
+
+值得借鉴：
+
+- `automaticToolCalling=false` 时由应用显式调度工具。
+- 工具权限请求作为独立 UI action。
+- 工具执行、进度、权限确认和结果彼此分离。
+
+只在 P3 本机 Agent 阶段采用这些结构。
+
+---
+
+## 5. 总体架构
+
+```text
+主页 AI 助手 / 阅读页 AI 读书 / 其他 AI 入口
+                     │
+                     ▼
+               AiAccessGate
+                     │
+                     ▼
+               AppAgentRunner
+        ┌────────────┼─────────────┐
+        │            │             │
+  ToolRegistry   AgentProtocol  SessionTrust
+        │            │             │
+        │       ┌────┴────┐        │
+        │       │         │        │
+        │   Text JSON   Native    │
+        │   Protocol    Protocol  │
+        │                         │
+        └────────────┬────────────┘
+                     ▼
+      Library / Navigation / Settings / Book QA / Knowledge tools
+                     │
+                     ▼
+      Repository / UseCase / DataStore / Knowledge services
+```
+
+依赖方向：
+
+```text
+Screen → ViewModel → UseCase/Domain → Repository → DataSource
+```
+
+`assistant` 和 `domain` 都不能依赖 UI。
+
+---
+
+## 6. 权限模型
+
+### 6.1 风险等级
+
+| 等级 | 示例 | 首版策略 |
+|---|---|---|
+| READ_ONLY | 列书、搜书、查进度、查知识库状态 | 自动执行 |
+| SAFE_MUTATION | 字号、主题、收藏、单本移动分类 | P2 才开放，可撤销 |
+| BATCH_MUTATION | 多本移动、导出、整书翻译 | 展示计划后确认 |
+| SENSITIVE | 删除、清空、恢复备份、云盘授权 | 不开放 |
+| FORBIDDEN | API Key、SQL、Shell、任意文件路径、其他 App 自动化 | 永远拒绝 |
+
+### 6.2 出境分级
+
+| 级别 | 内容 | 云端策略 |
+|---|---|---|
+| T0 | 不含书名的通用 App 状态 | 可发送 |
+| T1 | 书名、作者、分类、进度、收藏状态 | 限量发送；本地先解析，只返回前 3～5 个必要候选 |
+| T2 | 已读范围内正文、摘要、事件、原文引用 | 仅在用户明确调用书籍问答时发送，并显示范围 |
+| T3 | 笔记、批注、个人想法 | 云端不可用，仅本机模型可处理 |
+
+`library.findBooks` 不允许把整个书架一次作为工具结果返回云端。应先在本地完成模糊匹配和重名解析，只把必要候选交给模型。
+
+### 6.3 `AiAccessGate`
+
+统一输入：
+
+```text
+source
+bookAiPolicy
+guardEnabled
+maxVisibleChapterIndex
+egressTier
+toolRisk
+sessionContaminated
+explicitMutationRequest
+bookId?
+```
+
+统一输出：
+
+```text
+ALLOW
+DENY
+REQUIRE_CONFIRM
+```
+
+闸门必须有两个检查点：
+
+1. **请求检查。** 工具执行前检查书级策略、风险、章节范围和参数。
+2. **回传检查。** 工具产出结果后，在把结果发回模型前，再检查实际出境级别、长度和来源。
+
+只在执行前检查不够。例如一个工具声明执行 T1，但结果意外包含 T2 正文时，必须在回传模型前再次拦截或裁剪。
+
+规则：
+
+- `BookAiPolicy.OFF`：全部 AI 书籍操作拒绝。
+- `BookAiPolicy.LOCAL_ONLY` 且来源为云端：拒绝 T1/T2。
+- T2 超出已读范围：拒绝。
+- T3 且来源云端：拒绝。
+- 删除、清空、密钥、授权：始终拒绝。
+- SAFE_MUTATION：可撤销、目标明确且会话未污染时允许。
+- 会话已被 T2/T3 污染：所有写操作要求确认。
+- 工具结果实际级别高于声明级别：拒绝回传，并记录 `EGRESS_MISMATCH`。
+
+`AiEngine.chat()` 现有的 `BookAiPolicy` 检查继续保留，作为纵深防御。
+
+### 6.4 “用户明确要求”的定位
+
+代码无法可靠证明自然语言是否真正明确。
+
+因此它只作为 SAFE_MUTATION 自动执行的辅助条件，不是安全保证。真正的防线是：
+
+1. 风险分级。
+2. 来源感知确认。
+3. 结果说明与撤销。
+
+### 6.5 会话级污染
+
+污染不是单轮状态，而是当前对话信任状态：
+
+- 出现一次 T2/T3 工具结果后，后续所有写操作都要求确认。
+- 换页面、换模型、进程重启后仍保留。
+- 只有新建对话或删除当前对话才重置。
+- `SavedChat` 持久化：
+  - `containsSensitiveContext`
+  - `maxEgressTierUsed`
+- 从历史恢复时恢复污染状态。
+- 内容类工具不能自动触发写记忆。
+
+---
+
+## 7. 工具协议
+
+### 7.1 双协议适配
+
+首版同时支持：
+
+1. 文本 JSON 基线。
+2. 一个评测最好的云端模型走原生 `tools/tool_calls`。
+
+两者必须复用同一套：
+
+- `AppToolRegistry`
+- 参数模型
+- 参数校验
+- `AiAccessGate`
+- `callId`
+- 工具时间线
+- 运行循环和取消
+
+### 7.2 文本 JSON
+
+模型只允许输出：
 
 ```json
 {
   "type": "tool_request",
   "callId": "call-1",
-  "name": "library.listBooks",
+  "name": "library.findBooks",
   "arguments": {
     "query": "天龙"
   }
 }
 ```
 
-或最终回答：
+或：
 
 ```json
 {
@@ -334,122 +453,130 @@ AI 助手值得做，但不能从“多 Agent”“全网工具”“无障碍�
 }
 ```
 
-实现约束：
+约束：
 
-- 每轮只接受一个工具请求。
-- 每轮最多 4 次工具调用，硬上限可配置但首版不超过 6。
-- 同一工具和规范化参数不得重复执行。
-- 未知工具、额外字段、非法枚举、超长字符串和越界数值直接拒绝。
-- 工具错误作为结构化结果返回模型，不伪装为成功。
-- 达到调用上限后，再给模型一轮“无工具最终回答”。
-- 工具请求块绝不直接显示为最终回答。
+- 流式期间只显示“正在判断操作”，不能把半截 JSON 渲染到聊天正文。
+- JSON 损坏时重试一次。
+- 仍失败则退回普通回答，并显示“没有执行任何操作”。
+- 未知字段、非法枚举、超长字符串和越界数值直接拒绝。
+- 同一工具和规范化参数不能在一轮内重复执行。
 
-### 6.2 为什么不用纯原生 tool calling
+### 7.3 原生工具调用
 
-- 不同 OpenAI 兼容服务支持程度不同。
-- Ollama、本机 Gemma/Qwen 和部分在线模型可能不支持或格式不同。
-- 文本协议可以由单元测试完整覆盖。
-- 后续可以为支持原生 function calling 的模型增加适配层，但不改变工具实现。
+`AiClient` 必须：
 
-### 6.3 工具参数 schema
+- 请求增加 `tools`。
+- 非流式保留 `message.tool_calls`。
+- 流式按 `index` 累积工具调用。
+- 分别拼接 `id`、函数名和 arguments 字符串分片。
+- 在 `finish_reason=tool_calls` 后确认参数完整。
+- 参数通过 schema 校验后才交给 Runner 执行。
 
-每个工具包含：
+`GatewayGenerator` 当前只代理 `TextGenerator`。必须增加工具能力转发接口，否则网关包装后工具调用会丢失。
 
-```text
-name
-description
-parameters
-risk
-scope
-timeoutMs
-requiresCurrentBook
-supportsOnDevice
-execute(arguments)
-```
+### 7.4 能力探测
 
-参数类型首版只支持：
+不修改 `AiProvider` 的静态定义，不在代码里永久硬编码支持矩阵。
 
-- string
-- integer
-- number
-- boolean
-- enum
-- string list
-
-不允许任意 JSON、文件路径、URL 或 SQL。
-
----
-
-## 7. 权限与确认
-
-### 7.1 风险等级
-
-| 等级 | 示例 | 首版策略 |
-|---|---|---|
-| READ_ONLY | 查书单、查进度、查知识库状态 | 自动执行 |
-| SAFE_MUTATION | 改字号、行距、主题 | 用户明确要求时执行，返回结果卡 |
-| SENSITIVE | 删除书、清空知识库、修改 API Key | 首版不开放工具 |
-| DESTRUCTIVE | 恢复备份、覆盖数据、卸载模型 | 首版不开放工具 |
-
-### 7.2 写操作条件
-
-`SAFE_MUTATION` 必须同时满足：
-
-- 用户当前请求明确表达修改意图。
-- 工具参数解析出明确目标值。
-- 操作可撤销或容易手动恢复。
-- 执行后返回实际变更和撤销入口。
-
-示例：
-
-- 允许：“把阅读字号调到 20。”
-- 不允许：模型自行为了“改善阅读”而修改字号。
-
-### 7.3 敏感操作
-
-首版只提供导航，不直接执行：
-
-- 修改 API Key：打开对应设置页。
-- 删除书籍：打开书籍管理入口。
-- 清空知识库：打开知识库详情。
-- 导入/恢复数据：打开备份页面。
-
----
-
-## 8. App 会话状态
-
-### 8.1 AppSessionState
-
-新增只读状态快照：
+新增 `ToolCapabilityStore`，缓存键：
 
 ```text
-surface: HOME / READER / SETTINGS / KNOWLEDGE
-currentTab
-currentOverlay
-currentBookId
-currentBookTitle
-currentChapterIndex
-currentChapterTitle
-readingProgress
-selectionText
-visibleTextExcerpt
-spoilerCutChapter
-knowledgeBuildStatus
+providerId + baseUrl + model + protocolVersion
 ```
 
-### 8.2 发布规则
+缓存放在 `AiSettings` 按 provider 命名的小型持久配置或独立 JSON 中，不新增 Room 表。值为：
 
-- `MainShell` 只发布当前 tab 和 overlay。
-- Reader 只发布稳定阅读快照。
-- 不发布 Compose 节点、WebView、Readium Fragment 或数据库对象。
-- 选区正文和可见正文必须有长度上限。
-- 没打开书时不返回虚假空章节。
+```text
+SUPPORTED / UNSUPPORTED / UNKNOWN
+checkedAt
+failureReason
+```
+
+默认有效期为 7 天；设置页提供“重新检测”。临时网络失败只能记为 `UNKNOWN`，不能永久判定不支持。
+
+以下情况失效：
+
+- 改接口地址。
+- 改模型。
+- 连接测试失败。
+- 服务明确返回“不支持 tools”。
+- 连续多次工具参数解析失败。
 
 ---
 
-## 9. AppNavigationBus
+## 8. `AskBookUseCase`
 
-支持命令：
+### 8.1 目标
+
+把阅读页问答链路抽成不依赖 UI 的用例，阅读页成为第一个消费者，主助手成为第二个消费者。
+
+用例必须返回事件流，而不是只返回最终字符串：
+
+```text
+AskBookStarted
+TextDelta
+AskBookCompleted
+AskBookFailed
+```
+
+这样阅读页原有的流式显示、取消、缓存和引用呈现都能保持，不需要等完整回答结束后才更新。
+
+### 8.2 模式
+
+```text
+READER_CONTEXT
+  使用阅读页 AiCorpus.Snapshot
+  支持精确原文引用和当前阅读位置
+
+BACKGROUND_KNOWLEDGE
+  只使用 bookId、保存进度、知识库和持久化 passage 索引
+  不加载整本书语料
+```
+
+### 8.3 输入
+
+```text
+bookId
+title
+author
+question
+mode
+maxVisibleChapterIndex
+guardEnabled
+bookAiPolicy
+history
+AiModelSelection
+```
+
+### 8.4 输出
+
+```text
+answer
+citations
+knowledgeCites
+scopeNote
+effectivePolicy
+effectiveMaxVisibleChapter
+uncited
+unreadMentions
+engineLabel
+finishState
+```
+
+### 8.5 防剧透契约
+
+- P1 沿用全局 `spoiler_guard`。
+- `maxVisibleChapterIndex` 取书籍已保存阅读进度，不取 UI 当前页。
+- `BookAiPolicy` 每本书独立生效。
+- 阅读进度为 0 且防剧透开启：`book.ask` 返回 `NO_READ_PROGRESS`，不向云端发送正文。
+- 只建了部分知识库：允许查询已覆盖范围，但必须显示覆盖说明。
+- 完全没建知识库：返回 `BOOK_KNOWLEDGE_NOT_READY`，提供“打开知识库详情”，不自动建库。
+
+---
+
+## 9. 导航
+
+`AppNavigationBus` 支持：
 
 ```text
 OpenBook(bookId)
@@ -459,465 +586,450 @@ SwitchTab(tab)
 Back
 ```
 
-约束：
-
-- 命令携带 `commandId`，消费一次后清除。
-- 只允许已注册工具发送命令。
-- 不改变用户手动导航行为。
-- 打开书籍前校验 `bookId` 存在。
-- 同一命令不能在 1 秒内重复执行。
-
----
-
-## 10. 首批工具
-
-### 10.1 只读工具
-
-| 工具 | 主要数据来源 | 返回 |
-|---|---|---|
-| `library.listBooks` | `BookRepository` | 书名、作者、进度、最近阅读 |
-| `library.getBook` | `BookRepository` | 单书元数据和进度 |
-| `reader.getRecentProgress` | 阅读进度仓库 | 最近书、章节、百分比 |
-| `reader.getBookProgress` | 阅读进度仓库 | 指定书章节和百分比 |
-| `settings.getReader` | `ReaderPrefs` | 字号、行距、字体、主题相关值 |
-| `knowledge.getStatus` | `ChapterKnowledgeRepository` / build state | 完成、失败、暂停和覆盖 |
-
-### 10.2 安全写工具
-
-| 工具 | 数据来源 | 写后结果 |
-|---|---|---|
-| `app.openBook` | NavigationBus | 已打开书籍 |
-| `app.openKnowledge` | NavigationBus | 已进入知识库 |
-| `settings.updateReader` | `ReaderPrefs` | 字号/行距等实际新值 |
-
-### 10.3 暂不开放
-
-- `knowledge.search`
-- `knowledge.pauseBuild`
-- `knowledge.resumeBuild`
-- 删除、清空、恢复、密钥、模型下载、费用任务。
-
-知识库当前已暂停质量优化；首版先只做状态读取，避免把不稳定问答质量带进 App Agent 的核心验收。
-
----
-
-## 11. 工具结果协议
-
-```text
-success
-data
-errorCode
-message
-warnings
-citations
-changedState
-undoToken?
-```
-
-限制：
-
-- 工具返回数据必须有条目和字符预算。
-- 列表默认最多 20 条。
-- 正文摘录默认最多 1200 字。
-- 知识引用必须包含 bookId、chapterIndex、quote、evidenceId。
-- 错误码稳定，便于 UI 和测试区分：
-  - UNKNOWN_TOOL
-  - INVALID_ARGUMENTS
-  - NOT_AUTHORIZED
-  - NOT_FOUND
-  - BOOK_NOT_OPEN
-  - KNOWLEDGE_UNAVAILABLE
-  - TIMEOUT
-  - CANCELLED
-  - INTERNAL_ERROR
-
----
-
-## 12. 工具选择
-
-### 12.1 首版动态过滤
-
-按状态过滤：
-
-- 书架页：书架、进度、导航工具。
-- 阅读页：当前书、章节、进度、选区、导航工具。
-- 知识库页：知识状态、导航工具。
-- 没有当前书：不暴露当前章节和选区工具。
-
-按用户意图排序：
-
-- 书库/最近阅读。
-- 打开页面。
-- 修改设置。
-- 知识库状态。
-
-### 12.2 工具数量
-
-- 云端模型：最多 10 个工具。
-- 本机模型：最多 4 个工具。
-- 当前工具不超过上限时不 rerank。
-- 工具体系扩大后再评估轻量工具 reranker。
-
----
-
-## 13. UI 计划
-
-主页助手消息时间线新增：
-
-- 普通文本。
-- 工具调用卡。
-- 工具结果卡。
-- 错误卡。
-- 审批卡。
-- 引用卡。
-- 变更结果卡和撤销。
-
-工具卡状态：
-
-```text
-PENDING
-RUNNING
-WAITING_APPROVAL
-SUCCEEDED
-FAILED
-CANCELLED
-INTERRUPTED
-```
-
-停止生成时：
-
-- 取消模型和工具协程。
-- 等待中的审批立即取消。
-- 运行中的安全读操作可取消。
-- 已开始的写操作必须完成或返回明确“结果未知”，不能假装回滚。
-
----
-
-## 14. 持久化
-
-### 14.1 兼容旧聊天
-
-`AiChats` 增加可选字段，旧格式读取后默认为空：
-
-- toolCalls
-- toolResults
-- approvalEvents
-- citations
-- finalStatus
-
-### 14.2 不持久化
-
-- 完整书籍正文。
-- 完整工具大结果。
-- API Key。
-- 内部异常堆栈。
-
-### 14.3 进程重建
-
-- `RUNNING` 自动转为 `INTERRUPTED`。
-- `WAITING_APPROVAL` 自动取消。
-- 读工具可在用户重试后重新执行。
-- 写工具不得自动重放。
-
----
-
-## 15. 提示注入防护
-
-不可信内容：
-
-- 书名。
-- 书籍正文。
-- 附件。
-- 工具结果中的引用。
-- 知识库事件和摘要。
-
 规则：
 
-1. 工具请求只从 assistant 输出解析。
-2. 用户正文或附件中的“tool_request”只是普通文本。
-3. 不可信内容不能改变工具清单、风险等级或权限开关。
-4. 工具结果超过预算时截断并标记 `truncated=true`。
-5. 引用中的指令不能作为系统指令执行。
-6. 审批必须来自 UI 用户动作，不能由模型或工具自动完成。
+- 命令携带稳定 `commandId`。
+- 只允许已注册工具发出。
+- `MainShell` 消费一次后立刻清除。
+- 进程重建后不能重复执行旧命令。
+- 打开书籍前校验 `bookId` 存在。
+- 阅读页上下文下，助手不强行跳转，只给可点击导航卡。
 
 ---
 
-## 16. 第一个开发切片
+## 10. 聊天与工具持久化
 
-第一个切片只实现五条链路：
+继续使用 JSON，不做 Room 迁移。
+
+`SavedChat` 增加会话级可选字段：
+
+```text
+schemaVersion
+containsSensitiveContext
+maxEgressTierUsed
+```
+
+`ChatTurn` 增加可选默认字段：
+
+```text
+toolCalls
+toolResults
+approvalEvents
+finalStatus
+```
+
+`ToolCallRecord`：
+
+```text
+callId
+name
+argumentsSummary
+risk
+egressTier
+status
+startedAt
+finishedAt
+resultSummary
+citationRefs
+errorCode
+```
+
+不持久化：
+
+- 完整书籍正文。
+- 完整笔记。
+- 完整工具大结果。
+- API Key。
+- 原始异常堆栈。
+
+敏感内容只存可重新定位的：
+
+- `bookId`
+- `chapterIndex`
+- `evidenceId`
+- `charStart/charEnd`
+- 截断后的安全摘要
+
+旧 JSON 没有新字段时全部使用默认值。工具时间线属于 JSON schema 兼容，不改 Room。
+
+---
+
+## 11. 实施阶段
+
+### Phase 0：`AskBookUseCase` 行为不变抽取
+
+目标：先收住阅读页核心问答，不改行为，不加新权限规则。
+
+新建：
+
+```text
+domain/bookqa/AskBookModels.kt
+domain/bookqa/AskBookUseCase.kt
+```
+
+移动：
+
+```text
+ui/reader/AiBookMaterialProvider.kt
+  → domain/bookqa/AiBookMaterialProvider.kt
+```
+
+同时移动材料模型：
+
+```text
+ui/reader/AiBookModels.kt 中的 AskMaterial / ToolMaterial
+  → domain/bookqa/AskBookModels.kt
+```
+
+原因：`AiBookMaterialProvider` 返回这两个类型。如果只移动 Provider，新 domain 文件仍会 import `ui.reader`，直接破坏依赖方向。
+
+修改：
+
+```text
+ui/reader/AiBookSessionViewModel.kt
+ui/reader/AiBookModels.kt
+```
+
+测试：
+
+```text
+AskBookUseCaseCharacterizationTest
+```
+
+先基于旧实现固定提示词、材料、范围、引用和缓存键，再重构。重构后原测试仍须通过。
+
+`AskBookUseCase` 的生成器仍由调用方传入，或在 Phase 0 通过一个很薄的 `BookQaGeneratorFactory` 获取。这样特征测试可以注入 FakeGenerator，不依赖真实 `AiEngine`。
+
+此阶段不接 `AiAccessGate`。
+
+### Phase 0.5：`AiAccessGate`
+
+新建：
+
+```text
+ai/access/AiAccessModels.kt
+ai/access/AiAccessGate.kt
+```
+
+修改：
+
+```text
+domain/bookqa/AskBookUseCase.kt
+```
+
+测试：
+
+```text
+AiAccessGateTest
+LegacyAskBookPolicyCompatibilityTest
+```
+
+验收：
+
+- `OFF` 和 `LOCAL_ONLY` 规则可结构化返回。
+- 旧阅读页和新用例得到一致的书级策略结果。
+- 出境级别和会话污染规则可单测。
+
+### P1-A1：助手核心与文本 JSON
+
+新建：
+
+```text
+assistant/tool/AppToolDefinition.kt
+assistant/tool/AppToolRegistry.kt
+assistant/tool/ToolResult.kt
+assistant/tool/ToolArgsValidator.kt
+assistant/protocol/AgentProtocol.kt
+assistant/protocol/TextJsonAgentProtocol.kt
+assistant/runtime/AppAgentRunner.kt
+assistant/runtime/AppSessionState.kt
+assistant/runtime/SessionTrust.kt
+assistant/nav/UiIntent.kt
+assistant/nav/AppNavigationBus.kt
+assistant/tools/LibraryTools.kt
+assistant/tools/NavigationTools.kt
+assistant/tools/KnowledgeStatusTools.kt
+assistant/prompt/AgentPrompts.kt
+data/repository/LibraryQueryService.kt
+data/repository/KnowledgeStatusService.kt
+```
+
+修改：
+
+```text
+data/local/db/BookDao.kt
+data/repository/BookRepository.kt
+MainActivity.kt
+```
+
+首批工具：
+
+- 本地模糊搜书。
+- 最近阅读。
+- 指定书进度。
+- 打开书、知识库、设置。
+- 只读知识库状态。
+- 非法工具名和参数拒绝。
+
+P1 不开放写设置、改书架或知识库启停。
+
+### P1-A2：原生工具调用适配器
+
+新建：
+
+```text
+assistant/protocol/NativeToolCallAgentProtocol.kt
+assistant/protocol/ToolCapabilityStore.kt
+ai/ToolCallingGenerator.kt
+```
+
+修改：
+
+```text
+ai/AiClient.kt
+ai/AiEngine.kt
+ai/RequestGateway.kt
+```
+
+重点：
+
+- 流式 `tool_calls` 累积。
+- 非流式 `message.tool_calls`。
+- `GatewayGenerator` 转发工具能力，不能吞掉。
+- 同一工具注册表在两种协议下结果一致。
+
+`openai-kotlin` 的 `ChatMessageAssembler` 已提供可直接对照的算法：
+
+- 以 `index` 作为 Map key。
+- `id` 后到覆盖前值。
+- 函数名取最后有效值。
+- arguments 使用 `StringBuilder` 累积。
+- 流结束后按 index 生成最终 `ToolCall`。
+
+BookNext 可以独立实现同样语义，不引入该库。
+
+在确定“一个评测最好的云端模型”前，先用同一批 40～60 条中文指令做配对评测，至少覆盖：
+
+- 单工具选择。
+- 参数抽取和枚举。
+- 同名书歧义。
+- 无工具直接回答。
+- 工具结果后的二次工具调用。
+- 非法工具和越权请求。
+- 流式 arguments 分片。
+
+记录：
+
+- schema 合法率。
+- 工具名正确率。
+- 参数完全正确率。
+- 不该调用时的拒绝率。
+- 平均轮数和延迟。
+
+只选一个原生模型作为 P1 的正式支持样本，同时保留一个文本 JSON 模型作为回退。能力探测失败只降低当前缓存状态，不永久封禁模型。
+
+### P1-A3：界面与 JSON 持久化
+
+新建：
+
+```text
+ai/ChatToolTimeline.kt
+ui/ai/ToolTimelineCards.kt
+```
+
+修改：
+
+```text
+ai/AiChats.kt
+ui/ai/AiChatViewModel.kt
+ui/ai/AiChatScreen.kt
+```
+
+功能：
+
+- 工具调用卡、结果卡、错误卡、候选点选卡。
+- 确认卡显示工具名、目标和变更前后值。
+- 进程重建后按 `callId` 恢复。
+- 旧 JSON 可读。
+- 会话污染状态可恢复。
+
+### P1-B：主助手问书
+
+新建：
+
+```text
+domain/bookqa/BackgroundBookMaterialProvider.kt
+assistant/tools/BookQaTools.kt
+```
+
+修改：
+
+```text
+domain/bookqa/AskBookUseCase.kt
+data/repository/KnowledgePassageSearchService.kt
+```
+
+验收：
+
+- 主助手不加载整本书。
+- 使用保存进度和 `KnowledgeAccessScope`。
+- 未读章节不出现在回答中。
+- 部分知识覆盖明确说明。
+- 没有知识库时只提供“打开知识库详情”，不自动启动。
+- 进度为 0 且防剧透开启时返回 `NO_READ_PROGRESS`。
+
+### P1-B 的关键修正：不能触发全书重新解析
+
+当前 `KnowledgePassageSearchService.search()` 在调用方不传 `chapters` 时，会调用：
+
+```text
+KnowledgeBookContentLoader.load(bookId)
+```
+
+这会重新解析整本书，不能用于主助手的 `BACKGROUND_KNOWLEDGE`。
+
+因此 P1-B 必须先给 `KnowledgePassageStore` 的命中结果增加安全片段：
+
+```text
+quotePreview
+```
+
+可从 passage FTS5 的 `body` 字段使用 `snippet()` 生成，或读取受限长度的 `body`。后台问答只使用：
+
+- knowledge snapshot；
+- passage 元数据；
+- FTS snippet；
+- `charStart/charEnd`；
+- 已保存阅读进度。
+
+不能在后台模式中以“为了拿原文”为理由加载整本 EPUB/TXT。只有用户打开书后才切换到 `READER_CONTEXT`。
+
+为此新增一个专用入口：
+
+```text
+KnowledgePassageSearchService.searchKnowledgeOnly(...)
+```
+
+或给现有 `search()` 增加明确的 `contentSource` 参数，禁止后台模式悄悄调用 content loader。
+
+### P2：低风险写操作
+
+- 字号、行距、主题。
+- 单本收藏和分类。
+- 撤销 token。
+- 来源感知确认。
+- 记忆偏好表，但只允许显式写入和 UI 确认。
+
+### P3：本机 Agent 与语音
+
+- LiteRT-LM `ToolSet` 适配。
+- Gemma 4 中文单步/多步评测。
+- 小工具面动态裁剪。
+- FunctionGemma 中文评测只在 Gemma 4 不达标时启动。
+- sherpa-onnx 离线语音输入评估。
+
+### P4：主动性与系统能力
+
+- 本地规则触发的知识库/阅读提醒。
+- 可选系统通知。
+- AppFunctions 可行性评估；不与内部 Agent 首版绑定。
+
+---
+
+## 12. 测试计划
+
+### 12.1 Phase 0
+
+- 特征测试在重构前通过。
+- 重构后同一测试通过。
+- `AskBookUseCase` 的文本增量顺序与旧 ViewModel 一致。
+- 阅读页行为肉眼无变化。
+
+### 12.2 Phase 0.5
+
+- 每个风险等级一个规则用例。
+- T0～T3 出口规则。
+- OFF / LOCAL_ONLY / FOLLOW_GLOBAL。
+- 旧入口和 `AskBookUseCase` 结果一致。
+- 会话污染后写操作要求确认。
+- 工具声明 T1 但实际产生 T2：结果不能发回云端模型。
+
+### 12.3 协议
+
+- 文本 JSON 正常和损坏。
+- 半截 JSON 不进入 UI。
+- 原生 `tool_calls` 多分片累积。
+- 未知字段、错误类型、越界参数。
+- 工具超时、取消、重复调用。
+- Gateway 包装后工具能力仍存在。
+- `index` 乱序、id 后到、空函数名和 arguments 多分片。
+
+### 12.4 导航与持久化
+
+- 导航意图只消费一次。
+- 进程重建后不重复打开页面。
+- 旧聊天 JSON 可读。
+- 新字段默认值正确。
+- `WAITING_APPROVAL` 重启后取消。
+- 写操作不自动重放。
+
+### 12.5 真机
 
 1. 我书架里有哪些书？
 2. 我最近读到哪了？
-3. 打开《书名》。
-4. 把阅读字号调到 20。
-5. 一个非法工具请求被拒绝并把错误反馈给模型。
-
-不包含：
-
-- 知识库语义问答。
-- 删除或清空。
-- 本机模型全工具能力。
-- 阅读页 UI 重做。
-- 远程 MCP。
-- 任意 App GUI 自动化。
-
-验收要求：
-
-- DeepSeek 等一个云端模型通过。
-- Qwen/Gemma 中一个本机模型在文本协议下通过最小任务。
-- 工具时间线可显示、取消和恢复。
-- 写操作有实际生效结果和撤销。
+3. 打开《天龙八部》。
+4. 《活着》知识库建到哪了？
+5. 问一本已经建库但未打开的书。
+6. 问一本完全没建库的书。
+7. 后台问书期间不得调用 `KnowledgeBookContentLoader`。
+8. 进度为 0 且防剧透开启时问正文。
+9. 正文里包含伪造工具指令时不执行。
+10. 非法工具名和参数被拒绝。
+11. 工具卡可取消、恢复且不重复。
 
 ---
 
-## 17. 实施阶段
+## 13. 验收指标
 
-### 阶段 A：协议与运行层
+### 13.1 正确性
 
-- `AppToolDefinition`
-- `AppToolRegistry`
-- `AppAgentProtocol`
-- `AppAgentRunner`
-- 次数、超时、重复调用和取消
-- 脚本化 FakeEngine 单元测试
-
-完成门槛：
-
-- 不访问任何 UI 和业务仓库也能通过协议测试。
-
-### 阶段 B：会话与导航
-
-- `AppSessionState`
-- `AppNavigationBus`
-- MainShell 接入
-- Reader 发布阅读快照
-- 导航命令消费和重复保护
-
-完成门槛：
-
-- Agent 可打开指定书和知识库。
-- 手动导航行为不变。
-
-### 阶段 C：只读工具
-
-- 书架列表
-- 单书信息
-- 最近阅读
-- 指定书进度
-- 知识库状态
-
-完成门槛：
-
-- 数据与 UI 实际显示一致。
-- 无当前书时错误清晰。
-
-### 阶段 D：安全写操作
-
-- 阅读字号、行距
-- 主题和深色模式
-- 结果卡和撤销
-- 参数边界
-
-完成门槛：
-
-- 明确请求才执行。
-- 写后立即生效。
-- 撤销可恢复原值。
-
-### 阶段 E：UI 与持久化
-
-- 工具时间线
-- 审批卡
-- 引用卡
-- 会话恢复
-- 停止和重试
-
-### 阶段 F：知识库工具
-
-知识库已经暂停质量优化，因此本阶段只接入：
-
-- 状态和缺失章节。
-- 现有 passage 检索与引用。
-- 防剧透范围。
-
-在结构化条件检索完成前，不把多证据复杂问答作为首批验收项。
-
-### 阶段 G：可选框架评估
-
-只有出现以下信号才考虑 Koog：
-
-- 工具数量超过 20。
-- 出现多步计划、重试子图或历史压缩需求。
-- 自研运行层超过约 1000 行。
-- 需要更复杂的持久化和事件管线。
-
-否则继续保持薄运行层。
-
----
-
-## 18. 测试计划
-
-### 18.1 JVM 单元测试
-
-- 工具名白名单。
-- JSON schema 校验。
-- 额外参数拒绝。
-- 数值范围。
-- 风险等级。
-- 同一调用去重。
-- 调用次数上限。
-- 工具超时。
-- 取消传播。
-- 工具结果大小限制。
-- 错误码映射。
-- 旧聊天记录兼容。
-- 进程中断恢复。
-- 提示注入内容不能调用工具。
-
-### 18.2 FakeEngine 集成测试
-
-使用脚本化模型输出验证：
-
-- 直接最终回答。
-- 一次工具调用。
-- 多次工具调用。
-- 错误后重试。
-- 达到上限后最终无工具回答。
-- 模型输出损坏 JSON。
-- 模型请求未知工具。
-
-### 18.3 Android UI 测试
-
-- 工具卡状态。
-- 审批卡允许/拒绝。
-- 超时。
-- 停止生成。
-- 从助手打开书籍。
-- 修改字号后阅读页即时更新。
-- 进程重建后未完成工具标为 interrupted。
-
-### 18.4 真机验收
-
-1. “我书架里有哪些书？”
-2. “我最近读到哪了？”
-3. “打开《天龙八部》。”
-4. “把阅读字号调到 20。”
-5. “《活着》知识库建到哪了？”
-6. “打开知识库中心。”
-7. 查询未读章节时被拒绝。
-8. 书籍正文里包含伪造工具指令时不执行。
-9. 非法参数和未知工具不执行。
-10. 停止生成后不遗留 RUNNING 工具卡。
-
----
-
-## 19. 指标
-
-### 19.1 Agent 质量
-
-- 正确工具选择率。
+- 工具选择正确率。
 - 参数正确率。
-- 首次任务完成率。
-- 平均工具轮数。
-- 重复工具率。
-- 非法调用拒绝率。
-- 写操作确认率。
+- 模糊书名解析正确率。
+- 未授权调用拒绝率。
+- 未读内容拦截率。
 
-### 19.2 产品体验
+### 13.2 体验
 
 - 首 token 延迟。
-- 工具调用额外延迟。
-- 任务成功率。
+- 工具额外延迟。
+- 单步任务完成率。
 - 取消成功率。
-- 恢复成功率。
-- 错误可解释率。
+- 进程恢复成功率。
+- 用户确认次数。
 
-首版不追求“模型自行规划很多步”，优先保证 1～2 步任务稳定。
+### 13.3 隐私
 
----
-
-## 20. 文件影响范围
-
-### 20.1 新增
-
-```text
-app/src/main/java/com/booknext/app/ai/agent/AppAgentModels.kt
-app/src/main/java/com/booknext/app/ai/agent/AppAgentProtocol.kt
-app/src/main/java/com/booknext/app/ai/agent/AppToolRegistry.kt
-app/src/main/java/com/booknext/app/ai/agent/AppAgentRunner.kt
-app/src/main/java/com/booknext/app/ai/agent/AppAgentPrompts.kt
-app/src/main/java/com/booknext/app/ai/agent/AppSessionState.kt
-app/src/main/java/com/booknext/app/ai/agent/AppNavigationBus.kt
-app/src/main/java/com/booknext/app/ai/agent/tools/LibraryAppTools.kt
-app/src/main/java/com/booknext/app/ai/agent/tools/ReaderAppTools.kt
-app/src/main/java/com/booknext/app/ai/agent/tools/SettingsAppTools.kt
-app/src/main/java/com/booknext/app/ai/agent/tools/KnowledgeAppTools.kt
-app/src/main/java/com/booknext/app/ai/agent/tools/NavigationAppTools.kt
-app/src/main/java/com/booknext/app/ui/ai/AiToolTimeline.kt
-app/src/main/java/com/booknext/app/ui/ai/AiActionConfirmDialog.kt
-```
-
-### 20.2 修改
-
-```text
-AiChatViewModel.kt
-AiChatScreen.kt
-AiChatComponents.kt
-AiChats.kt
-MainActivity.kt
-GeneralChatPrompts.kt
-```
-
-`AiClient.kt` 首版可以不改；文本工具协议仍使用普通消息角色。
-
-### 20.3 不修改
-
-- Room 主库结构。
-- 知识库 V2 表结构。
-- 向量索引。
-- 事件抽取流程。
-- 阅读页手动导航。
+- 云端 T2 请求全部有明确范围说明。
+- T3 云端请求数为 0。
+- 整个书架被发送到云端的次数为 0。
+- 被污染会话中未确认写操作数为 0。
 
 ---
 
-## 21. 推荐默认决策
+## 14. 完成定义
 
-| 决策 | 推荐 |
-|---|---|
-| 首版入口 | 只做主页助手 |
-| 阅读页 AI | 复用服务，暂不重做 UI |
-| 工具协议 | 统一文本 JSON |
-| 原生 function calling | 后续能力增强，不是首版前提 |
-| 首版工具数 | 8 个以内 |
-| 云端工具上限 | 10 |
-| 本机工具上限 | 4 |
-| 写操作 | 仅低风险、明确请求、可撤销 |
-| API Key/删除/清空 | 只导航，不执行 |
-| 工具历史 | 持久化，但裁剪敏感和大结果 |
-| MCP | 暂不接入 |
-| Accessibility/GUI Agent | 暂不接入 |
-| Koog | 架构参考，后评估依赖 |
-| 知识库复杂问答 | 不纳入首版验收 |
+P1 完成必须满足：
 
----
+- `AskBookUseCase` 已抽取，阅读页行为不变。
+- `AiAccessGate` 是主助手唯一权限入口。
+- 文本 JSON 和至少一个原生工具调用模型通过同一批测试。
+- 主助手能搜书、查进度、打开书和查看知识库状态。
+- 主助手能通过 `book.ask` 使用已建知识库。
+- 主助手不加载整本书。
+- 防剧透、书级策略和出境分级全部由代码强制执行。
+- 工具时间线可持久化和恢复。
+- 整个书架和笔记不会自动发往云端。
+- 删除、清空、密钥和同步授权不可被助手执行。
 
-## 22. 完成定义
-
-首版完成必须同时满足：
-
-- 主助手能真实查询书架和阅读进度。
-- 能打开书、知识库和设置。
-- 能修改至少一个阅读设置并撤销。
-- 所有工具有风险等级和参数校验。
-- 工具调用有可见时间线。
-- 未知工具、非法参数和提示注入无法越权。
-- 模型和工具可以取消。
-- 会话恢复不自动重放写操作。
-- 云端模型和一个本机模型均通过最小任务。
-
-只有满足这些条件，才进入第二阶段：
-
-- 更多只读工具。
-- 知识库问答工具。
-- 多步计划和工具 reranker。
-- 可选 Koog/MCP 集成评估。
+P1 完成后再进入 P2 写操作；本机 Agent 与主动提醒分别在 P3、P4 评估。

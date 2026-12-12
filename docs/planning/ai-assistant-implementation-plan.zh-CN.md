@@ -1,7 +1,7 @@
 # BookNext AI 助手改造计划 v2.1
 
 > 日期：2026-12-12
-> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3、P1-B 已完成；下一步 P2
+> 状态：Phase 0、Phase 0.5、P1-A1、P1-A2、P1-A3、P1-B、P2 已完成；下一步 P3
 > 根包：`com.booknext.app`
 > 目标：把 AI 助手做成“以读书伙伴为核心、带受控执行能力的本地优先 App Agent”
 
@@ -996,11 +996,25 @@ KnowledgePassageSearchService.searchKnowledgeOnly(...)
 
 ### P2：低风险写操作
 
+状态：**已完成（2026-12-12）**。提交：`ceb8809 feat(ai): add confirmed low-risk app actions`。
+
 - 字号、行距、主题。
 - 单本收藏和分类。
 - 撤销 token。
 - 来源感知确认。
 - 记忆偏好表，但只允许显式写入和 UI 确认。
+
+完成结果：
+
+- 新增 `app.setReaderStyle`，支持字号、行距和主题修改。
+- 新增 `library.setFavorite`、`library.setCategory`，修改真实 Room 书目数据。
+- 新增 `memory.rememberPreference`，只允许白名单偏好键，写入本地 `assistant_memory`，并注入后续会话上下文。
+- 所有写工具统一为 `SAFE_MUTATION`，执行前必须同时满足“用户本轮明确要求”和“UI 二次确认”。
+- `REQUIRE_CONFIRM` 修正为独立审批状态，不再被误当成普通拒绝继续生成。
+- 等待确认状态只保存在内存；进程重建后不自动重放。
+- 每个写工具返回撤销 token；聊天页只显示简洁“撤销”按钮，不显示内部工具信息。
+- 完整 JVM 单测 973 项通过；AndroidTest 源码编译、Debug APK 构建通过。
+- `3.0.387` 真机验证：主题修改先弹确认卡，确认后从“素白”改为“宣纸”，撤销后恢复原设置；无 `FATAL EXCEPTION`。
 
 ### P3：本机 Agent 与语音
 

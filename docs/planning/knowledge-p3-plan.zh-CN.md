@@ -1,10 +1,11 @@
 # BookNext Knowledge P3 综合方案
 
-> 状态：讨论稿；Q1～Q11 已收到外部答复，待项目方冻结，不作为编码指令
+> 状态：阶段性暂停；知识库进入收尾存档，不再继续生产调优
 > 日期：2026-12-12  
 > 当前阶段：P3-A 基线完成，P3-B 尚未开始  
 > 当前代码分支：`codex/knowledge-attempts`  
-> 当前 P3-A 修复提交：`a5d8f43 fix(knowledge): keep passage retrieval on original query`
+> 最后功能提交：`3181dbc feat(knowledge): evaluate evidence-first retrieval`
+> 收尾入口：`diagnostics/知识库阶段收尾总汇总-2026-12-12.md`
 
 ## 0. 使用规则
 
@@ -1227,12 +1228,21 @@ locator 当前实现约束：
 
 ---
 
-## 13. 下一步
+## 13. 暂停状态与恢复入口
 
-1. 根据 Q1～Q11 起草题目 schema 草稿，不开始批量标注。
-2. 先准备 P3-A 评测器、18 题金标和 event evidence 结构，供外部复审。
-3. 验证现有 quote 能否在章节内唯一回查到可靠 offset。
-4. 用现有真实配对不一致率校正样本量和可分辨效应。
-5. 项目方确认第 11.2 节剩余事项。
-6. 把本文件标记为“冻结版”。
-7. 按 Phase 1 开始建立扩展金标和定位级评测。
+2026-12-12 已完成最后一轮离线测试并暂停知识库建设：
+
+- 全量 JVM：917 项通过。
+- 真机离线 instrumentation：30 项通过。
+- `sqlite-vec` 原生包验证通过。
+- 六书检索 benchmark 通过。
+- evidence-first 只保留为评测/引用副通道，不进入生产问答。
+
+恢复工作时先读：
+
+1. `diagnostics/知识库阶段收尾总汇总-2026-12-12.md`
+2. 本文件
+3. `diagnostics/evidence-first组合检索实验结果-2026-12-12.md`
+4. `diagnostics/知识库统一验收报告-2026-12-12.md`
+
+恢复后的第一优先级不是继续调融合，而是扩大 QA 金标并设计“问题 → 实体/关系/状态条件”的结构化检索。

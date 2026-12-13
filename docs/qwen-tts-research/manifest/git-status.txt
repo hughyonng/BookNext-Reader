@@ -1,0 +1,14 @@
+branch=codex/qwen-streaming-memory
+head=affbc2d2882cc8a6aa70912b85622c8a7f901712
+
+modified:
+- app/src/androidTest/java/com/booknext/app/voice/Qwen3Tts06bCompileBenchmarkTest.kt
+- app/src/main/cpp/qwen/QwenJniBridge.cpp
+- app/src/main/java/com/booknext/app/ui/reader/TtsController.kt
+- app/src/main/java/com/booknext/app/voice/OfflineVoiceTtsEngine.kt
+- app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt
+- app/src/main/jniLibs/arm64-v8a/libqwen.so
+- app/src/main/jniLibs/arm64-v8a/libqwen3_tts_jni.so
+
+untracked:
+- docs/qwen-tts-research/

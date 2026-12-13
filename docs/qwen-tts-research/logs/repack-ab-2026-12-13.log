@@ -1,0 +1,23 @@
+# 来源：2026-12-13 同源 Repack ON/OFF 真机 A/B
+# 说明：使用相同 qwentts 源码和相同动态库布局，关键行重建归档
+
+repack=OFF
+streaming_rtf=2.3204475106944447
+buffered_rtf=2.399523903668478
+first_chunk=0.611487084
+load_anon_kb=2439664
+load_file_kb=1216116
+peak_anon_kb=2481684
+
+repack=ON
+streaming_rtf=2.423801282744565
+buffered_rtf=2.412061501222826
+first_chunk=0.516312292
+load_anon_kb=2445268
+load_file_kb=1216336
+peak_anon_kb=2471856
+
+结论：
+- 内存没有可见收益。
+- 速度差异落在测试波动范围内。
+- 不再继续 Repack 优化。

@@ -1,0 +1,12 @@
+compileSdk=35
+hardware=qcom
+soc=SM8475
+text=第1024章，他打开手机里的 BookNext，听见窗外的雨已经停了。
+threads=1 maxTokens=768 warmup=6.91856156 audio=7.6 generate=37.850874673 rtf=4.980378246447368 nativeMs=37818 firstProgress=1.047757864 arSpan=36.730158736 postAr=0.073119635 tokens=95 peakRssAnonKb=2571176 peakRssFileKb=1216348 success=true error=
+threads=1 maxTokens=768 closed rssAnonKb=2566176 rssFileKb=79604
+threads=2 maxTokens=768 warmup=5.144274998 audio=7.68 generate=27.287840719 rtf=3.5531042602864584 nativeMs=27198 firstProgress=0.697135729 arSpan=26.501801501 postAr=0.089076927 tokens=96 peakRssAnonKb=2911604 peakRssFileKb=1216016 success=true error=
+threads=2 maxTokens=768 closed rssAnonKb=2908800 rssFileKb=79348
+threads=3 maxTokens=768 warmup=4.035649634 audio=8.24 generate=23.486454991 rtf=2.850297935800971 nativeMs=23408 firstProgress=0.533116458 arSpan=22.849903846 postAr=0.103497448 tokens=103 peakRssAnonKb=2938864 peakRssFileKb=1216016 success=true error=
+threads=3 maxTokens=768 closed rssAnonKb=2936380 rssFileKb=79348
+threads=4 maxTokens=768 warmup=3.788883019 audio=8.8 generate=22.255245825 rtf=2.5290052073863634 nativeMs=22172 firstProgress=0.51242052 arSpan=21.660385044 postAr=0.082597344 tokens=110 peakRssAnonKb=2942500 peakRssFileKb=1216016 success=true error=
+threads=4 maxTokens=768 closed rssAnonKb=2940488 rssFileKb=79348

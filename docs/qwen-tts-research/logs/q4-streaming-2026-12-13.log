@@ -1,0 +1,27 @@
+# 来源：2026-12-13 Qwen 0.6B CustomVoice Q4_K_M 真机测试
+# 说明：关键行重建归档，非完整原始 logcat
+
+talker=qwen-talker-0.6b-customvoice-Q4_K_M.gguf
+tokenizer=qwen-tokenizer-12hz-Q4_K_M.gguf
+talkerWeightLoadMB=487.5
+codePredictorWeightLoadMB=83.7
+tokenizerWeightsMB=78.4
+dacWeightsMB=142.9
+talkerKvCacheMB=896
+
+q4-streaming success=true
+chunks=18
+samples=224640
+audio=9.36
+generate=20.972446763
+rtf=2.2406460216880344
+firstChunk=0.554549114
+loadAnonKb=2155576
+loadFileKb=834320
+peakAnonKb=2188188
+peakFileKb=835508
+
+结论：
+- Q4 比 Q8 约快 7%-8%。
+- 加载后匿名内存减少约 290 MB。
+- 仍远慢于实时。

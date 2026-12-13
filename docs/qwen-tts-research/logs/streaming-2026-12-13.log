@@ -1,0 +1,34 @@
+# 来源：2026-12-13 真机 instrumentation/logcat
+# 说明：关键行重建归档，非完整原始 logcat
+
+model=qwen3-06b-q8
+streaming success=true
+chunks=15
+samples=190080
+audio=7.92
+generate=18.170980827
+rtf=2.2943157609848486
+firstChunk=0.425640417
+nonFinite=0
+nonSilent=true
+loadAnonKb=2240664
+loadFileKb=686444
+peakAnonKb=2316656
+peakFileKb=1203800
+
+buffered success=true
+samples=167040
+audio=6.96
+generate=16.053458692
+rtf=2.306531421264368
+
+cancel requested after 1920 samples
+cancelled success=false
+chunks=1
+elapsed=0.441488437
+recovery success=true
+
+结论：
+- 首块在整句完成前约 0.43 秒到达。
+- 取消和恢复有效。
+- 整句聚合速度仍约 2.29 RTF。

@@ -1,0 +1,1072 @@
+diff --git a/app/src/androidTest/java/com/booknext/app/voice/Qwen3Tts06bCompileBenchmarkTest.kt b/app/src/androidTest/java/com/booknext/app/voice/Qwen3Tts06bCompileBenchmarkTest.kt
+index b5d5b6b..cda0be3 100644
+--- a/app/src/androidTest/java/com/booknext/app/voice/Qwen3Tts06bCompileBenchmarkTest.kt
++++ b/app/src/androidTest/java/com/booknext/app/voice/Qwen3Tts06bCompileBenchmarkTest.kt
+@@ -6,6 +6,15 @@ import androidx.test.core.app.ApplicationProvider
+ import androidx.test.ext.junit.runners.AndroidJUnit4
+ import com.qwen.tts.studio.engine.QwenEngine
+ import java.io.File
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicLong
++import kotlin.concurrent.thread
++import kotlin.math.max
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
++import kotlinx.coroutines.awaitAll
++import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.runBlocking
+ import okhttp3.OkHttpClient
+ import org.junit.Assert.assertTrue
+@@ -15,6 +24,8 @@ import org.junit.runner.RunWith
+ 
+ @RunWith(AndroidJUnit4::class)
+ class Qwen3Tts06bCompileBenchmarkTest {
++    private val text = "第1024章，他打开手机里的 BookNext，听见窗外的雨已经停了。"
++
+     @Test
+     fun fixedTextMeasuresCompileVariant() = runBlocking {
+         val context = ApplicationProvider.getApplicationContext<Context>()
+@@ -41,7 +52,7 @@ class Qwen3Tts06bCompileBenchmarkTest {
+             assertTrue(warmup.errorMsg.orEmpty(), warmup.success)
+             repeat(2) { run ->
+                 val result = engine.synthesize(
+-                    "第1024章，他打开手机里的 BookNext，听见窗外的雨已经停了。",
++                    text,
+                     params = QwenEngine.NativeParams(
+                         languageId = 2055,
+                         speaker = "serena",
+@@ -62,4 +73,450 @@ class Qwen3Tts06bCompileBenchmarkTest {
+             engine.close()
+         }
+     }
++
++    @Test
++    fun streamingStartsBeforeCompletionAndCancelsCleanly() = runBlocking {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val models = VoiceModelDownloadManager(context, OkHttpClient())
++        assumeTrue(
++            "Qwen3-TTS 0.6B is not installed",
++            models.isReady(VoiceModelId.QWEN3_TTS_06B_Q8),
++        )
++        val root = models.root(VoiceModelId.QWEN3_TTS_06B_Q8)
++        val talker = File(root, "qwen-talker-0.6b-customvoice-Q8_0.gguf")
++        val monitor = ResourceMonitor()
++        val engine = QwenEngine()
++        try {
++            engine.setBackendPreference(QwenEngine.BACKEND_CPU)
++            engine.setCpuThreads(4)
++            assertTrue(engine.loadModels(root.absolutePath, talker.name))
++            monitor.record("loaded", captureLoad = true)
++            val warmup = engine.synthesize(
++                "你好。",
++                params = QwenEngine.NativeParams(
++                    languageId = 2055,
++                    speaker = "serena",
++                    maxAudioTokens = 64,
++                ),
++            )
++            assertTrue(warmup.errorMsg.orEmpty(), warmup.success)
++
++            val started = System.nanoTime()
++            val firstChunkAt = AtomicLong(0)
++            val chunkCount = AtomicInteger(0)
++            val totalSamples = AtomicLong(0)
++            val nonFinite = AtomicInteger(0)
++            val nonSilent = AtomicBoolean(false)
++            val streaming = monitor.runAndMeasure {
++                engine.synthesizeStreaming(
++                    text = text,
++                    params = QwenEngine.NativeParams(
++                        languageId = 2055,
++                        speaker = "serena",
++                        maxAudioTokens = 768,
++                    ),
++                    callback = QwenEngine.AudioChunkCallback { samples ->
++                        val now = System.nanoTime()
++                        firstChunkAt.compareAndSet(0, now)
++                        chunkCount.incrementAndGet()
++                        totalSamples.addAndGet(samples.size.toLong())
++                        samples.forEach { sample ->
++                            if (!sample.isFinite()) nonFinite.incrementAndGet()
++                            if (kotlin.math.abs(sample) > 1e-6f) nonSilent.set(true)
++                        }
++                        true
++                    },
++                )
++            }
++            val elapsedSeconds = secondsSince(started)
++            val firstChunkSeconds =
++                (firstChunkAt.get() - started).takeIf { it > 0 }?.div(1_000_000_000.0)
++            val audioSeconds = totalSamples.get().toDouble() / 24_000.0
++            log(
++                "streaming success=${streaming.success} chunks=${chunkCount.get()} " +
++                    "samples=${totalSamples.get()} audio=$audioSeconds " +
++                    "generate=$elapsedSeconds rtf=${elapsedSeconds / audioSeconds} " +
++                    "firstChunk=$firstChunkSeconds " +
++                    "nonFinite=${nonFinite.get()} nonSilent=${nonSilent.get()} " +
++                    "loadAnonKb=${monitor.loadAnonKb} loadFileKb=${monitor.loadFileKb} " +
++                    "peakAnonKb=${monitor.peakAnonKb} peakFileKb=${monitor.peakFileKb} " +
++                    "error=${streaming.errorMsg.orEmpty()}",
++            )
++            assertTrue(streaming.errorMsg.orEmpty(), streaming.success)
++            assertTrue("streaming returned a buffered result", streaming.audio == null)
++            assertTrue("no streaming chunks", chunkCount.get() > 1)
++            assertTrue("first chunk arrived after synthesis completed", firstChunkSeconds!! < elapsedSeconds)
++            assertTrue("stream contains non-finite samples", nonFinite.get() == 0)
++            assertTrue("stream contains only silence", nonSilent.get())
++
++            val bufferedStarted = System.nanoTime()
++            val buffered = engine.synthesize(
++                text,
++                params = QwenEngine.NativeParams(
++                    languageId = 2055,
++                    speaker = "serena",
++                    maxAudioTokens = 768,
++                ),
++            )
++            val bufferedSeconds = secondsSince(bufferedStarted)
++            val bufferedAudioSeconds = (buffered.audio?.size ?: 0).toDouble() / 24_000.0
++            log(
++                "buffered success=${buffered.success} samples=${buffered.audio?.size ?: 0} " +
++                    "audio=$bufferedAudioSeconds generate=$bufferedSeconds " +
++                    "rtf=${bufferedSeconds / bufferedAudioSeconds} " +
++                    "error=${buffered.errorMsg.orEmpty()}",
++            )
++            assertTrue(buffered.errorMsg.orEmpty(), buffered.success)
++
++            val cancelChunks = AtomicInteger(0)
++            val cancelledStarted = System.nanoTime()
++            val cancelled = engine.synthesizeStreaming(
++                text = text,
++                params = QwenEngine.NativeParams(
++                    languageId = 2055,
++                    speaker = "serena",
++                    maxAudioTokens = 768,
++                ),
++                callback = QwenEngine.AudioChunkCallback { samples ->
++                    cancelChunks.incrementAndGet()
++                    if (cancelChunks.get() == 1) {
++                        log("cancel requested after ${samples.size} samples")
++                        false
++                    } else {
++                        true
++                    }
++                },
++            )
++            log(
++                "cancelled success=${cancelled.success} chunks=${cancelChunks.get()} " +
++                    "elapsed=${secondsSince(cancelledStarted)} " +
++                    "error=${cancelled.errorMsg.orEmpty()}",
++            )
++            assertTrue("cancel callback was never invoked", cancelChunks.get() > 0)
++            assertTrue("cancelled synthesis reported success", !cancelled.success)
++
++            val recovery = engine.synthesizeStreaming(
++                text = "取消以后重新开始。",
++                params = QwenEngine.NativeParams(
++                    languageId = 2055,
++                    speaker = "serena",
++                    maxAudioTokens = 128,
++                ),
++                callback = QwenEngine.AudioChunkCallback { true },
++            )
++            log(
++                "recovery success=${recovery.success} error=${recovery.errorMsg.orEmpty()}",
++            )
++            assertTrue(recovery.errorMsg.orEmpty(), recovery.success)
++        } finally {
++            monitor.stop()
++            engine.close()
++            monitor.record("closed")
++        }
++    }
++
++    @Test
++    fun q4LowMemoryVariantMeasuresMemoryAndStreaming() = runBlocking {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val root = File(context.filesDir, "local_voice_models/qwen3-tts-0.6b-q4-test")
++        val talker = File(root, "qwen-talker-0.6b-customvoice-Q4_K_M.gguf")
++        val tokenizer = File(root, "qwen-tokenizer-12hz-Q4_K_M.gguf")
++        assumeTrue(
++            "Qwen3-TTS 0.6B Q4 test files are not installed",
++            talker.isFile && tokenizer.isFile,
++        )
++        val monitor = ResourceMonitor()
++        val engine = QwenEngine()
++        try {
++            engine.setBackendPreference(QwenEngine.BACKEND_CPU)
++            engine.setCpuThreads(4)
++            assertTrue(engine.loadModels(root.absolutePath, talker.name))
++            monitor.record("q4-loaded", captureLoad = true)
++            val warmup = engine.synthesize(
++                "你好。",
++                params = QwenEngine.NativeParams(
++                    languageId = 2055,
++                    speaker = "serena",
++                    maxAudioTokens = 64,
++                ),
++            )
++            assertTrue(warmup.errorMsg.orEmpty(), warmup.success)
++
++            val started = System.nanoTime()
++            val firstChunkAt = AtomicLong(0)
++            val chunkCount = AtomicInteger(0)
++            val totalSamples = AtomicLong(0)
++            val streaming = monitor.runAndMeasure {
++                engine.synthesizeStreaming(
++                    text = text,
++                    params = QwenEngine.NativeParams(
++                        languageId = 2055,
++                        speaker = "serena",
++                        maxAudioTokens = 768,
++                    ),
++                    callback = QwenEngine.AudioChunkCallback { samples ->
++                        firstChunkAt.compareAndSet(0, System.nanoTime())
++                        chunkCount.incrementAndGet()
++                        totalSamples.addAndGet(samples.size.toLong())
++                        true
++                    },
++                )
++            }
++            val elapsedSeconds = secondsSince(started)
++            val firstChunkSeconds =
++                (firstChunkAt.get() - started).takeIf { it > 0 }?.div(1_000_000_000.0)
++            val audioSeconds = totalSamples.get().toDouble() / 24_000.0
++            log(
++                "q4-streaming success=${streaming.success} chunks=${chunkCount.get()} " +
++                    "samples=${totalSamples.get()} audio=$audioSeconds " +
++                    "generate=$elapsedSeconds rtf=${elapsedSeconds / audioSeconds} " +
++                    "firstChunk=$firstChunkSeconds nativeMs=${streaming.timeMs} " +
++                    "loadAnonKb=${monitor.loadAnonKb} loadFileKb=${monitor.loadFileKb} " +
++                    "peakAnonKb=${monitor.peakAnonKb} peakFileKb=${monitor.peakFileKb} " +
++                    "error=${streaming.errorMsg.orEmpty()}",
++            )
++            assertTrue(streaming.errorMsg.orEmpty(), streaming.success)
++            assertTrue("no Q4 streaming chunks", chunkCount.get() > 1)
++            assertTrue("Q4 first chunk arrived after completion", firstChunkSeconds!! < elapsedSeconds)
++        } finally {
++            monitor.stop()
++            engine.close()
++            monitor.record("q4-closed")
++        }
++    }
++
++    @Test
++    fun batchConfigurationsMeasureAggregateThroughput() = runBlocking {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val models = VoiceModelDownloadManager(context, OkHttpClient())
++        assumeTrue(
++            "Qwen3-TTS 0.6B is not installed",
++            models.isReady(VoiceModelId.QWEN3_TTS_06B_Q8),
++        )
++        val root = models.root(VoiceModelId.QWEN3_TTS_06B_Q8)
++        val talker = File(root, "qwen-talker-0.6b-customvoice-Q8_0.gguf")
++        val texts = listOf(
++            "雨停以后，他推开窗，看见远处的灯火一盏一盏亮起来。",
++            "院里的老树落下几片叶子，风从走廊尽头缓缓吹过。",
++            "她合上书本，问他要不要一起出去走一走，顺便买些东西。",
++            "夜色慢慢沉下来，街道上的人声也变得越来越远。",
++        )
++        val configurations = listOf(
++            Triple(1, 4096, listOf(texts[0])),
++            Triple(2, 1024, texts.take(2)),
++            Triple(4, 1024, texts),
++            Triple(4, 1536, texts),
++        )
++
++        configurations.forEach { (batch, seqLen, selectedTexts) ->
++            val monitor = ResourceMonitor()
++            val engine = QwenEngine()
++            try {
++                engine.setBackendPreference(QwenEngine.BACKEND_CPU)
++                engine.setCpuThreads(4)
++                assertTrue("setMaxBatch($batch)", engine.setMaxBatch(batch))
++                assertTrue("setMaxSeqLen($seqLen)", engine.setMaxSeqLen(seqLen))
++                assertTrue(engine.loadModels(root.absolutePath, talker.name))
++                monitor.record("batch=$batch seq=$seqLen loaded", captureLoad = true)
++                val warmup = engine.synthesize(
++                    "你好。",
++                    params = QwenEngine.NativeParams(
++                        languageId = 2055,
++                        speaker = "serena",
++                        maxAudioTokens = 64,
++                    ),
++                )
++                assertTrue(warmup.errorMsg.orEmpty(), warmup.success)
++
++                val started = System.nanoTime()
++                val results = coroutineScope {
++                    selectedTexts.map { text ->
++                        async(Dispatchers.Default) {
++                            engine.synthesize(
++                                text = text,
++                                params = QwenEngine.NativeParams(
++                                    languageId = 2055,
++                                    speaker = "serena",
++                                    maxAudioTokens = 256,
++                                ),
++                            )
++                        }
++                    }.awaitAll()
++                }
++                val elapsed = secondsSince(started)
++                val audioSeconds = results.sumOf {
++                    (it.audio?.size ?: 0).toDouble() / it.sampleRate.coerceAtLeast(1)
++                }
++                val errors = results.filterNot { it.success }
++                log(
++                    "batch=$batch seq=$seqLen requests=${selectedTexts.size} " +
++                        "audio=$audioSeconds generate=$elapsed rtf=${elapsed / audioSeconds} " +
++                        "perRequestRtf=${elapsed / audioSeconds / selectedTexts.size} " +
++                        "loadAnonKb=${monitor.loadAnonKb} loadFileKb=${monitor.loadFileKb} " +
++                        "peakAnonKb=${monitor.peakAnonKb} peakFileKb=${monitor.peakFileKb} " +
++                        "errors=${errors.joinToString(" | ") { it.errorMsg.orEmpty() }}",
++                )
++                assertTrue("batch=$batch had failed requests", errors.isEmpty())
++                assertTrue(
++                    "batch=$batch produced no audio",
++                    results.all { (it.audio?.isNotEmpty() ?: false) },
++                )
++            } finally {
++                monitor.stop()
++                engine.close()
++                monitor.record("batch=$batch seq=$seqLen closed")
++            }
++        }
++    }
++
++    @Test
++    fun realisticChunkBatchThroughput() = runBlocking {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val models = VoiceModelDownloadManager(context, OkHttpClient())
++        assumeTrue(
++            "Qwen3-TTS 0.6B is not installed",
++            models.isReady(VoiceModelId.QWEN3_TTS_06B_Q8),
++        )
++        val root = models.root(VoiceModelId.QWEN3_TTS_06B_Q8)
++        val talker = File(root, "qwen-talker-0.6b-customvoice-Q8_0.gguf")
++        val texts = listOf(
++            "第1024章，他打开手机里的 BookNext，听见窗外的雨已经停了。走廊尽头传来轻轻的脚步声，远处的灯火一盏一盏亮起来，像是在提醒他，漫长的一天终于要结束了。",
++            "院里的老树落下几片叶子，风从走廊尽头缓缓吹过。她合上书本，问他要不要一起出去走一走，顺便买些东西。夜色慢慢沉下来，街道上的人声也变得越来越远，只剩屋檐下的雨滴还在一下一下敲着石阶。",
++            "他沿着河岸慢慢往前走，水面映着城市的灯光。有人在桥上停下脚步，也有人在树下低声交谈。风吹过衣角的时候，他忽然想起许多年前的一个傍晚，那时他们还年轻，总觉得未来有无数条路可以选。",
++            "窗外的天已经亮了，书页还停在昨夜读过的地方。她起身给自己倒了一杯温水，把散落的笔记重新整理好。新的一天并不需要宏大的计划，只要先读完眼前这一章，再决定接下来要去哪里。",
++        )
++        val configurations = listOf(
++            Triple(1, 4096, listOf(texts[0])),
++            Triple(2, 1024, texts.take(2)),
++            Triple(4, 1024, texts),
++            Triple(4, 512, texts),
++        )
++
++        configurations.forEach { (batch, seqLen, selectedTexts) ->
++            val monitor = ResourceMonitor()
++            val engine = QwenEngine()
++            try {
++                engine.setBackendPreference(QwenEngine.BACKEND_CPU)
++                engine.setCpuThreads(4)
++                assertTrue("setMaxBatch($batch)", engine.setMaxBatch(batch))
++                assertTrue("setMaxSeqLen($seqLen)", engine.setMaxSeqLen(seqLen))
++                assertTrue(engine.loadModels(root.absolutePath, talker.name))
++                monitor.record("realistic batch=$batch seq=$seqLen loaded", captureLoad = true)
++                val warmup = engine.synthesize(
++                    "你好。",
++                    params = QwenEngine.NativeParams(
++                        languageId = 2055,
++                        speaker = "serena",
++                        maxAudioTokens = 64,
++                    ),
++                )
++                assertTrue(warmup.errorMsg.orEmpty(), warmup.success)
++
++                val started = System.nanoTime()
++                val results = coroutineScope {
++                    selectedTexts.map { text ->
++                        async(Dispatchers.Default) {
++                            engine.synthesize(
++                                text = text,
++                                params = QwenEngine.NativeParams(
++                                    languageId = 2055,
++                                    speaker = "serena",
++                                    maxAudioTokens = 384,
++                                ),
++                            )
++                        }
++                    }.awaitAll()
++                }
++                val elapsed = secondsSince(started)
++                val audioSeconds = results.sumOf {
++                    (it.audio?.size ?: 0).toDouble() / it.sampleRate.coerceAtLeast(1)
++                }
++                val errors = results.filterNot { it.success }
++                log(
++                    "realistic batch=$batch seq=$seqLen requests=${selectedTexts.size} " +
++                        "audio=$audioSeconds generate=$elapsed rtf=${elapsed / audioSeconds} " +
++                        "perRequestRtf=${elapsed / audioSeconds / selectedTexts.size} " +
++                        "loadAnonKb=${monitor.loadAnonKb} loadFileKb=${monitor.loadFileKb} " +
++                        "peakAnonKb=${monitor.peakAnonKb} peakFileKb=${monitor.peakFileKb} " +
++                        "errors=${errors.joinToString(" | ") { it.errorMsg.orEmpty() }}",
++                )
++                assertTrue("realistic batch=$batch had failed requests", errors.isEmpty())
++                assertTrue(
++                    "realistic batch=$batch produced no audio",
++                    results.all { (it.audio?.isNotEmpty() ?: false) },
++                )
++            } finally {
++                monitor.stop()
++                engine.close()
++                monitor.record("realistic batch=$batch seq=$seqLen closed")
++            }
++        }
++    }
++
++    private class ResourceMonitor {
++        @Volatile var loadAnonKb: Long = 0
++        @Volatile var loadFileKb: Long = 0
++        @Volatile var peakAnonKb: Long = 0
++        @Volatile var peakFileKb: Long = 0
++        private val running = AtomicBoolean(true)
++        private val monitor = thread(name = "qwen-stream-memory", isDaemon = true) {
++            while (running.get()) {
++                readStatus()?.let { (anon, file) ->
++                    peakAnonKb = max(peakAnonKb, anon)
++                    peakFileKb = max(peakFileKb, file)
++                }
++                Thread.sleep(100)
++            }
++        }
++
++        fun <T> runAndMeasure(block: () -> T): T {
++            readStatus()?.let { (anon, file) ->
++                peakAnonKb = max(peakAnonKb, anon)
++                peakFileKb = max(peakFileKb, file)
++            }
++            return try {
++                block()
++            } finally {
++                readStatus()?.let { (anon, file) ->
++                    peakAnonKb = max(peakAnonKb, anon)
++                    peakFileKb = max(peakFileKb, file)
++                }
++            }
++        }
++
++        fun record(label: String, captureLoad: Boolean = false) {
++            val (anon, file) = readStatus() ?: return
++            if (captureLoad) {
++                loadAnonKb = anon
++                loadFileKb = file
++            }
++            log("$label rssAnonKb=$anon rssFileKb=$file")
++        }
++
++        fun stop() {
++            running.set(false)
++            monitor.join(1_000)
++        }
++    }
++
++    private companion object {
++        const val TAG = "Qwen3TtsStreamBenchmark"
++
++        fun secondsSince(started: Long): Double =
++            (System.nanoTime() - started) / 1_000_000_000.0
++
++        fun log(message: String) {
++            Log.i(TAG, message)
++        }
++
++        fun readStatus(): Pair<Long, Long>? {
++            val lines = runCatching { File("/proc/self/status").readLines() }.getOrNull()
++                ?: return null
++            val anon = lines.firstOrNull { it.startsWith("RssAnon:") }
++                ?.filter(Char::isDigit)?.toLongOrNull() ?: 0L
++            val file = lines.firstOrNull { it.startsWith("RssFile:") }
++                ?.filter(Char::isDigit)?.toLongOrNull() ?: 0L
++            return anon to file
++        }
++    }
+ }
+diff --git a/app/src/main/cpp/qwen/QwenJniBridge.cpp b/app/src/main/cpp/qwen/QwenJniBridge.cpp
+index 80d26d0..d45d10c 100644
+--- a/app/src/main/cpp/qwen/QwenJniBridge.cpp
++++ b/app/src/main/cpp/qwen/QwenJniBridge.cpp
+@@ -41,12 +41,17 @@ struct QwenContext {
+     jmethodID progress_method = nullptr;
+     int backend_preference = 1;
+     int cpu_threads = kDefaultThreads;
++    int max_batch = 1;
++    int max_seq_len = 4096;
+     std::string last_error;
+ };
+ 
+ struct SynthesisState {
+     QwenContext *context = nullptr;
+     std::vector<float> samples;
++    jobject chunk_callback = nullptr;
++    jmethodID chunk_method = nullptr;
++    long long total_samples = 0;
+     int max_tokens = 0;
+     int last_reported = 0;
+ };
+@@ -109,7 +114,7 @@ void report_progress(SynthesisState *state) {
+     }
+ 
+     const int generated =
+-        static_cast<int>(state->samples.size() / kSamplesPerFrame);
++        static_cast<int>(state->total_samples / kSamplesPerFrame);
+     if (generated > state->last_reported) {
+         state->last_reported = generated;
+         env->CallVoidMethod(
+@@ -131,6 +136,47 @@ bool collect_chunk(const float *samples, int count, void *user_data) {
+     if (state == nullptr || samples == nullptr || count <= 0) {
+         return false;
+     }
++    state->total_samples += count;
++    if (state->chunk_callback != nullptr && state->chunk_method != nullptr) {
++        JNIEnv *env = nullptr;
++        bool attached = false;
++        const jint status =
++            g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
++        if (status == JNI_EDETACHED) {
++            if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
++                return false;
++            }
++            attached = true;
++        } else if (status != JNI_OK || env == nullptr) {
++            return false;
++        }
++        jfloatArray array = env->NewFloatArray(count);
++        if (array == nullptr) {
++            env->ExceptionClear();
++            if (attached) {
++                g_vm->DetachCurrentThread();
++            }
++            return false;
++        }
++        env->SetFloatArrayRegion(array, 0, count, samples);
++        const jboolean accepted = env->CallBooleanMethod(
++            state->chunk_callback,
++            state->chunk_method,
++            array);
++        const bool failed = env->ExceptionCheck() == JNI_TRUE;
++        if (failed) {
++            env->ExceptionClear();
++        }
++        env->DeleteLocalRef(array);
++        if (attached) {
++            g_vm->DetachCurrentThread();
++        }
++        report_progress(state);
++        if (failed) {
++            return false;
++        }
++        return accepted == JNI_TRUE;
++    }
+     state->samples.insert(state->samples.end(), samples, samples + count);
+     report_progress(state);
+     return true;
+@@ -269,6 +315,121 @@ jobject make_result(
+         elapsed_ms);
+ }
+ 
++jobject synthesize_impl(
++    JNIEnv *env,
++    jlong pointer,
++    jstring text,
++    jstring reference_wav,
++    jstring speaker_embedding_path,
++    jobject native_params,
++    jobject chunk_callback) {
++    auto *context = reinterpret_cast<QwenContext *>(pointer);
++    if (context == nullptr || context->engine == nullptr || text == nullptr) {
++        return make_result(
++            env,
++            {},
++            0,
++            false,
++            "Qwen3-TTS is not loaded",
++            0);
++    }
++    if (reference_wav != nullptr || speaker_embedding_path != nullptr) {
++        return make_result(
++            env,
++            {},
++            0,
++            false,
++            "Voice cloning is not enabled in this custom_voice build",
++            0);
++    }
++
++    const std::string input = to_string(env, text);
++    const std::string instruction = native_params
++        ? to_string(env, static_cast<jstring>(
++            env->GetObjectField(native_params, g_instruction_field)))
++        : std::string();
++    const std::string speaker = native_params
++        ? to_string(env, static_cast<jstring>(
++            env->GetObjectField(native_params, g_speaker_field)))
++        : std::string();
++    const int language_id = native_params
++        ? env->GetIntField(native_params, g_language_id_field)
++        : 2055;
++    const int max_tokens = native_params
++        ? env->GetIntField(native_params, g_max_tokens_field)
++        : 512;
++
++    qt_tts_params params;
++    qt_tts_default_params(&params);
++    params.text = input.c_str();
++    params.lang = language_name(language_id);
++    params.instruct = instruction.empty() ? nullptr : instruction.c_str();
++    params.speaker = speaker.empty() ? nullptr : speaker.c_str();
++    params.max_new_tokens = max_tokens;
++
++    SynthesisState state;
++    state.context = context;
++    state.max_tokens = max_tokens;
++    if (chunk_callback != nullptr) {
++        state.chunk_callback = env->NewGlobalRef(chunk_callback);
++        if (state.chunk_callback == nullptr) {
++            return make_result(
++                env,
++                {},
++                0,
++                false,
++                "Unable to retain streaming callback",
++                0);
++        }
++        jclass callback_class = env->GetObjectClass(chunk_callback);
++        state.chunk_method =
++            env->GetMethodID(callback_class, "onAudioChunk", "([F)Z");
++        env->DeleteLocalRef(callback_class);
++        if (state.chunk_method == nullptr) {
++            env->ExceptionClear();
++            env->DeleteGlobalRef(state.chunk_callback);
++            return make_result(
++                env,
++                {},
++                0,
++                false,
++                "Streaming callback method is missing",
++                0);
++        }
++    }
++    params.on_chunk = collect_chunk;
++    params.on_chunk_user_data = &state;
++
++    const auto started = std::chrono::steady_clock::now();
++    const qt_status status = qt_synthesize(context->engine, &params, nullptr);
++    const jlong elapsed = static_cast<jlong>(
++        std::chrono::duration_cast<std::chrono::milliseconds>(
++            std::chrono::steady_clock::now() - started)
++            .count());
++    if (state.chunk_callback != nullptr) {
++        env->DeleteGlobalRef(state.chunk_callback);
++        state.chunk_callback = nullptr;
++    }
++    if (status != QT_STATUS_OK) {
++        capture_error(context, "Qwen3-TTS synthesis failed");
++        return make_result(
++            env,
++            {},
++            0,
++            false,
++            context->last_error,
++            elapsed);
++    }
++    context->last_error.clear();
++    return make_result(
++        env,
++        state.samples,
++        kSampleRate,
++        true,
++        {},
++        elapsed);
++}
++
+ }  // namespace
+ 
+ extern "C" {
+@@ -413,6 +574,34 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetCpuThreads(
+     return kDefaultThreads;
+ }
+ 
++JNIEXPORT jboolean JNICALL
++Java_com_qwen_tts_studio_engine_QwenEngine_nativeSetMaxBatch(
++    JNIEnv *,
++    jobject,
++    jlong pointer,
++    jint max_batch) {
++    auto *context = reinterpret_cast<QwenContext *>(pointer);
++    if (context == nullptr || max_batch <= 0 || max_batch > 8) {
++        return JNI_FALSE;
++    }
++    context->max_batch = max_batch;
++    return JNI_TRUE;
++}
++
++JNIEXPORT jboolean JNICALL
++Java_com_qwen_tts_studio_engine_QwenEngine_nativeSetMaxSeqLen(
++    JNIEnv *,
++    jobject,
++    jlong pointer,
++    jint max_seq_len) {
++    auto *context = reinterpret_cast<QwenContext *>(pointer);
++    if (context == nullptr || max_seq_len < 256 || max_seq_len > 4096) {
++        return JNI_FALSE;
++    }
++    context->max_seq_len = max_seq_len;
++    return JNI_TRUE;
++}
++
+ JNIEXPORT jboolean JNICALL
+ Java_com_qwen_tts_studio_engine_QwenEngine_nativeSetProgressCallback(
+     JNIEnv *env,
+@@ -502,7 +691,8 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeLoadModels(
+     params.talker_path = talker.c_str();
+     params.codec_path = codec.c_str();
+     params.device = "CPU";
+-    params.max_batch = 1;
++    params.max_batch = context->max_batch;
++    params.max_seq_len = context->max_seq_len;
+     context->engine = qt_init(&params);
+ 
+     if (restore_affinity) {
+@@ -525,80 +715,43 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynthesize(
+     jstring reference_wav,
+     jstring speaker_embedding_path,
+     jobject native_params) {
+-    auto *context = reinterpret_cast<QwenContext *>(pointer);
+-    if (context == nullptr || context->engine == nullptr || text == nullptr) {
+-        return make_result(
+-            env,
+-            {},
+-            0,
+-            false,
+-            "Qwen3-TTS is not loaded",
+-            0);
+-    }
+-    if (reference_wav != nullptr || speaker_embedding_path != nullptr) {
+-        return make_result(
+-            env,
+-            {},
+-            0,
+-            false,
+-            "Voice cloning is not enabled in this custom_voice build",
+-            0);
+-    }
+-
+-    const std::string input = to_string(env, text);
+-    const std::string instruction = native_params
+-        ? to_string(env, static_cast<jstring>(
+-            env->GetObjectField(native_params, g_instruction_field)))
+-        : std::string();
+-    const std::string speaker = native_params
+-        ? to_string(env, static_cast<jstring>(
+-            env->GetObjectField(native_params, g_speaker_field)))
+-        : std::string();
+-    const int language_id = native_params
+-        ? env->GetIntField(native_params, g_language_id_field)
+-        : 2055;
+-    const int max_tokens = native_params
+-        ? env->GetIntField(native_params, g_max_tokens_field)
+-        : 512;
+-
+-    qt_tts_params params;
+-    qt_tts_default_params(&params);
+-    params.text = input.c_str();
+-    params.lang = language_name(language_id);
+-    params.instruct = instruction.empty() ? nullptr : instruction.c_str();
+-    params.speaker = speaker.empty() ? nullptr : speaker.c_str();
+-    params.max_new_tokens = max_tokens;
+-
+-    SynthesisState state;
+-    state.context = context;
+-    state.max_tokens = max_tokens;
+-    params.on_chunk = collect_chunk;
+-    params.on_chunk_user_data = &state;
++    return synthesize_impl(
++        env,
++        pointer,
++        text,
++        reference_wav,
++        speaker_embedding_path,
++        native_params,
++        nullptr);
++}
+ 
+-    const auto started = std::chrono::steady_clock::now();
+-    const qt_status status = qt_synthesize(context->engine, &params, nullptr);
+-    const jlong elapsed = static_cast<jlong>(
+-        std::chrono::duration_cast<std::chrono::milliseconds>(
+-            std::chrono::steady_clock::now() - started)
+-            .count());
+-    if (status != QT_STATUS_OK) {
+-        capture_error(context, "Qwen3-TTS synthesis failed");
++JNIEXPORT jobject JNICALL
++Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynthesizeStreaming(
++    JNIEnv *env,
++    jobject,
++    jlong pointer,
++    jstring text,
++    jstring reference_wav,
++    jstring speaker_embedding_path,
++    jobject native_params,
++    jobject chunk_callback) {
++    if (chunk_callback == nullptr) {
+         return make_result(
+             env,
+             {},
+             0,
+             false,
+-            context->last_error,
+-            elapsed);
++            "Streaming callback is required",
++            0);
+     }
+-    context->last_error.clear();
+-    return make_result(
++    return synthesize_impl(
+         env,
+-        state.samples,
+-        kSampleRate,
+-        true,
+-        {},
+-        elapsed);
++        pointer,
++        text,
++        reference_wav,
++        speaker_embedding_path,
++        native_params,
++        chunk_callback);
+ }
+ 
+ JNIEXPORT jstring JNICALL
+diff --git a/app/src/main/java/com/booknext/app/ui/reader/TtsController.kt b/app/src/main/java/com/booknext/app/ui/reader/TtsController.kt
+index 0ef152c..3dcc253 100644
+--- a/app/src/main/java/com/booknext/app/ui/reader/TtsController.kt
++++ b/app/src/main/java/com/booknext/app/ui/reader/TtsController.kt
+@@ -366,6 +366,11 @@ class TtsController @Inject constructor(
+                 "startNeural model=${model.key} lanes=$lanes chunks=${list.size} from=$from",
+             )
+             try {
++                if (neuralTts.supportsStreaming(model)) {
++                    playQwenStreaming(list, from, gen, model, speakerId, pauseMs)
++                    if (gen == ttsGeneration) onSessionDone(gen)
++                    return@launch
++                }
+                 coroutineScope {
+                     val audioQueue =
+                         Channel<Pair<Int, com.k2fsa.sherpa.onnx.GeneratedAudio>>(lanes)
+@@ -469,6 +474,93 @@ class TtsController @Inject constructor(
+         }
+     }
+ 
++    private suspend fun playQwenStreaming(
++        list: List<String>,
++        from: Int,
++        gen: Long,
++        model: OfflineTtsModel,
++        speakerId: Int,
++        pauseMs: Int,
++    ) {
++        for (idx in from until list.size) {
++            if (gen != ttsGeneration) return
++            chunkIndex = idx
++            onChunkStart(idx, gen)
++            val minBuffer = AudioTrack.getMinBufferSize(
++                24_000,
++                AudioFormat.CHANNEL_OUT_MONO,
++                AudioFormat.ENCODING_PCM_FLOAT,
++            ).coerceAtLeast(4096)
++            val track = AudioTrack(
++                AudioAttributes.Builder()
++                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
++                    .setUsage(AudioAttributes.USAGE_MEDIA)
++                    .build(),
++                AudioFormat.Builder()
++                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
++                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++                    .setSampleRate(24_000)
++                    .build(),
++                minBuffer,
++                AudioTrack.MODE_STREAM,
++                AudioManager.AUDIO_SESSION_ID_GENERATE,
++            )
++            neuralTrack = track
++            track.setVolume(_volume.value)
++            val chunks = Channel<FloatArray>(32)
++            try {
++                val result = kotlinx.coroutines.coroutineScope {
++                    val playback = launch(Dispatchers.IO) {
++                        var started = false
++                        for (samples in chunks) {
++                            if (gen != ttsGeneration) break
++                            if (!started) {
++                                started = true
++                                _loading.value = false
++                                track.play()
++                            }
++                            var offset = 0
++                            while (offset < samples.size && gen == ttsGeneration) {
++                                val count = minOf(4096, samples.size - offset)
++                                val written = track.write(
++                                    samples,
++                                    offset,
++                                    count,
++                                    AudioTrack.WRITE_BLOCKING,
++                                )
++                                if (written <= 0) break
++                                offset += written
++                            }
++                        }
++                    }
++                    val result = neuralTts.generateStreaming(
++                        text = list[idx],
++                        speed = _rate.value,
++                        model = model,
++                        speakerId = speakerId,
++                    ) { samples ->
++                        gen == ttsGeneration && chunks.trySend(samples).isSuccess
++                    }
++                    chunks.close()
++                    playback.join()
++                    result
++                }
++                if (!result.success) {
++                    if (gen == ttsGeneration) {
++                        error(result.errorMsg ?: "Qwen3-TTS 流式合成失败")
++                    }
++                    return
++                }
++            } finally {
++                chunks.close()
++                runCatching { track.stop() }
++                track.release()
++                if (neuralTrack === track) neuralTrack = null
++            }
++            if (idx < list.lastIndex && pauseMs > 0) delay(pauseMs.toLong())
++        }
++    }
++
+     private suspend fun playNeuralAudio(
+         idx: Int,
+         audio: com.k2fsa.sherpa.onnx.GeneratedAudio,
+diff --git a/app/src/main/java/com/booknext/app/voice/OfflineVoiceTtsEngine.kt b/app/src/main/java/com/booknext/app/voice/OfflineVoiceTtsEngine.kt
+index 717b104..52f7371 100644
+--- a/app/src/main/java/com/booknext/app/voice/OfflineVoiceTtsEngine.kt
++++ b/app/src/main/java/com/booknext/app/voice/OfflineVoiceTtsEngine.kt
+@@ -78,6 +78,41 @@ class OfflineVoiceTtsEngine @Inject constructor(
+         else -> 1
+     }
+ 
++    fun supportsStreaming(model: OfflineTtsModel): Boolean = model.isQwen()
++
++    suspend fun generateStreaming(
++        text: String,
++        speed: Float,
++        model: OfflineTtsModel,
++        speakerId: Int,
++        onChunk: (FloatArray) -> Boolean,
++    ): QwenEngine.NativeResult = withContext(Dispatchers.IO) {
++        check(model.isQwen()) { "当前模型不支持流式合成" }
++        val checkedSpeaker = OfflineTtsVoices.coerce(model, speakerId)
++        while (true) {
++            ensureQwen(model)
++            val readLock = qwenAccess.readLock()
++            readLock.lock()
++            try {
++                val engine = qwen
++                if (engine != null && loadedModel == model) {
++                    return@withContext engine.synthesizeStreaming(
++                        text = text,
++                        params = QwenEngine.NativeParams(
++                            languageId = 2055,
++                            speaker = OfflineTtsVoices.qwenSpeakerName(checkedSpeaker),
++                            maxAudioTokens = 768,
++                        ),
++                        callback = QwenEngine.AudioChunkCallback(onChunk),
++                    )
++                }
++            } finally {
++                readLock.unlock()
++            }
++        }
++        error("unreachable")
++    }
++
+     /**
+      * sherpa's native generate call cannot be interrupted. Releasing its
+      * OfflineTts object while generate is still running destroys ONNX Runtime
+diff --git a/app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt b/app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt
+index 0094510..9d1f2bf 100644
+--- a/app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt
++++ b/app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt
+@@ -38,6 +38,11 @@ class QwenEngine : AutoCloseable {
+         fun onProgress(tokensGenerated: Int, maxTokens: Int)
+     }
+ 
++    fun interface AudioChunkCallback {
++        /** Must return quickly. Returning false cancels synthesis. */
++        fun onAudioChunk(samples: FloatArray): Boolean
++    }
++
+     init {
+         System.loadLibrary("qwen3_tts_jni")
+         nativePtr = nativeInit()
+@@ -59,6 +64,19 @@ class QwenEngine : AutoCloseable {
+         params,
+     )
+ 
++    fun synthesizeStreaming(
++        text: String,
++        params: NativeParams = NativeParams(),
++        callback: AudioChunkCallback,
++    ): NativeResult = nativeSynthesizeStreaming(
++        nativePtr,
++        text,
++        null,
++        null,
++        params,
++        callback,
++    )
++
+     fun getLastError(): String? = nativeGetLastError(nativePtr)
+ 
+     fun getActiveBackendName(): String? = nativeGetActiveBackendName()
+@@ -70,6 +88,10 @@ class QwenEngine : AutoCloseable {
+ 
+     fun getCpuThreads(): Int = nativeGetCpuThreads()
+ 
++    fun setMaxBatch(maxBatch: Int): Boolean = nativeSetMaxBatch(nativePtr, maxBatch)
++
++    fun setMaxSeqLen(maxSeqLen: Int): Boolean = nativeSetMaxSeqLen(nativePtr, maxSeqLen)
++
+     fun setProgressCallback(callback: ProgressCallback?): Boolean =
+         nativeSetProgressCallback(nativePtr, callback)
+ 
+@@ -95,6 +117,8 @@ class QwenEngine : AutoCloseable {
+     private external fun nativeSetBackendPreference(preference: Int): Boolean
+     private external fun nativeSetCpuThreads(nThreads: Int): Boolean
+     private external fun nativeGetCpuThreads(): Int
++    private external fun nativeSetMaxBatch(ptr: Long, maxBatch: Int): Boolean
++    private external fun nativeSetMaxSeqLen(ptr: Long, maxSeqLen: Int): Boolean
+     private external fun nativeSetProgressCallback(ptr: Long, callback: ProgressCallback?): Boolean
+     private external fun nativeGetActiveBackendName(): String?
+     private external fun nativeLoadModels(ptr: Long, modelDir: String, modelName: String?): Boolean
+@@ -105,6 +129,14 @@ class QwenEngine : AutoCloseable {
+         speakerEmbeddingPath: String?,
+         params: NativeParams?,
+     ): NativeResult
++    private external fun nativeSynthesizeStreaming(
++        ptr: Long,
++        text: String,
++        referenceWav: String?,
++        speakerEmbeddingPath: String?,
++        params: NativeParams?,
++        callback: AudioChunkCallback,
++    ): NativeResult
+     private external fun nativeGetLastError(ptr: Long): String?
+     private external fun nativeGetModelCapabilities(ptr: Long): NativeCapabilities?
+     private external fun nativeGetAvailableSpeakers(ptr: Long): String?

@@ -1,0 +1,6 @@
+model=qwen3-06b-q8 warmupSeconds=9.955882548
+model=qwen3-06b-q8 run=0 sampleRate=24000 audioSeconds=8.4 generationSeconds=33.435497956 rtf=3.9804164233333332
+model=qwen3-06b-q8 run=1 sampleRate=24000 audioSeconds=8.88 generationSeconds=37.079208996 rtf=4.175586598648648
+model=qwen3-17b-q4 warmupSeconds=9.256393799
+model=qwen3-17b-q4 run=0 sampleRate=24000 audioSeconds=21.36 generationSeconds=84.020255228 rtf=3.933532548127341
+model=qwen3-17b-q4 run=1 sampleRate=24000 audioSeconds=7.44 generationSeconds=30.914762071 rtf=4.155209955779569

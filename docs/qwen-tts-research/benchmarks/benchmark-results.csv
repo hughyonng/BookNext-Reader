@@ -1,0 +1,12 @@
+date,scenario,model,mode,threads,batch,seq_len,requests,audio_seconds,generate_seconds,rtf,first_chunk_seconds,load_rss_anon_kb,peak_rss_anon_kb,notes
+2026-12-13,early-baseline,Qwen3-TTS-0.6B-Q8,thread-sweep,1,1,4096,1,7.60,37.85,4.98,1.048,2566176,2571176,persisted baseline sweep
+2026-12-13,early-baseline,Qwen3-TTS-0.6B-Q8,thread-sweep,2,1,4096,1,7.68,27.29,3.55,0.697,2908800,2911604,persisted baseline sweep
+2026-12-13,early-baseline,Qwen3-TTS-0.6B-Q8,thread-sweep,3,1,4096,1,8.24,23.49,2.85,0.533,2936380,2938864,persisted baseline sweep
+2026-12-13,early-baseline,Qwen3-TTS-0.6B-Q8,thread-sweep,4,1,4096,1,8.80,22.26,2.53,0.512,2940488,2942500,persisted baseline sweep
+2026-12-13,optimized-single,Qwen3-TTS-0.6B-Q8,buffered,4,1,4096,1,7.92,18.17,2.294,,2240664,2316656,streaming run summary
+2026-12-13,optimized-q4,Qwen3-TTS-0.6B-Q4,buffered,4,1,4096,1,9.36,20.97,2.240,0.555,2155576,2188188,Q4 test model
+2026-12-13,repack-off,Qwen3-TTS-0.6B-Q8,streaming,4,1,4096,1,7.20,16.71,2.320,0.611,2439664,2481684,same-source layout
+2026-12-13,repack-on,Qwen3-TTS-0.6B-Q8,streaming,4,1,4096,1,7.36,17.84,2.424,0.516,2445268,2471856,same-source layout
+2026-12-13,batch-true,Qwen3-TTS-0.6B-Q8,buffered,4,2,1024,2,12.64,26.54,2.099,,1998436,2531104,short sentence groups
+2026-12-13,batch-true,Qwen3-TTS-0.6B-Q8,buffered,4,4,1024,4,20.64,42.21,2.045,,2477112,3120428,short sentence groups
+2026-12-13,batch-true,Qwen3-TTS-0.6B-Q8,buffered,4,4,1536,4,21.76,45.73,2.102,,2949592,4210592,short sentence groups

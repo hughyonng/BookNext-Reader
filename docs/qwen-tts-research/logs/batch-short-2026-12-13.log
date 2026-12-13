@@ -1,0 +1,36 @@
+# 来源：2026-12-13 真正多路批量 instrumentation/logcat
+# 输入：4 个约 20-30 汉字的短句
+# maxAudioTokens=256
+
+batch=2 seq=1024
+requests=2
+audio=12.64
+generate=26.537834781
+aggregate_rtf=2.0995122453322783
+per_request_rtf=1.0497561226661392
+load_anon_kb=1998436
+peak_anon_kb=2531104
+
+batch=4 seq=1024
+requests=4
+audio=20.64
+generate=42.209594723
+aggregate_rtf=2.045038504021318
+per_request_rtf=0.5112596260053295
+load_anon_kb=2477112
+peak_anon_kb=3120428
+
+batch=4 seq=1536
+requests=4
+audio=21.759999999999998
+generate=45.729849618
+aggregate_rtf=2.1015555890625004
+per_request_rtf=0.5253888972656252
+load_anon_kb=2949592
+peak_anon_kb=4210592
+
+关键观察：
+- Talker 和 Code Predictor 进入批量。
+- CodecDecode 仍是最大耗时项。
+- 4 路只把聚合 RTF 改善到约 2.05。
+- 1536 上下文内存明显恶化，没有速度收益。

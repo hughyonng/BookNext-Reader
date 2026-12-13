@@ -1,1 +1,8 @@
 runs/
+*.log
+*.png
+*.xml
+device-backups/
+offline-test/
+qwen-tts-optimized/
+technical-validation/

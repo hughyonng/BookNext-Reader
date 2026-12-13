@@ -16,5 +16,7 @@ build_log*.txt
 code.lnk
 captures/
 .codex-ui-review/
+.codex-temp/
+$null
 __pycache__/
 已合并存档/

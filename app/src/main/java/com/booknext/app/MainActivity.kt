@@ -106,6 +106,10 @@ object HomeActions {
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
 
+    companion object {
+        const val ACTION_ASSISTANT_REMINDER = "com.booknext.action.ASSISTANT_REMINDER"
+    }
+
     @Inject lateinit var uiPrefs: UiPrefs
     @Inject lateinit var bookImporter: BookImporter
     @Inject lateinit var bookRepository: BookRepository
@@ -189,6 +193,10 @@ class MainActivity : FragmentActivity() {
     private fun handleIncoming(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
+            ACTION_ASSISTANT_REMINDER -> {
+                appNavigationBus.dispatch(UiIntent.SwitchTab("chat"))
+                return
+            }
             ACTION_CONTINUE -> {
                 val id = intent.getStringExtra(EXTRA_BOOK_ID)
                 lifecycleScope.launch {

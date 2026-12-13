@@ -579,6 +579,28 @@ class AiChatsTest {
         assertEquals(2, AiChats.remove(list, "c4").size)
     }
 
+    @Test fun pinnedAndRenamedChatsRoundTripAndSortFirst() {
+        val pinned = SavedChat(
+            "p", "原名", listOf(ChatTurn("q", "a")), 1L,
+            pinned = true,
+        )
+        val back = AiChats.decode(AiChats.encode(listOf(pinned))).single()
+        assertTrue(back.pinned)
+
+        var list = listOf(
+            SavedChat("new", "新", listOf(ChatTurn("q", "a")), 99L),
+            pinned,
+        )
+        list = AiChats.upsert(list, chat = SavedChat("newer", "更新", listOf(ChatTurn("q", "a")), 100L), keep = 3)
+        assertEquals("p", list.first().id)
+
+        list = AiChats.rename(list, "p", "  新标题  ")
+        assertEquals("新标题", list.first { it.id == "p" }.title)
+        list = AiChats.setPinned(list, "p", false)
+        assertEquals("newer", list.first().id)
+        assertFalse(list.first { it.id == "p" }.pinned)
+    }
+
     @Test fun titles() {
         assertEquals("短问题", AiChats.titleFor(" 短问题 "))
         assertEquals("未命名对话", AiChats.titleFor(""))

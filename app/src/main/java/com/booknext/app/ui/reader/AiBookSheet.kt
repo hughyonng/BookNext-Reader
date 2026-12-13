@@ -200,6 +200,14 @@ fun AiBookSheet(
             onDelete = { chat ->
                 if (chat.kind == ChatKind.GENERAL) generalVm.deleteChat(chat.id) else vm.deleteChat(chat.id)
             },
+            onRename = { chat, name ->
+                if (chat.kind == ChatKind.GENERAL) generalVm.renameChat(chat.id, name)
+                else vm.renameChat(chat.id, name)
+            },
+            onTogglePinned = { chat ->
+                if (chat.kind == ChatKind.GENERAL) generalVm.toggleChatPinned(chat.id)
+                else vm.toggleChatPinned(chat.id)
+            },
         )
     }
 }

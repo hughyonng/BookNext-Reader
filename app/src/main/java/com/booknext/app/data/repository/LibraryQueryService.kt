@@ -25,6 +25,16 @@ data class BookBrief(
     )
 }
 
+data class BookActivity(
+    val bookId: String,
+    val title: String,
+    val author: String,
+    val readingPercent: Float,
+    val lastReadAt: Long,
+    val totalReadingSeconds: Long,
+    val finished: Boolean,
+)
+
 enum class BookShelfFilter {
     ALL,
     FAVORITE,
@@ -68,6 +78,11 @@ class LibraryQueryService @Inject constructor(
             .take(limit.coerceIn(1, 5))
             .map { it.toBrief() }
 
+    suspend fun recentActivity(limit: Int = 3): List<BookActivity> =
+        books.observeRecentlyRead().first()
+            .take(limit.coerceIn(1, 5))
+            .map { it.toActivity() }
+
     suspend fun progress(bookId: String): BookBrief? =
         books.getById(bookId)?.toBrief()
 
@@ -99,5 +114,15 @@ private fun BookEntity.toBrief() = BookBrief(
     category = category,
     readingPercent = readingPercent,
     favorite = isFavorite,
+    finished = isFinished,
+)
+
+private fun BookEntity.toActivity() = BookActivity(
+    bookId = bookId,
+    title = title,
+    author = author,
+    readingPercent = readingPercent,
+    lastReadAt = lastReadAt,
+    totalReadingSeconds = totalReadingSeconds,
     finished = isFinished,
 )

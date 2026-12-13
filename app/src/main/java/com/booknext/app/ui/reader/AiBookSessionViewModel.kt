@@ -295,6 +295,19 @@ class AiBookSessionViewModel @Inject constructor(
         viewModelScope.launch { chats.save(bookKey(), list) }
     }
 
+    fun renameChat(id: String, title: String) {
+        val list = AiChats.rename(_saved.value, id, title)
+        _saved.value = list
+        viewModelScope.launch { chats.save(bookKey(), list) }
+    }
+
+    fun toggleChatPinned(id: String) {
+        val chat = _saved.value.firstOrNull { it.id == id } ?: return
+        val list = AiChats.setPinned(_saved.value, id, !chat.pinned)
+        _saved.value = list
+        viewModelScope.launch { chats.save(bookKey(), list) }
+    }
+
     fun ask(question: String) = requestBookChat(question.trim(), tool = null, force = false)
 
     fun askInstruction(instruction: AiInstruction) = requestBookChat(
@@ -424,10 +437,12 @@ class AiBookSessionViewModel @Inject constructor(
         if (done.isEmpty()) return
         val chat = SavedChat(
             id = chatId,
-            title = AiChats.titleFor(done.first().question),
+            title = _saved.value.firstOrNull { it.id == chatId }?.title
+                ?: AiChats.titleFor(done.first().question),
             turns = done.map { ChatTurn(it.question, it.answer, it.cites, it.engine, it.knowledgeCites) },
             updatedAt = System.currentTimeMillis(),
             kind = ChatKind.BOOK,
+            pinned = _saved.value.firstOrNull { it.id == chatId }?.pinned == true,
         )
         val list = AiChats.upsert(_saved.value, chat)
         _saved.value = list

@@ -54,6 +54,8 @@ data class SavedChat(
     val kind: ChatKind = ChatKind.BOOK,
     /** 会话级敏感上下文最多到过的出境级别；旧记录默认 T0。 */
     val maxEgressTier: EgressTier = EgressTier.T0,
+    /** 置顶对话始终排在普通对话之前；旧记录默认 false。 */
+    val pinned: Boolean = false,
 )
 
 /** 「问这本书」对话的存取格式（纯函数，可单元测试） */
@@ -75,6 +77,7 @@ object AiChats {
             "id" to c.id, "title" to c.title, "updatedAt" to c.updatedAt,
             "kind" to c.kind.key,
             "maxEgressTier" to c.maxEgressTier.name,
+            "pinned" to c.pinned,
             "turns" to c.turns.map { t ->
                 mapOf(
                     "q" to t.question, "a" to t.answer, "e" to t.engine,
@@ -136,15 +139,29 @@ object AiChats {
             if (turns.isEmpty()) null
             else SavedChat(id, MiniJson.str(m["title"]).orEmpty().ifEmpty { titleFor(turns.first().question) }, turns,
                 (m["updatedAt"] as? Number)?.toLong() ?: 0L, ChatKind.of(MiniJson.str(m["kind"])),
-                EgressTier.entries.firstOrNull { it.name == MiniJson.str(m["maxEgressTier"]) } ?: EgressTier.T0)
+                EgressTier.entries.firstOrNull { it.name == MiniJson.str(m["maxEgressTier"]) } ?: EgressTier.T0,
+                m["pinned"] as? Boolean ?: false)
         }
     }
 
-    /** 放进列表（同 id 覆盖），按更新时间从新到旧，只留最近 [keep] 条 */
+    /** 放进列表（同 id 覆盖），置顶优先，再按更新时间从新到旧，只留最近 [keep] 条 */
     fun upsert(list: List<SavedChat>, chat: SavedChat, keep: Int = KEEP): List<SavedChat> =
-        (list.filterNot { it.id == chat.id } + chat).sortedByDescending { it.updatedAt }.take(keep)
+        (list.filterNot { it.id == chat.id } + chat)
+            .sortedWith(compareByDescending<SavedChat> { it.pinned }.thenByDescending { it.updatedAt })
+            .take(keep)
 
     fun remove(list: List<SavedChat>, id: String): List<SavedChat> = list.filterNot { it.id == id }
+
+    fun rename(list: List<SavedChat>, id: String, title: String): List<SavedChat> {
+        val clean = title.trim().take(40)
+        if (clean.isBlank()) return list
+        return list.map { if (it.id == id) it.copy(title = clean) else it }
+            .sortedWith(compareByDescending<SavedChat> { it.pinned }.thenByDescending { it.updatedAt })
+    }
+
+    fun setPinned(list: List<SavedChat>, id: String, pinned: Boolean): List<SavedChat> =
+        list.map { if (it.id == id) it.copy(pinned = pinned) else it }
+            .sortedWith(compareByDescending<SavedChat> { it.pinned }.thenByDescending { it.updatedAt })
 }
 
 /** 每本书一个文件：files/ai_chats/<书的键的 SHA-1>.json（只在本机） */

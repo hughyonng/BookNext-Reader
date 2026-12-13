@@ -1,5 +1,6 @@
 package com.booknext.app.ui.ai
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.booknext.app.ai.AiChatStore
@@ -22,15 +23,27 @@ import com.booknext.app.ai.ChatToolTimeline
 import com.booknext.app.ai.ChatTurn
 import com.booknext.app.ai.GeneralChatPrompts
 import com.booknext.app.ai.SavedChat
+import com.booknext.app.assistant.nav.AppNavigationBus
+import com.booknext.app.assistant.nav.UiIntent
 import com.booknext.app.assistant.memory.AssistantMemoryStore
+import com.booknext.app.assistant.proactive.AssistantInsight
+import com.booknext.app.assistant.proactive.AssistantInsightAction
+import com.booknext.app.assistant.proactive.AssistantInsightService
+import com.booknext.app.assistant.proactive.AssistantQuickPromptPolicy
+import com.booknext.app.assistant.proactive.AssistantReminderPreferences
+import com.booknext.app.assistant.proactive.AssistantReminderScheduler
 import com.booknext.app.assistant.runtime.AppAgentEvent
 import com.booknext.app.assistant.runtime.AppAgentRunner
 import com.booknext.app.assistant.runtime.AppSessionState
 import com.booknext.app.assistant.runtime.PendingToolAction
 import com.booknext.app.assistant.runtime.SessionTrustStore
 import com.booknext.app.assistant.tool.AppUndoToken
+import com.booknext.app.voice.LocalVoiceInputState
+import com.booknext.app.voice.OfflineAsrModel
+import com.booknext.app.voice.SenseVoiceInputController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +73,11 @@ class AiChatViewModel @Inject constructor(
     private val trust: SessionTrustStore,
     private val sessionState: AppSessionState,
     private val memory: AssistantMemoryStore,
+    private val voiceInput: SenseVoiceInputController,
+    private val insightService: AssistantInsightService,
+    private val reminderPreferences: AssistantReminderPreferences,
+    private val reminderScheduler: AssistantReminderScheduler,
+    private val navigation: AppNavigationBus,
 ) : ViewModel() {
     private val _turns = MutableStateFlow<List<GeneralTurn>>(emptyList())
     val turns: StateFlow<List<GeneralTurn>> = _turns
@@ -72,6 +90,15 @@ class AiChatViewModel @Inject constructor(
 
     private val _undoTokens = MutableStateFlow<Map<Int, AppUndoToken>>(emptyMap())
     val undoTokens: StateFlow<Map<Int, AppUndoToken>> = _undoTokens
+    val localVoiceState: StateFlow<LocalVoiceInputState> = voiceInput.state
+    val localVoiceModelReady: StateFlow<Boolean> = voiceInput.modelReady
+    val selectedAsrModel: StateFlow<OfflineAsrModel> = voiceInput.selectedModel
+    val localVoiceResults = voiceInput.results
+    private val _assistantInsights = MutableStateFlow<List<AssistantInsight>>(emptyList())
+    val assistantInsights: StateFlow<List<AssistantInsight>> = _assistantInsights
+    private val _quickPrompts = MutableStateFlow(AssistantQuickPromptPolicy.fallback)
+    val quickPrompts: StateFlow<List<String>> = _quickPrompts
+    val remindersEnabled: StateFlow<Boolean> = reminderPreferences.enabled
 
     val config: StateFlow<AiConfig> = settings.config
     private var surface = AiSurface.HOME_CHAT
@@ -82,9 +109,11 @@ class AiChatViewModel @Inject constructor(
 
     private var chatId = AiChats.newId()
     private var sendJob: Job? = null
+    private var insightJob: Job? = null
 
     init {
         viewModelScope.launch { _saved.value = chats.load(AiChats.GENERAL_STORE_KEY) }
+        refreshInsights()
     }
 
     fun bindSurface(value: AiSurface) {
@@ -118,6 +147,52 @@ class AiChatViewModel @Inject constructor(
         chatId = AiChats.newId()
     }
 
+    fun refreshInsights() {
+        insightJob?.cancel()
+        insightJob = viewModelScope.launch {
+            try {
+                val insights = insightService.load()
+                _assistantInsights.value = insights
+                _quickPrompts.value = AssistantQuickPromptPolicy.build(insights)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("BookNext", "加载助手主动洞察失败", e)
+                _assistantInsights.value = emptyList()
+                _quickPrompts.value = AssistantQuickPromptPolicy.fallback
+            }
+        }
+    }
+
+    fun openInsight(insight: AssistantInsight) {
+        navigation.dispatch(
+            when (insight.action) {
+                AssistantInsightAction.OPEN_BOOK -> UiIntent.OpenBook(insight.bookId)
+                AssistantInsightAction.OPEN_KNOWLEDGE -> UiIntent.OpenKnowledge(insight.bookId)
+            },
+        )
+    }
+
+    fun askInsight(insight: AssistantInsight) {
+        insight.followUpQuestion?.takeIf { it.isNotBlank() }?.let(::send)
+        _assistantInsights.value = _assistantInsights.value.filterNot { it.id == insight.id }
+    }
+
+    fun setRemindersEnabled(enabled: Boolean) {
+        reminderPreferences.setEnabled(enabled)
+        if (enabled) {
+            reminderScheduler.scheduleNext()
+        } else {
+            reminderScheduler.cancel()
+        }
+    }
+
+    fun startLocalVoiceInput() = voiceInput.start()
+    fun selectLocalVoiceModel(model: OfflineAsrModel) = voiceInput.selectModel(model)
+    fun finishLocalVoiceInput() = voiceInput.finish()
+    fun cancelLocalVoiceInput() = voiceInput.cancel()
+    fun clearLocalVoiceError() = voiceInput.clearError()
+
     fun loadChat(id: String) {
         val chat = _saved.value.firstOrNull { it.id == id } ?: return
         sendJob?.cancel()
@@ -141,6 +216,19 @@ class AiChatViewModel @Inject constructor(
         _saved.value = list
         trust.reset(id)
         if (chatId == id) newChat()
+        viewModelScope.launch { chats.save(AiChats.GENERAL_STORE_KEY, list) }
+    }
+
+    fun renameChat(id: String, title: String) {
+        val list = AiChats.rename(_saved.value, id, title)
+        _saved.value = list
+        viewModelScope.launch { chats.save(AiChats.GENERAL_STORE_KEY, list) }
+    }
+
+    fun toggleChatPinned(id: String) {
+        val chat = _saved.value.firstOrNull { it.id == id } ?: return
+        val list = AiChats.setPinned(_saved.value, id, !chat.pinned)
+        _saved.value = list
         viewModelScope.launch { chats.save(AiChats.GENERAL_STORE_KEY, list) }
     }
 
@@ -396,7 +484,8 @@ class AiChatViewModel @Inject constructor(
         if (persistable.isEmpty()) return
         val chat = SavedChat(
             id = chatId,
-            title = AiChats.titleFor(persistable.first().question),
+            title = _saved.value.firstOrNull { it.id == chatId }?.title
+                ?: AiChats.titleFor(persistable.first().question),
             turns = persistable.map {
                 ChatTurn(
                     question = it.question,
@@ -408,6 +497,7 @@ class AiChatViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis(),
             kind = ChatKind.GENERAL,
             maxEgressTier = trust.get(chatId).maxEgressTierUsed,
+            pinned = _saved.value.firstOrNull { it.id == chatId }?.pinned == true,
         )
         val list = AiChats.upsert(_saved.value, chat)
         _saved.value = list
@@ -416,5 +506,6 @@ class AiChatViewModel @Inject constructor(
 
     override fun onCleared() {
         sendJob?.cancel()
+        insightJob?.cancel()
     }
 }

@@ -23,7 +23,7 @@ class TtsProgressTest {
         // 明显不对的实测值不用
         assertEquals(TtsEstimate.CJK_BASE_CPS, TtsEstimate.baseCps(500f, 1f), 0.001f)
         assertEquals(8f, TtsEstimate.cps(4f, 2f), 0.001f)
-        assertEquals(2f, TtsEstimate.cps(4f, 0.1f), 0.001f) // 语速限制在 0.5～2
+        assertEquals(1.6f, TtsEstimate.cps(4f, 0.1f), 0.001f) // 语速限制在 0.4～2
     }
 
     @Test fun secondsRoundsUpAndHandlesEdges() {
@@ -99,6 +99,16 @@ class TtsProgressTest {
         val odd = TtsChunks.offsets("abc", listOf("abc", "zzz"))
         assertEquals(0, odd[0]); assertEquals(3, odd[1])
         assertEquals(0, TtsChunks.offsets("", emptyList()).size)
+    }
+
+    @Test fun groupedOfflineChunksCombineShortSentences() {
+        val text = buildString {
+            repeat(5) { append("这是第${it + 1}个短句，用来测试合并朗读分段。") }
+        }
+        val chunks = TtsChunks.split(text, max = 320, minSentenceChars = 80)
+        assertTrue(chunks.size < 5)
+        assertEquals(text, chunks.joinToString(""))
+        assertTrue(chunks.all { it.length <= 320 })
     }
 
     @Test fun contextBefore() {

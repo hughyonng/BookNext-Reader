@@ -27,6 +27,18 @@ class MeloTtsSmokeTest {
         val engine = MeloTtsEngine(models)
         try {
             engine.generate("你好。", speed = 1.0f)
+            val rateText = "第1024章，他在2026年12月花了35.8元，买了一本指南。"
+            val slow = engine.generate(rateText, speed = 0.7f)
+            val normal = engine.generate(rateText, speed = 1.0f)
+            Log.i(
+                "MeloTtsSmokeTest",
+                "speed=0.7 audioSeconds=${slow.samples.size.toDouble() / slow.sampleRate}; " +
+                    "speed=1.0 audioSeconds=${normal.samples.size.toDouble() / normal.sampleRate}",
+            )
+            assertTrue(
+                "MeloTTS speed 0.7 should be longer than 1.0",
+                slow.samples.size > normal.samples.size,
+            )
             listOf(
                 "chinese" to "第1024章，他在2026年12月花了35.8元，买了一本指南。",
                 "mixed" to "第1024章，他在2026年12月花了35.8元，买了一本《BookNext指南》。",

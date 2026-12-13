@@ -17,6 +17,7 @@ import com.booknext.app.voice.OfflineTtsModel
 import com.booknext.app.voice.OfflineTtsVoices
 import com.booknext.app.voice.OfflineVoiceTtsEngine
 import com.booknext.app.voice.TtsVoicePreviewPlayer
+import com.booknext.app.voice.displayName
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +32,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import java.lang.ref.WeakReference
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.TreeMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -122,7 +125,7 @@ class TtsController @Inject constructor(
     }
 
     fun setParams(rate: Float, pitch: Float, volume: Float) {
-        _rate.value = rate.coerceIn(0.5f, 2.0f)
+        _rate.value = rate.coerceIn(0.4f, 2.0f)
         _pitch.value = pitch.coerceIn(0.5f, 2.0f)
         _volume.value = volume.coerceIn(0f, 1f)
         localTts?.setSpeechRate(_rate.value)
@@ -318,7 +321,7 @@ class TtsController @Inject constructor(
         localTts?.shutdown()
         localTts = null
         if (neuralPrefs.enabled.value && neuralTts.isReady(neuralPrefs.selected.value)) {
-            startNeural(list, from, gen)
+            startNeural(list, from, gen, neuralPrefs.selected.value)
             return
         }
 
@@ -347,7 +350,12 @@ class TtsController @Inject constructor(
         tryEngines(engines, ctxList, 0, 0, gen)
     }
 
-    private fun startNeural(list: List<String>, from: Int, gen: Long) {
+    private fun startNeural(
+        list: List<String>,
+        from: Int,
+        gen: Long,
+        model: OfflineTtsModel,
+    ) {
         stopNeural()
         chunks = list
         chunkIndex = from
@@ -356,10 +364,8 @@ class TtsController @Inject constructor(
         _playing.value = true
         _loading.value = true
         neuralJob = internalScope.launch(Dispatchers.IO) {
-            val model = neuralPrefs.selected.value
             val speakerId = neuralPrefs.speakers.value[model]
                 ?: OfflineTtsVoices.defaults.getValue(model)
-            val pauseMs = neuralPrefs.sentencePauseMs.value
             val lanes = neuralTts.synthesisLanes(model)
             android.util.Log.i(
                 "TtsController",
@@ -367,7 +373,7 @@ class TtsController @Inject constructor(
             )
             try {
                 if (neuralTts.supportsStreaming(model)) {
-                    playQwenStreaming(list, from, gen, model, speakerId, pauseMs)
+                    playQwenStreaming(list, from, gen, model, speakerId)
                     if (gen == ttsGeneration) onSessionDone(gen)
                     return@launch
                 }
@@ -444,15 +450,21 @@ class TtsController @Inject constructor(
                     }
                     try {
                         val pending = TreeMap<Int, com.k2fsa.sherpa.onnx.GeneratedAudio>()
+                        val output = NeuralPlaybackSession()
                         var expected = from
-                        for ((idx, audio) in audioQueue) {
-                            if (gen != ttsGeneration) break
-                            pending[idx] = audio
-                            while (true) {
-                                val ready = pending.remove(expected) ?: break
-                                playNeuralAudio(expected, ready, gen, list, pauseMs)
-                                expected++
+                        try {
+                            for ((idx, audio) in audioQueue) {
+                                if (gen != ttsGeneration) break
+                                pending[idx] = audio
+                                while (true) {
+                                    val ready = pending.remove(expected) ?: break
+                                    playNeuralAudio(expected, ready, gen, list, output)
+                                    expected++
+                                }
                             }
+                            output.finish(gen)
+                        } finally {
+                            output.close()
                         }
                     } finally {
                         audioQueue.cancel()
@@ -480,7 +492,6 @@ class TtsController @Inject constructor(
         gen: Long,
         model: OfflineTtsModel,
         speakerId: Int,
-        pauseMs: Int,
     ) {
         for (idx in from until list.size) {
             if (gen != ttsGeneration) return
@@ -491,6 +502,7 @@ class TtsController @Inject constructor(
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_FLOAT,
             ).coerceAtLeast(4096)
+            val trackBufferBytes = TtsStreamPolicy.trackBufferBytes(minBuffer, 24_000)
             val track = AudioTrack(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -501,24 +513,29 @@ class TtsController @Inject constructor(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .setSampleRate(24_000)
                     .build(),
-                minBuffer,
+                trackBufferBytes,
                 AudioTrack.MODE_STREAM,
                 AudioManager.AUDIO_SESSION_ID_GENERATE,
             )
             neuralTrack = track
             track.setVolume(_volume.value)
-            val chunks = Channel<FloatArray>(32)
+            val chunks = ArrayBlockingQueue<FloatArray>(TtsStreamPolicy.CHUNK_QUEUE_CAPACITY)
+            val sourceClosed = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
                 val result = kotlinx.coroutines.coroutineScope {
                     val playback = launch(Dispatchers.IO) {
+                        // Long chapters now use a realtime model. Qwen only
+                        // reaches this path for one paragraph, so wait for the
+                        // complete paragraph before starting playback.
+                        val startupSamples = TtsStreamPolicy.startupSamples(
+                            sampleRate = 24_000,
+                            waitForCompleteChunk = true,
+                        )
+                        val startupChunks = ArrayList<FloatArray>()
+                        var startupBuffered = 0
+                        var framesWritten = 0L
                         var started = false
-                        for (samples in chunks) {
-                            if (gen != ttsGeneration) break
-                            if (!started) {
-                                started = true
-                                _loading.value = false
-                                track.play()
-                            }
+                        fun writeSamples(samples: FloatArray): Boolean {
                             var offset = 0
                             while (offset < samples.size && gen == ttsGeneration) {
                                 val count = minOf(4096, samples.size - offset)
@@ -528,9 +545,52 @@ class TtsController @Inject constructor(
                                     count,
                                     AudioTrack.WRITE_BLOCKING,
                                 )
-                                if (written <= 0) break
+                                if (written <= 0) return false
                                 offset += written
+                                framesWritten += written
                             }
+                            return gen == ttsGeneration
+                        }
+                        fun startPlayback() {
+                            if (started || gen != ttsGeneration) return
+                            started = true
+                            _loading.value = false
+                            track.play()
+                            for (samples in startupChunks) {
+                                if (!writeSamples(samples)) break
+                            }
+                            startupChunks.clear()
+                        }
+                        while (gen == ttsGeneration) {
+                            val samples = chunks.poll(100, TimeUnit.MILLISECONDS)
+                            if (samples != null) {
+                                if (!started) {
+                                    startupChunks.add(samples)
+                                    startupBuffered += samples.size
+                                    if (startupBuffered >= startupSamples) startPlayback()
+                                } else if (!writeSamples(samples)) {
+                                    break
+                                }
+                                continue
+                            }
+                            if (sourceClosed.get() && chunks.isEmpty()) break
+                        }
+                        if (!started && gen == ttsGeneration && startupChunks.isNotEmpty()) {
+                            startPlayback()
+                        } else if (started && gen == ttsGeneration) {
+                            // The producer may close while the last chunk is still being written.
+                            while (true) {
+                                val tail = chunks.poll() ?: break
+                                if (!writeSamples(tail)) break
+                            }
+                        }
+                        if (started && gen == ttsGeneration) {
+                            awaitPlaybackDrain(
+                                track = track,
+                                framesWritten = framesWritten,
+                                gen = gen,
+                                extraMs = 2_000,
+                            )
                         }
                     }
                     val result = neuralTts.generateStreaming(
@@ -539,9 +599,15 @@ class TtsController @Inject constructor(
                         model = model,
                         speakerId = speakerId,
                     ) { samples ->
-                        gen == ttsGeneration && chunks.trySend(samples).isSuccess
+                        if (gen != ttsGeneration) {
+                            false
+                        } else {
+                            runCatching {
+                                chunks.offer(samples, 2, TimeUnit.SECONDS)
+                            }.getOrDefault(false)
+                        }
                     }
-                    chunks.close()
+                    sourceClosed.set(true)
                     playback.join()
                     result
                 }
@@ -552,11 +618,17 @@ class TtsController @Inject constructor(
                     return
                 }
             } finally {
-                chunks.close()
+                sourceClosed.set(true)
+                chunks.clear()
+                android.util.Log.i(
+                    "TtsController",
+                    "Qwen stream finished underruns=${runCatching { track.underrunCount }.getOrDefault(-1)}",
+                )
                 runCatching { track.stop() }
                 track.release()
                 if (neuralTrack === track) neuralTrack = null
             }
+            val pauseMs = neuralPrefs.sentencePauseMs.value
             if (idx < list.lastIndex && pauseMs > 0) delay(pauseMs.toLong())
         }
     }
@@ -566,52 +638,19 @@ class TtsController @Inject constructor(
         audio: com.k2fsa.sherpa.onnx.GeneratedAudio,
         gen: Long,
         list: List<String>,
-        pauseMs: Int,
+        output: NeuralPlaybackSession,
     ) {
         if (gen != ttsGeneration) return
         chunkIndex = idx
         _loading.value = false
         onChunkStart(idx, gen)
         if (audio.samples.isNotEmpty()) {
-            val minBuffer = AudioTrack.getMinBufferSize(
-                audio.sampleRate,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_FLOAT,
-            ).coerceAtLeast(4096)
-            val track = AudioTrack(
-                AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .build(),
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .setSampleRate(audio.sampleRate)
-                    .build(),
-                minBuffer,
-                AudioTrack.MODE_STREAM,
-                AudioManager.AUDIO_SESSION_ID_GENERATE,
-            )
-            neuralTrack = track
-            track.setVolume(_volume.value)
-            track.play()
-            var offset = 0
-            while (offset < audio.samples.size && gen == ttsGeneration) {
-                val count = minOf(4096, audio.samples.size - offset)
-                val written = track.write(
-                    audio.samples,
-                    offset,
-                    count,
-                    AudioTrack.WRITE_BLOCKING,
-                )
-                if (written <= 0) break
-                offset += written
-            }
-            runCatching { track.stop() }
-            track.release()
-            if (neuralTrack === track) neuralTrack = null
+            output.write(audio.samples, audio.sampleRate, gen)
         }
-        if (idx < list.lastIndex && pauseMs > 0) delay(pauseMs.toLong())
+        val pauseMs = neuralPrefs.sentencePauseMs.value
+        if (idx < list.lastIndex && pauseMs > 0) {
+            output.writeSilence(output.sampleRate, pauseMs, gen)
+        }
     }
 
     private fun stopNeural() {
@@ -624,6 +663,118 @@ class TtsController @Inject constructor(
             runCatching { track.release() }
         }
         neuralTrack = null
+    }
+
+    private suspend fun awaitPlaybackDrain(
+        track: AudioTrack,
+        framesWritten: Long,
+        gen: Long,
+        extraMs: Long,
+    ) {
+        if (framesWritten <= 0) return
+        val sampleRate = track.sampleRate.coerceAtLeast(1)
+        val playbackMs = framesWritten * 1_000L / sampleRate
+        val deadline = android.os.SystemClock.uptimeMillis() + playbackMs + extraMs
+        while (gen == ttsGeneration && android.os.SystemClock.uptimeMillis() < deadline) {
+            if (track.playbackHeadPosition.toLong() >= framesWritten) return
+            if (track.playState == AudioTrack.PLAYSTATE_STOPPED) return
+            delay(20)
+        }
+    }
+
+    private inner class NeuralPlaybackSession {
+        private var track: AudioTrack? = null
+        private var framesWritten = 0L
+        var sampleRate: Int = 0
+            private set
+
+        fun write(samples: FloatArray, rate: Int, gen: Long) {
+            val output = ensureTrack(rate)
+            var offset = 0
+            while (offset < samples.size && gen == ttsGeneration) {
+                val written = output.write(
+                    samples,
+                    offset,
+                    minOf(4096, samples.size - offset),
+                    AudioTrack.WRITE_BLOCKING,
+                )
+                if (written <= 0) return
+                offset += written
+                framesWritten += written
+            }
+        }
+
+        fun writeSilence(rate: Int, durationMs: Int, gen: Long) {
+            if (durationMs <= 0) return
+            val output = ensureTrack(rate)
+            val remaining = rate.toLong() * durationMs / 1_000L
+            val silence = FloatArray(4096)
+            var left = remaining
+            while (left > 0 && gen == ttsGeneration) {
+                val count = minOf(left, silence.size.toLong()).toInt()
+                val written = output.write(
+                    silence,
+                    0,
+                    count,
+                    AudioTrack.WRITE_BLOCKING,
+                )
+                if (written <= 0) return
+                left -= written
+                framesWritten += written
+            }
+        }
+
+        suspend fun finish(gen: Long) {
+            val output = track ?: return
+            if (gen == ttsGeneration) {
+                awaitPlaybackDrain(
+                    track = output,
+                    framesWritten = framesWritten,
+                    gen = gen,
+                    extraMs = 2_000,
+                )
+            }
+        }
+
+        fun close() {
+            val output = track
+            track = null
+            if (neuralTrack === output) neuralTrack = null
+            output?.let {
+                runCatching { output.stop() }
+                runCatching { output.release() }
+            }
+        }
+
+        private fun ensureTrack(rate: Int): AudioTrack {
+            track?.let { return it }
+            check(rate > 0)
+            sampleRate = rate
+            val minBuffer = AudioTrack.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT,
+            ).coerceAtLeast(4096)
+            return AudioTrack(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build(),
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setSampleRate(rate)
+                    .build(),
+                TtsStreamPolicy.trackBufferBytes(minBuffer, rate),
+                AudioTrack.MODE_STREAM,
+                AudioManager.AUDIO_SESSION_ID_GENERATE,
+            ).also {
+                it.setVolume(_volume.value)
+                it.play()
+                track = it
+                neuralTrack = it
+            }
+        }
     }
 
     private fun tryEngines(engines: List<String>, ctxs: List<Context>, eIdx: Int, cIdx: Int, gen: Long) {
@@ -688,14 +839,24 @@ class TtsController @Inject constructor(
     /** 按句子切成小段（每段不超过系统上限），这样可以暂停后从当前一段接着读 */
     private fun splitChunks(text: String): List<String> {
         val selected = neuralPrefs.selected.value
+        val groupedOffline = neuralPrefs.enabled.value &&
+            (selected == OfflineTtsModel.MELO || selected == OfflineTtsModel.KOKORO)
         val max = if (neuralPrefs.enabled.value && selected.isQwenTts()) {
             // Qwen 每块单独自回归生成：控制在十几秒内，首块更快出声，
             // 后续由 4 路并发提前准备。
             160
+        } else if (groupedOffline) {
+            // Melo/Kokoro 每调用一次都有固定等待。把几个自然句合成一个
+            // 80～320 字的生成块，可显著减少句与句之间的空白，同时控制首块延迟。
+            320
         } else {
             TextToSpeech.getMaxSpeechInputLength().coerceIn(200, 3800).coerceAtMost(600)
         }
-        return TtsChunks.split(text, max)
+        return TtsChunks.split(
+            text = text,
+            max = max,
+            minSentenceChars = if (groupedOffline) 80 else 20,
+        )
     }
 }
 
@@ -705,13 +866,16 @@ private fun OfflineTtsModel.isQwenTts(): Boolean =
 
 /** 朗读分段（纯 Kotlin，可单元测试）：按句末标点切，过长的句子再按长度切 */
 object TtsChunks {
-    fun split(text: String, max: Int): List<String> {
+    fun split(text: String, max: Int, minSentenceChars: Int = 20): List<String> {
         val out = ArrayList<String>()
         val sb = StringBuilder()
+        val sentenceThreshold = minSentenceChars.coerceIn(1, max)
         fun flush() { val t = sb.toString().trim(); if (t.isNotEmpty()) out += t; sb.setLength(0) }
         for (c in text) {
             sb.append(c)
-            if (c in "。！？!?；;\n" || (c == '.' && sb.length > 1)) { if (sb.length >= 20 || c == '\n') flush() }
+            if (c in "。！？!?；;\n" || (c == '.' && sb.length > 1)) {
+                if (sb.length >= sentenceThreshold || c == '\n') flush()
+            }
             if (sb.length >= max) flush()
         }
         flush()

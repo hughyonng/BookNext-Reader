@@ -109,7 +109,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 /** 语速、音调、音量三条滑块（改了马上生效，下一句开始用新的值） */
 @Composable
 private fun TtsParamSliders(state: TtsState, onChange: (TtsState) -> Unit) {
-    ParamRow("语速", state.rate, 0.5f..2.0f, "%.1fx".format(state.rate)) { onChange(state.copy(rate = it)) }
+    ParamRow("语速", state.rate, 0.4f..2.0f, "%.1fx".format(state.rate)) { onChange(state.copy(rate = it)) }
     ParamRow("音调", state.pitch, 0.5f..2.0f, "%.1f".format(state.pitch)) { onChange(state.copy(pitch = it)) }
     ParamRow("音量", state.volume, 0f..1f, "${(state.volume * 100).toInt()}%") { onChange(state.copy(volume = it)) }
 }

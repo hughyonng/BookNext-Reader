@@ -87,3 +87,13 @@
 -dontwarn kotlin.reflect.jvm.internal.**
 # 我们自己包 LiteRT-LM 的一层（只是保险：类名出现在日志里便于查问题）
 -keepnames class com.booknext.app.localai.** { *; }
+
+# sherpa-onnx（离线 TTS / ASR）：AAR 自带的 proguard.txt 是空的，但原生 JNI 会按字段名
+# 读取 OfflineTtsConfig、ModelConfig 等 Kotlin 对象。R8 把字段改名后 GetFieldID 返回 null，
+# 正式版一点朗读就被 JNI 的 fid == null 检查直接 SIGABRT；Debug 不混淆，所以此前没有暴露。
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+
+# Qwen3-TTS JNI 同样按类名、构造器和字段名访问 NativeParams / NativeResult / NativeCapabilities。
+# 类名或字段被优化后会在 nativeGetFieldID / FindClass 阶段失败。
+-keep class com.qwen.tts.studio.engine.** { *; }

@@ -9,6 +9,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.getOfflineTtsConfig
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.sqrt
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -36,19 +37,27 @@ class KokoroTtsSmokeTest {
         )
         val tts = OfflineTts(config = config)
         try {
-            val startedAt = System.nanoTime()
-            val audio = tts.generate(
-                text = "第1024章，他打开了 BookNext。",
-                sid = 45,
-                speed = 1.0f,
-            )
-            val generationSeconds = (System.nanoTime() - startedAt) / 1_000_000_000.0
-            val audioSeconds = audio.samples.size.toDouble() / audio.sampleRate
-            Log.i(
-                "KokoroTtsSmokeTest",
-                "sampleRate=${audio.sampleRate} samples=${audio.samples.size} " +
-                    "audioSeconds=$audioSeconds generationSeconds=$generationSeconds " +
-                    "rtf=${generationSeconds / audioSeconds}",
+            val text = "第1024章，他打开了 BookNext。"
+            val slow = tts.generate(text = text, sid = 45, speed = 0.7f)
+            val normal = tts.generate(text = text, sid = 45, speed = 1.0f)
+            val audio = normal
+            listOf("0.7" to slow, "1.0" to normal).forEach { (speed, generated) ->
+                val audioSeconds = generated.samples.size.toDouble() / generated.sampleRate
+                val peak = generated.samples.maxOfOrNull { abs(it) } ?: 0f
+                val rms = sqrt(
+                    generated.samples.sumOf { sample -> (sample * sample).toDouble() } /
+                        generated.samples.size.coerceAtLeast(1),
+                )
+                val clipped = generated.samples.count { abs(it) >= 1f }
+                Log.i(
+                    "KokoroTtsSmokeTest",
+                    "speed=$speed sampleRate=${generated.sampleRate} samples=${generated.samples.size} " +
+                        "audioSeconds=$audioSeconds peak=$peak rms=$rms clipped=$clipped",
+                )
+            }
+            assertTrue(
+                "Kokoro speed 0.7 should be longer than 1.0",
+                slow.samples.size > normal.samples.size,
             )
             assertTrue("No audio was generated", audio.samples.isNotEmpty())
             assertTrue("Generated audio contains NaN or Infinity", audio.samples.all(Float::isFinite))

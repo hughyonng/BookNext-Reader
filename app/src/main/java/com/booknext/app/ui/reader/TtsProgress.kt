@@ -82,7 +82,7 @@ object TtsEstimate {
     }
 
     /** 当前语速下每秒读多少字 */
-    fun cps(base: Float, rate: Float): Float = base * rate.coerceIn(0.5f, 2f)
+    fun cps(base: Float, rate: Float): Float = base * rate.coerceIn(0.4f, 2f)
 
     fun seconds(chars: Int, cps: Float): Int =
         if (chars <= 0) 0 else ceil(chars / max(cps, 0.1f)).toInt()
@@ -93,7 +93,7 @@ object TtsEstimate {
      */
     fun updateMeasured(old: Float?, chars: Int, millis: Long, rate: Float): Float? {
         if (chars < 2 || millis < 300) return old
-        val base = chars / (millis / 1000f) / rate.coerceIn(0.5f, 2f)
+        val base = chars / (millis / 1000f) / rate.coerceIn(0.4f, 2f)
         if (base !in 0.5f..60f) return old
         return if (old == null) base else old * 0.7f + base * 0.3f
     }

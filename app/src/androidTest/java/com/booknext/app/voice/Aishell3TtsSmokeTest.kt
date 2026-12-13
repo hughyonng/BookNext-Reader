@@ -41,6 +41,17 @@ class Aishell3TtsSmokeTest {
         val engine = OfflineTts(config = config)
         try {
             val text = "第1024章，他在2026年12月花了35.8元，买了一本指南。"
+            val slow = engine.generate(text = text, sid = 10, speed = 0.7f)
+            val normal = engine.generate(text = text, sid = 10, speed = 1.0f)
+            Log.i(
+                "Aishell3TtsSmokeTest",
+                "speed=0.7 audioSeconds=${slow.samples.size.toDouble() / slow.sampleRate}; " +
+                    "speed=1.0 audioSeconds=${normal.samples.size.toDouble() / normal.sampleRate}",
+            )
+            assertTrue(
+                "AISHELL-3 speed 0.7 should be longer than 1.0",
+                slow.samples.size > normal.samples.size,
+            )
             repeat(2) { run ->
                 val startedAt = System.nanoTime()
                 val audio = engine.generate(text = text, sid = 10, speed = 1.0f)

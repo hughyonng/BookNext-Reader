@@ -56,14 +56,14 @@ class CoverService @Inject constructor(
             )
             for (name in coverNames) {
                 val entry = zip.getEntry(name) ?: continue
-                return zip.getInputStream(entry).readBytes()
+                return zip.getInputStream(entry).use { it.readBytes() }
             }
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
                 val e = entries.nextElement()
                 if (!e.isDirectory && e.name.contains("cover", ignoreCase = true)
                     && (e.name.endsWith(".jpg") || e.name.endsWith(".jpeg") || e.name.endsWith(".png"))) {
-                    return zip.getInputStream(e).readBytes()
+                    return zip.getInputStream(e).use { it.readBytes() }
                 }
             }
             null

@@ -41,12 +41,17 @@ struct QwenContext {
     jmethodID progress_method = nullptr;
     int backend_preference = 1;
     int cpu_threads = kDefaultThreads;
+    int max_batch = 1;
+    int max_seq_len = 4096;
     std::string last_error;
 };
 
 struct SynthesisState {
     QwenContext *context = nullptr;
     std::vector<float> samples;
+    jobject chunk_callback = nullptr;
+    jmethodID chunk_method = nullptr;
+    long long total_samples = 0;
     int max_tokens = 0;
     int last_reported = 0;
 };
@@ -109,7 +114,7 @@ void report_progress(SynthesisState *state) {
     }
 
     const int generated =
-        static_cast<int>(state->samples.size() / kSamplesPerFrame);
+        static_cast<int>(state->total_samples / kSamplesPerFrame);
     if (generated > state->last_reported) {
         state->last_reported = generated;
         env->CallVoidMethod(
@@ -130,6 +135,47 @@ bool collect_chunk(const float *samples, int count, void *user_data) {
     auto *state = static_cast<SynthesisState *>(user_data);
     if (state == nullptr || samples == nullptr || count <= 0) {
         return false;
+    }
+    state->total_samples += count;
+    if (state->chunk_callback != nullptr && state->chunk_method != nullptr) {
+        JNIEnv *env = nullptr;
+        bool attached = false;
+        const jint status =
+            g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+        if (status == JNI_EDETACHED) {
+            if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+                return false;
+            }
+            attached = true;
+        } else if (status != JNI_OK || env == nullptr) {
+            return false;
+        }
+        jfloatArray array = env->NewFloatArray(count);
+        if (array == nullptr) {
+            env->ExceptionClear();
+            if (attached) {
+                g_vm->DetachCurrentThread();
+            }
+            return false;
+        }
+        env->SetFloatArrayRegion(array, 0, count, samples);
+        const jboolean accepted = env->CallBooleanMethod(
+            state->chunk_callback,
+            state->chunk_method,
+            array);
+        const bool failed = env->ExceptionCheck() == JNI_TRUE;
+        if (failed) {
+            env->ExceptionClear();
+        }
+        env->DeleteLocalRef(array);
+        if (attached) {
+            g_vm->DetachCurrentThread();
+        }
+        report_progress(state);
+        if (failed) {
+            return false;
+        }
+        return accepted == JNI_TRUE;
     }
     state->samples.insert(state->samples.end(), samples, samples + count);
     report_progress(state);
@@ -267,6 +313,121 @@ jobject make_result(
         success ? JNI_TRUE : JNI_FALSE,
         message,
         elapsed_ms);
+}
+
+jobject synthesize_impl(
+    JNIEnv *env,
+    jlong pointer,
+    jstring text,
+    jstring reference_wav,
+    jstring speaker_embedding_path,
+    jobject native_params,
+    jobject chunk_callback) {
+    auto *context = reinterpret_cast<QwenContext *>(pointer);
+    if (context == nullptr || context->engine == nullptr || text == nullptr) {
+        return make_result(
+            env,
+            {},
+            0,
+            false,
+            "Qwen3-TTS is not loaded",
+            0);
+    }
+    if (reference_wav != nullptr || speaker_embedding_path != nullptr) {
+        return make_result(
+            env,
+            {},
+            0,
+            false,
+            "Voice cloning is not enabled in this custom_voice build",
+            0);
+    }
+
+    const std::string input = to_string(env, text);
+    const std::string instruction = native_params
+        ? to_string(env, static_cast<jstring>(
+            env->GetObjectField(native_params, g_instruction_field)))
+        : std::string();
+    const std::string speaker = native_params
+        ? to_string(env, static_cast<jstring>(
+            env->GetObjectField(native_params, g_speaker_field)))
+        : std::string();
+    const int language_id = native_params
+        ? env->GetIntField(native_params, g_language_id_field)
+        : 2055;
+    const int max_tokens = native_params
+        ? env->GetIntField(native_params, g_max_tokens_field)
+        : 512;
+
+    qt_tts_params params;
+    qt_tts_default_params(&params);
+    params.text = input.c_str();
+    params.lang = language_name(language_id);
+    params.instruct = instruction.empty() ? nullptr : instruction.c_str();
+    params.speaker = speaker.empty() ? nullptr : speaker.c_str();
+    params.max_new_tokens = max_tokens;
+
+    SynthesisState state;
+    state.context = context;
+    state.max_tokens = max_tokens;
+    if (chunk_callback != nullptr) {
+        state.chunk_callback = env->NewGlobalRef(chunk_callback);
+        if (state.chunk_callback == nullptr) {
+            return make_result(
+                env,
+                {},
+                0,
+                false,
+                "Unable to retain streaming callback",
+                0);
+        }
+        jclass callback_class = env->GetObjectClass(chunk_callback);
+        state.chunk_method =
+            env->GetMethodID(callback_class, "onAudioChunk", "([F)Z");
+        env->DeleteLocalRef(callback_class);
+        if (state.chunk_method == nullptr) {
+            env->ExceptionClear();
+            env->DeleteGlobalRef(state.chunk_callback);
+            return make_result(
+                env,
+                {},
+                0,
+                false,
+                "Streaming callback method is missing",
+                0);
+        }
+    }
+    params.on_chunk = collect_chunk;
+    params.on_chunk_user_data = &state;
+
+    const auto started = std::chrono::steady_clock::now();
+    const qt_status status = qt_synthesize(context->engine, &params, nullptr);
+    const jlong elapsed = static_cast<jlong>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started)
+            .count());
+    if (state.chunk_callback != nullptr) {
+        env->DeleteGlobalRef(state.chunk_callback);
+        state.chunk_callback = nullptr;
+    }
+    if (status != QT_STATUS_OK) {
+        capture_error(context, "Qwen3-TTS synthesis failed");
+        return make_result(
+            env,
+            {},
+            0,
+            false,
+            context->last_error,
+            elapsed);
+    }
+    context->last_error.clear();
+    return make_result(
+        env,
+        state.samples,
+        kSampleRate,
+        true,
+        {},
+        elapsed);
 }
 
 }  // namespace
@@ -414,6 +575,34 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetCpuThreads(
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_qwen_tts_studio_engine_QwenEngine_nativeSetMaxBatch(
+    JNIEnv *,
+    jobject,
+    jlong pointer,
+    jint max_batch) {
+    auto *context = reinterpret_cast<QwenContext *>(pointer);
+    if (context == nullptr || max_batch <= 0 || max_batch > 8) {
+        return JNI_FALSE;
+    }
+    context->max_batch = max_batch;
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_qwen_tts_studio_engine_QwenEngine_nativeSetMaxSeqLen(
+    JNIEnv *,
+    jobject,
+    jlong pointer,
+    jint max_seq_len) {
+    auto *context = reinterpret_cast<QwenContext *>(pointer);
+    if (context == nullptr || max_seq_len < 256 || max_seq_len > 4096) {
+        return JNI_FALSE;
+    }
+    context->max_seq_len = max_seq_len;
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_qwen_tts_studio_engine_QwenEngine_nativeSetProgressCallback(
     JNIEnv *env,
     jobject,
@@ -502,7 +691,8 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeLoadModels(
     params.talker_path = talker.c_str();
     params.codec_path = codec.c_str();
     params.device = "CPU";
-    params.max_batch = 1;
+    params.max_batch = context->max_batch;
+    params.max_seq_len = context->max_seq_len;
     context->engine = qt_init(&params);
 
     if (restore_affinity) {
@@ -525,80 +715,43 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynthesize(
     jstring reference_wav,
     jstring speaker_embedding_path,
     jobject native_params) {
-    auto *context = reinterpret_cast<QwenContext *>(pointer);
-    if (context == nullptr || context->engine == nullptr || text == nullptr) {
-        return make_result(
-            env,
-            {},
-            0,
-            false,
-            "Qwen3-TTS is not loaded",
-            0);
-    }
-    if (reference_wav != nullptr || speaker_embedding_path != nullptr) {
-        return make_result(
-            env,
-            {},
-            0,
-            false,
-            "Voice cloning is not enabled in this custom_voice build",
-            0);
-    }
-
-    const std::string input = to_string(env, text);
-    const std::string instruction = native_params
-        ? to_string(env, static_cast<jstring>(
-            env->GetObjectField(native_params, g_instruction_field)))
-        : std::string();
-    const std::string speaker = native_params
-        ? to_string(env, static_cast<jstring>(
-            env->GetObjectField(native_params, g_speaker_field)))
-        : std::string();
-    const int language_id = native_params
-        ? env->GetIntField(native_params, g_language_id_field)
-        : 2055;
-    const int max_tokens = native_params
-        ? env->GetIntField(native_params, g_max_tokens_field)
-        : 512;
-
-    qt_tts_params params;
-    qt_tts_default_params(&params);
-    params.text = input.c_str();
-    params.lang = language_name(language_id);
-    params.instruct = instruction.empty() ? nullptr : instruction.c_str();
-    params.speaker = speaker.empty() ? nullptr : speaker.c_str();
-    params.max_new_tokens = max_tokens;
-
-    SynthesisState state;
-    state.context = context;
-    state.max_tokens = max_tokens;
-    params.on_chunk = collect_chunk;
-    params.on_chunk_user_data = &state;
-
-    const auto started = std::chrono::steady_clock::now();
-    const qt_status status = qt_synthesize(context->engine, &params, nullptr);
-    const jlong elapsed = static_cast<jlong>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - started)
-            .count());
-    if (status != QT_STATUS_OK) {
-        capture_error(context, "Qwen3-TTS synthesis failed");
-        return make_result(
-            env,
-            {},
-            0,
-            false,
-            context->last_error,
-            elapsed);
-    }
-    context->last_error.clear();
-    return make_result(
+    return synthesize_impl(
         env,
-        state.samples,
-        kSampleRate,
-        true,
-        {},
-        elapsed);
+        pointer,
+        text,
+        reference_wav,
+        speaker_embedding_path,
+        native_params,
+        nullptr);
+}
+
+JNIEXPORT jobject JNICALL
+Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynthesizeStreaming(
+    JNIEnv *env,
+    jobject,
+    jlong pointer,
+    jstring text,
+    jstring reference_wav,
+    jstring speaker_embedding_path,
+    jobject native_params,
+    jobject chunk_callback) {
+    if (chunk_callback == nullptr) {
+        return make_result(
+            env,
+            {},
+            0,
+            false,
+            "Streaming callback is required",
+            0);
+    }
+    return synthesize_impl(
+        env,
+        pointer,
+        text,
+        reference_wav,
+        speaker_embedding_path,
+        native_params,
+        chunk_callback);
 }
 
 JNIEXPORT jstring JNICALL

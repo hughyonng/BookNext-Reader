@@ -981,7 +981,13 @@ fun EpubReaderScreen(
             if (nav != null) { if (fwd) nav.goForward(animated = touch.animated) else nav.goBackward(animated = touch.animated) }
             nav != null
         }
-        onDispose { ReaderKeys.handler = null; epubNavigatorRef = null }
+        onDispose {
+            ReaderKeys.handler = null
+            epubNavigatorRef = null
+            epubPublicationRef = null
+            epubSearchIndex = null
+            epubContainerRef = null
+        }
     }
 
     // 自动翻页：翻页模式按秒翻，滚动模式慢慢往下滚

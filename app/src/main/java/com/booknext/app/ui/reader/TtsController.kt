@@ -366,6 +366,11 @@ class TtsController @Inject constructor(
                 "startNeural model=${model.key} lanes=$lanes chunks=${list.size} from=$from",
             )
             try {
+                if (neuralTts.supportsStreaming(model)) {
+                    playQwenStreaming(list, from, gen, model, speakerId, pauseMs)
+                    if (gen == ttsGeneration) onSessionDone(gen)
+                    return@launch
+                }
                 coroutineScope {
                     val audioQueue =
                         Channel<Pair<Int, com.k2fsa.sherpa.onnx.GeneratedAudio>>(lanes)
@@ -466,6 +471,93 @@ class TtsController @Inject constructor(
                     _loading.value = false
                 }
             }
+        }
+    }
+
+    private suspend fun playQwenStreaming(
+        list: List<String>,
+        from: Int,
+        gen: Long,
+        model: OfflineTtsModel,
+        speakerId: Int,
+        pauseMs: Int,
+    ) {
+        for (idx in from until list.size) {
+            if (gen != ttsGeneration) return
+            chunkIndex = idx
+            onChunkStart(idx, gen)
+            val minBuffer = AudioTrack.getMinBufferSize(
+                24_000,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT,
+            ).coerceAtLeast(4096)
+            val track = AudioTrack(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build(),
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setSampleRate(24_000)
+                    .build(),
+                minBuffer,
+                AudioTrack.MODE_STREAM,
+                AudioManager.AUDIO_SESSION_ID_GENERATE,
+            )
+            neuralTrack = track
+            track.setVolume(_volume.value)
+            val chunks = Channel<FloatArray>(32)
+            try {
+                val result = kotlinx.coroutines.coroutineScope {
+                    val playback = launch(Dispatchers.IO) {
+                        var started = false
+                        for (samples in chunks) {
+                            if (gen != ttsGeneration) break
+                            if (!started) {
+                                started = true
+                                _loading.value = false
+                                track.play()
+                            }
+                            var offset = 0
+                            while (offset < samples.size && gen == ttsGeneration) {
+                                val count = minOf(4096, samples.size - offset)
+                                val written = track.write(
+                                    samples,
+                                    offset,
+                                    count,
+                                    AudioTrack.WRITE_BLOCKING,
+                                )
+                                if (written <= 0) break
+                                offset += written
+                            }
+                        }
+                    }
+                    val result = neuralTts.generateStreaming(
+                        text = list[idx],
+                        speed = _rate.value,
+                        model = model,
+                        speakerId = speakerId,
+                    ) { samples ->
+                        gen == ttsGeneration && chunks.trySend(samples).isSuccess
+                    }
+                    chunks.close()
+                    playback.join()
+                    result
+                }
+                if (!result.success) {
+                    if (gen == ttsGeneration) {
+                        error(result.errorMsg ?: "Qwen3-TTS 流式合成失败")
+                    }
+                    return
+                }
+            } finally {
+                chunks.close()
+                runCatching { track.stop() }
+                track.release()
+                if (neuralTrack === track) neuralTrack = null
+            }
+            if (idx < list.lastIndex && pauseMs > 0) delay(pauseMs.toLong())
         }
     }
 

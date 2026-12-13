@@ -38,6 +38,11 @@ class QwenEngine : AutoCloseable {
         fun onProgress(tokensGenerated: Int, maxTokens: Int)
     }
 
+    fun interface AudioChunkCallback {
+        /** Must return quickly. Returning false cancels synthesis. */
+        fun onAudioChunk(samples: FloatArray): Boolean
+    }
+
     init {
         System.loadLibrary("qwen3_tts_jni")
         nativePtr = nativeInit()
@@ -59,6 +64,19 @@ class QwenEngine : AutoCloseable {
         params,
     )
 
+    fun synthesizeStreaming(
+        text: String,
+        params: NativeParams = NativeParams(),
+        callback: AudioChunkCallback,
+    ): NativeResult = nativeSynthesizeStreaming(
+        nativePtr,
+        text,
+        null,
+        null,
+        params,
+        callback,
+    )
+
     fun getLastError(): String? = nativeGetLastError(nativePtr)
 
     fun getActiveBackendName(): String? = nativeGetActiveBackendName()
@@ -69,6 +87,10 @@ class QwenEngine : AutoCloseable {
     fun setCpuThreads(nThreads: Int): Boolean = nativeSetCpuThreads(nThreads)
 
     fun getCpuThreads(): Int = nativeGetCpuThreads()
+
+    fun setMaxBatch(maxBatch: Int): Boolean = nativeSetMaxBatch(nativePtr, maxBatch)
+
+    fun setMaxSeqLen(maxSeqLen: Int): Boolean = nativeSetMaxSeqLen(nativePtr, maxSeqLen)
 
     fun setProgressCallback(callback: ProgressCallback?): Boolean =
         nativeSetProgressCallback(nativePtr, callback)
@@ -95,6 +117,8 @@ class QwenEngine : AutoCloseable {
     private external fun nativeSetBackendPreference(preference: Int): Boolean
     private external fun nativeSetCpuThreads(nThreads: Int): Boolean
     private external fun nativeGetCpuThreads(): Int
+    private external fun nativeSetMaxBatch(ptr: Long, maxBatch: Int): Boolean
+    private external fun nativeSetMaxSeqLen(ptr: Long, maxSeqLen: Int): Boolean
     private external fun nativeSetProgressCallback(ptr: Long, callback: ProgressCallback?): Boolean
     private external fun nativeGetActiveBackendName(): String?
     private external fun nativeLoadModels(ptr: Long, modelDir: String, modelName: String?): Boolean
@@ -104,6 +128,14 @@ class QwenEngine : AutoCloseable {
         referenceWav: String?,
         speakerEmbeddingPath: String?,
         params: NativeParams?,
+    ): NativeResult
+    private external fun nativeSynthesizeStreaming(
+        ptr: Long,
+        text: String,
+        referenceWav: String?,
+        speakerEmbeddingPath: String?,
+        params: NativeParams?,
+        callback: AudioChunkCallback,
     ): NativeResult
     private external fun nativeGetLastError(ptr: Long): String?
     private external fun nativeGetModelCapabilities(ptr: Long): NativeCapabilities?

@@ -78,6 +78,41 @@ class OfflineVoiceTtsEngine @Inject constructor(
         else -> 1
     }
 
+    fun supportsStreaming(model: OfflineTtsModel): Boolean = model.isQwen()
+
+    suspend fun generateStreaming(
+        text: String,
+        speed: Float,
+        model: OfflineTtsModel,
+        speakerId: Int,
+        onChunk: (FloatArray) -> Boolean,
+    ): QwenEngine.NativeResult = withContext(Dispatchers.IO) {
+        check(model.isQwen()) { "当前模型不支持流式合成" }
+        val checkedSpeaker = OfflineTtsVoices.coerce(model, speakerId)
+        while (true) {
+            ensureQwen(model)
+            val readLock = qwenAccess.readLock()
+            readLock.lock()
+            try {
+                val engine = qwen
+                if (engine != null && loadedModel == model) {
+                    return@withContext engine.synthesizeStreaming(
+                        text = text,
+                        params = QwenEngine.NativeParams(
+                            languageId = 2055,
+                            speaker = OfflineTtsVoices.qwenSpeakerName(checkedSpeaker),
+                            maxAudioTokens = 768,
+                        ),
+                        callback = QwenEngine.AudioChunkCallback(onChunk),
+                    )
+                }
+            } finally {
+                readLock.unlock()
+            }
+        }
+        error("unreachable")
+    }
+
     /**
      * sherpa's native generate call cannot be interrupted. Releasing its
      * OfflineTts object while generate is still running destroys ONNX Runtime

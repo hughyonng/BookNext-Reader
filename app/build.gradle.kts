@@ -256,6 +256,7 @@ dependencies {
 
     // 离线神经语音（TTS/ASR）：官方 Android 运行时，模型在 App 内按需下载
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
+    implementation("org.apache.commons:commons-compress:1.27.1")
 
     // DataStore
     implementation(libs.datastore.preferences)

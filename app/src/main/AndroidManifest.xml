@@ -4,6 +4,8 @@
 
     <!-- 翻译和在线更新要联网；其余功能都在本机完成 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 可选的内置离线语音输入；只有用户点麦克风时才请求 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 在线更新：下载新版后交给系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"

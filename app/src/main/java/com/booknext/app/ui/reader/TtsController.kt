@@ -10,34 +10,44 @@ import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.booknext.app.data.local.prefs.ReaderPrefs
-import com.booknext.app.voice.MeloTtsEngine
 import com.booknext.app.voice.MeloTtsModelManager
 import com.booknext.app.voice.MeloTtsPreferences
 import com.booknext.app.voice.MeloTtsState
+import com.booknext.app.voice.OfflineTtsModel
+import com.booknext.app.voice.OfflineTtsVoices
+import com.booknext.app.voice.OfflineVoiceTtsEngine
+import com.booknext.app.voice.TtsVoicePreviewPlayer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import java.lang.ref.WeakReference
+import java.util.TreeMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 朗读：优先使用可下载的 MeloTTS 离线神经语音；模型未启用时回退手机系统 TTS。
+ * 朗读：优先使用所选的离线神经语音；模型未启用时回退手机系统 TTS。
  * 语速、音调、音量保存在本机，改了之后下一句开始生效。
  */
 @Singleton
 class TtsController @Inject constructor(
     private val readerPrefs: ReaderPrefs,
-    private val neuralTts: MeloTtsEngine,
-    private val neuralModels: MeloTtsModelManager,
+    private val neuralTts: OfflineVoiceTtsEngine,
+    private val meloModels: MeloTtsModelManager,
     private val neuralPrefs: MeloTtsPreferences,
+    private val voicePreview: TtsVoicePreviewPlayer,
     @ApplicationContext private val context: Context,
 ) {
     private val _playing = MutableStateFlow(false)
@@ -90,7 +100,10 @@ class TtsController @Inject constructor(
     private val _volume = MutableStateFlow(1.0f)
     val volume: StateFlow<Float> = _volume
     val useNeural: StateFlow<Boolean> = neuralPrefs.enabled
-    val neuralState: StateFlow<MeloTtsState> = neuralTts.state
+    val selectedNeuralModel: StateFlow<OfflineTtsModel> = neuralPrefs.selected
+    val neuralSpeakers: StateFlow<Map<OfflineTtsModel, Int>> = neuralPrefs.speakers
+    val sentencePauseMs: StateFlow<Int> = neuralPrefs.sentencePauseMs
+    val neuralState: StateFlow<MeloTtsState> = meloModels.state
 
     private var localTts: TextToSpeech? = null
     private var neuralJob: Job? = null
@@ -117,27 +130,57 @@ class TtsController @Inject constructor(
         internalScope.launch(Dispatchers.IO) { readerPrefs.saveTtsParams(_rate.value, _pitch.value, _volume.value) }
     }
 
+    fun applyTtsState(state: TtsState) {
+        setParams(state.rate, state.pitch, state.volume)
+        selectNeuralModel(state.engine)
+        setNeuralSpeaker(
+            state.engine,
+            state.speakers[state.engine]
+                ?: OfflineTtsVoices.defaults.getValue(state.engine),
+        )
+        setSentencePauseMs(state.sentencePauseMs)
+    }
+
     fun setHighlight(on: Boolean) { _highlight.value = on; uiPrefs.edit().putBoolean("highlight", on).apply() }
     fun setFollow(on: Boolean) { _follow.value = on; uiPrefs.edit().putBoolean("follow", on).apply() }
 
     fun setUseNeural(on: Boolean) {
-        val enabled = on && neuralTts.isReady()
+        val enabled = on && neuralTts.isReady(neuralPrefs.selected.value)
         neuralPrefs.setEnabled(enabled)
         if (!enabled) {
             stopNeural()
         }
     }
 
-    fun downloadNeuralVoice() = neuralModels.download()
+    fun selectNeuralModel(model: OfflineTtsModel) {
+        if (!neuralTts.isReady(model)) return
+        if (neuralPrefs.selected.value != model) {
+            stopNeural()
+            neuralPrefs.select(model)
+        }
+    }
+
+    fun setNeuralSpeaker(model: OfflineTtsModel, speakerId: Int) {
+        neuralPrefs.setSpeaker(model, speakerId)
+    }
+
+    fun setSentencePauseMs(value: Int) = neuralPrefs.setSentencePauseMs(value)
+
+    fun previewTtsVoice(model: OfflineTtsModel, speakerId: Int) {
+        stop()
+        voicePreview.preview(model, speakerId)
+    }
+
+    fun downloadNeuralVoice() = meloModels.download()
 
     fun deleteNeuralVoice() {
         stopNeural()
         setUseNeural(false)
-        neuralTts.close()
-        neuralModels.delete()
+        neuralTts.closeAsync()
+        meloModels.delete()
     }
 
-    fun refreshNeuralVoice() = neuralModels.refresh()
+    fun refreshNeuralVoice() = meloModels.refresh()
 
     fun setActivity(activity: android.app.Activity) {
         activityRef = WeakReference(activity)
@@ -256,9 +299,10 @@ class TtsController @Inject constructor(
     /** 离开阅读页：停止朗读并释放引擎（同时清掉当前句、进度，避免下一本书看到旧状态） */
     fun release() {
         stop()
+        voicePreview.stop()
         localTts?.shutdown()
         localTts = null
-        neuralTts.close()
+        neuralTts.closeAsync()
     }
 
     private fun startLocal(list: List<String>, from: Int) {
@@ -273,7 +317,7 @@ class TtsController @Inject constructor(
         localTts?.stop()
         localTts?.shutdown()
         localTts = null
-        if (neuralPrefs.enabled.value && neuralTts.isReady()) {
+        if (neuralPrefs.enabled.value && neuralTts.isReady(neuralPrefs.selected.value)) {
             startNeural(list, from, gen)
             return
         }
@@ -312,47 +356,105 @@ class TtsController @Inject constructor(
         _playing.value = true
         _loading.value = true
         neuralJob = internalScope.launch(Dispatchers.IO) {
+            val model = neuralPrefs.selected.value
+            val speakerId = neuralPrefs.speakers.value[model]
+                ?: OfflineTtsVoices.defaults.getValue(model)
+            val pauseMs = neuralPrefs.sentencePauseMs.value
+            val lanes = neuralTts.synthesisLanes(model)
+            android.util.Log.i(
+                "TtsController",
+                "startNeural model=${model.key} lanes=$lanes chunks=${list.size} from=$from",
+            )
             try {
-                for (idx in from until list.size) {
-                    if (gen != ttsGeneration) return@launch
-                    chunkIndex = idx
-                    _loading.value = false
-                    onChunkStart(idx, gen)
-                    val audio = neuralTts.generate(list[idx], _rate.value)
-                    if (gen != ttsGeneration) return@launch
-                    if (audio.samples.isEmpty()) continue
-                    val minBuffer = AudioTrack.getMinBufferSize(
-                        audio.sampleRate,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_FLOAT,
-                    ).coerceAtLeast(4096)
-                    val track = AudioTrack(
-                        AudioAttributes.Builder()
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .build(),
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .setSampleRate(audio.sampleRate)
-                            .build(),
-                        minBuffer,
-                        AudioTrack.MODE_STREAM,
-                        AudioManager.AUDIO_SESSION_ID_GENERATE,
-                    )
-                    neuralTrack = track
-                    track.setVolume(_volume.value)
-                    track.play()
-                    var offset = 0
-                    while (offset < audio.samples.size && gen == ttsGeneration) {
-                        val count = minOf(4096, audio.samples.size - offset)
-                        val written = track.write(audio.samples, offset, count, AudioTrack.WRITE_BLOCKING)
-                        if (written <= 0) break
-                        offset += written
+                coroutineScope {
+                    val audioQueue =
+                        Channel<Pair<Int, com.k2fsa.sherpa.onnx.GeneratedAudio>>(lanes)
+                    val producerFailure = AtomicReference<Throwable?>(null)
+                    val nextIndex = AtomicInteger(from)
+                    val producer = launch(Dispatchers.Default) {
+                        try {
+                            if (gen == ttsGeneration) {
+                                val first = nextIndex.getAndIncrement()
+                                if (first < list.size) {
+                                    val audio = neuralTts.generate(
+                                        list[first],
+                                        _rate.value,
+                                        model,
+                                        speakerId,
+                                    )
+                                    audioQueue.send(first to audio)
+                                }
+                            }
+                            if (lanes > 1) {
+                                coroutineScope {
+                                    repeat(lanes - 1) {
+                                        launch {
+                                            try {
+                                                while (
+                                                    gen == ttsGeneration &&
+                                                    producerFailure.get() == null
+                                                ) {
+                                                    val idx = nextIndex.getAndIncrement()
+                                                    if (idx >= list.size) break
+                                                    val audio = neuralTts.generate(
+                                                        list[idx],
+                                                        _rate.value,
+                                                        model,
+                                                        speakerId,
+                                                    )
+                                                    audioQueue.send(idx to audio)
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Throwable) {
+                                                producerFailure.compareAndSet(null, e)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                // 单路模型也必须继续生成第一句之后的全部段落。
+                                // 之前这里直接关闭队列，导致第一句播完就被误判为整章结束。
+                                while (
+                                    gen == ttsGeneration &&
+                                    producerFailure.get() == null
+                                ) {
+                                    val idx = nextIndex.getAndIncrement()
+                                    if (idx >= list.size) break
+                                    val audio = neuralTts.generate(
+                                        list[idx],
+                                        _rate.value,
+                                        model,
+                                        speakerId,
+                                    )
+                                    audioQueue.send(idx to audio)
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            producerFailure.compareAndSet(null, e)
+                        }
+                        audioQueue.close()
                     }
-                    runCatching { track.stop() }
-                    track.release()
-                    if (neuralTrack === track) neuralTrack = null
+                    try {
+                        val pending = TreeMap<Int, com.k2fsa.sherpa.onnx.GeneratedAudio>()
+                        var expected = from
+                        for ((idx, audio) in audioQueue) {
+                            if (gen != ttsGeneration) break
+                            pending[idx] = audio
+                            while (true) {
+                                val ready = pending.remove(expected) ?: break
+                                playNeuralAudio(expected, ready, gen, list, pauseMs)
+                                expected++
+                            }
+                        }
+                    } finally {
+                        audioQueue.cancel()
+                        producer.cancel()
+                    }
+                    producer.join()
+                    producerFailure.get()?.let { throw it }
                 }
                 if (gen == ttsGeneration) onSessionDone(gen)
             } catch (e: CancellationException) {
@@ -365,6 +467,59 @@ class TtsController @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun playNeuralAudio(
+        idx: Int,
+        audio: com.k2fsa.sherpa.onnx.GeneratedAudio,
+        gen: Long,
+        list: List<String>,
+        pauseMs: Int,
+    ) {
+        if (gen != ttsGeneration) return
+        chunkIndex = idx
+        _loading.value = false
+        onChunkStart(idx, gen)
+        if (audio.samples.isNotEmpty()) {
+            val minBuffer = AudioTrack.getMinBufferSize(
+                audio.sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_FLOAT,
+            ).coerceAtLeast(4096)
+            val track = AudioTrack(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build(),
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setSampleRate(audio.sampleRate)
+                    .build(),
+                minBuffer,
+                AudioTrack.MODE_STREAM,
+                AudioManager.AUDIO_SESSION_ID_GENERATE,
+            )
+            neuralTrack = track
+            track.setVolume(_volume.value)
+            track.play()
+            var offset = 0
+            while (offset < audio.samples.size && gen == ttsGeneration) {
+                val count = minOf(4096, audio.samples.size - offset)
+                val written = track.write(
+                    audio.samples,
+                    offset,
+                    count,
+                    AudioTrack.WRITE_BLOCKING,
+                )
+                if (written <= 0) break
+                offset += written
+            }
+            runCatching { track.stop() }
+            track.release()
+            if (neuralTrack === track) neuralTrack = null
+        }
+        if (idx < list.lastIndex && pauseMs > 0) delay(pauseMs.toLong())
     }
 
     private fun stopNeural() {
@@ -440,10 +595,21 @@ class TtsController @Inject constructor(
 
     /** 按句子切成小段（每段不超过系统上限），这样可以暂停后从当前一段接着读 */
     private fun splitChunks(text: String): List<String> {
-        val max = TextToSpeech.getMaxSpeechInputLength().coerceIn(200, 3800).coerceAtMost(600)
+        val selected = neuralPrefs.selected.value
+        val max = if (neuralPrefs.enabled.value && selected.isQwenTts()) {
+            // Qwen 每块单独自回归生成：控制在十几秒内，首块更快出声，
+            // 后续由 4 路并发提前准备。
+            160
+        } else {
+            TextToSpeech.getMaxSpeechInputLength().coerceIn(200, 3800).coerceAtMost(600)
+        }
         return TtsChunks.split(text, max)
     }
 }
+
+private fun OfflineTtsModel.isQwenTts(): Boolean =
+    this == OfflineTtsModel.QWEN3_06B_Q8 ||
+        this == OfflineTtsModel.QWEN3_17B_Q4
 
 /** 朗读分段（纯 Kotlin，可单元测试）：按句末标点切，过长的句子再按长度切 */
 object TtsChunks {

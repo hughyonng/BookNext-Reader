@@ -59,7 +59,29 @@ fun ReaderScreen(
     val ttsVolume by viewModel.ttsVolume.collectAsState()
     val ttsNeuralState by viewModel.ttsNeuralState.collectAsState()
     val ttsUseNeural by viewModel.ttsUseNeural.collectAsState()
-    val ttsState = remember(ttsRate, ttsPitch, ttsVolume) { TtsState(ttsRate, ttsPitch, ttsVolume) }
+    val ttsSelectedModel by viewModel.ttsSelectedModel.collectAsState()
+    val ttsSpeakers by viewModel.ttsSpeakers.collectAsState()
+    val ttsSentencePauseMs by viewModel.ttsSentencePauseMs.collectAsState()
+    val ttsState = remember(
+        ttsRate,
+        ttsPitch,
+        ttsVolume,
+        ttsSelectedModel,
+        ttsSpeakers,
+        ttsSentencePauseMs,
+    ) {
+        TtsState(
+            ttsRate,
+            ttsPitch,
+            ttsVolume,
+            ttsSelectedModel,
+            ttsSpeakers,
+            ttsSentencePauseMs,
+            previewVoice = { speakerId ->
+                viewModel.previewTtsVoice(ttsSelectedModel, speakerId)
+            },
+        )
+    }
     val ttsPaused by viewModel.ttsPaused.collectAsState()
     val ttsFromHere by viewModel.ttsFromHere.collectAsState()
     val ttsCurrent by viewModel.ttsCurrent.collectAsState()

@@ -1,5 +1,6 @@
 package com.booknext.app.ui.settings
 
+import android.net.Uri
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -57,6 +58,17 @@ import com.booknext.app.ui.reader.openUrl
 import com.booknext.app.voice.MeloTtsModelManager
 import com.booknext.app.voice.MeloTtsPreferences
 import com.booknext.app.voice.MeloTtsState
+import com.booknext.app.voice.OfflineAsrModel
+import com.booknext.app.voice.OfflineAsrPreferences
+import com.booknext.app.voice.OfflineTtsModel
+import com.booknext.app.voice.SenseVoiceModelManager
+import com.booknext.app.voice.SenseVoiceModelState
+import com.booknext.app.voice.SenseVoiceRecognizer
+import com.booknext.app.voice.FireRedAsrRecognizer
+import com.booknext.app.voice.TtsVoicePreviewPlayer
+import com.booknext.app.voice.VoiceModelDownloadManager
+import com.booknext.app.voice.VoiceModelDownloadState
+import com.booknext.app.voice.VoiceModelId
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +86,12 @@ class AiAssistantViewModel @Inject constructor(
     private val vectorStore: VectorModelStore,
     private val neuralTtsModels: MeloTtsModelManager,
     private val neuralTtsPrefs: MeloTtsPreferences,
+    private val asrPrefs: OfflineAsrPreferences,
+    private val senseVoiceModels: SenseVoiceModelManager,
+    private val senseVoiceRecognizer: SenseVoiceRecognizer,
+    private val fireRedAsrRecognizer: FireRedAsrRecognizer,
+    private val voiceModelDownloads: VoiceModelDownloadManager,
+    private val ttsVoicePreview: TtsVoicePreviewPlayer,
 ) : ViewModel() {
     val config: StateFlow<AiConfig> = settings.config
     /** 解读面板里的指令（内置 + 自建） */
@@ -113,6 +131,12 @@ class AiAssistantViewModel @Inject constructor(
     val vectorModels: List<VectorModelOption> = VectorModels.ALL
     val neuralTtsState: StateFlow<MeloTtsState> = neuralTtsModels.state
     val ttsUseNeural: StateFlow<Boolean> = neuralTtsPrefs.enabled
+    val selectedTtsModel: StateFlow<OfflineTtsModel> = neuralTtsPrefs.selected
+    val ttsSpeakers: StateFlow<Map<OfflineTtsModel, Int>> = neuralTtsPrefs.speakers
+    val selectedAsrModel: StateFlow<OfflineAsrModel> = asrPrefs.selected
+    val senseVoiceState: StateFlow<SenseVoiceModelState> = senseVoiceModels.state
+    val voiceModelStates: StateFlow<Map<VoiceModelId, VoiceModelDownloadState>> =
+        voiceModelDownloads.states
 
     fun downloadNeuralTts() = neuralTtsModels.download()
     fun deleteNeuralTts() {
@@ -120,9 +144,65 @@ class AiAssistantViewModel @Inject constructor(
         neuralTtsModels.delete()
     }
     fun setTtsUseNeural(value: Boolean) {
-        val enabled = value && neuralTtsModels.isReady()
+        val enabled = value && when (neuralTtsPrefs.selected.value) {
+            OfflineTtsModel.MELO -> neuralTtsModels.isReady()
+            OfflineTtsModel.AISHELL3 ->
+                voiceModelDownloads.isReady(VoiceModelId.AISHELL3_TTS)
+            OfflineTtsModel.KOKORO ->
+                voiceModelDownloads.isReady(VoiceModelId.KOKORO_TTS)
+            OfflineTtsModel.QWEN3_06B_Q8 ->
+                voiceModelDownloads.isReady(VoiceModelId.QWEN3_TTS_06B_Q8)
+            OfflineTtsModel.QWEN3_17B_Q4 ->
+                voiceModelDownloads.isReady(VoiceModelId.QWEN3_TTS_17B_Q4)
+        }
         neuralTtsPrefs.setEnabled(enabled)
     }
+    fun selectTtsModel(model: OfflineTtsModel) {
+        val ready = when (model) {
+            OfflineTtsModel.MELO -> neuralTtsModels.isReady()
+            OfflineTtsModel.AISHELL3 ->
+                voiceModelDownloads.isReady(VoiceModelId.AISHELL3_TTS)
+            OfflineTtsModel.KOKORO ->
+                voiceModelDownloads.isReady(VoiceModelId.KOKORO_TTS)
+            OfflineTtsModel.QWEN3_06B_Q8 ->
+                voiceModelDownloads.isReady(VoiceModelId.QWEN3_TTS_06B_Q8)
+            OfflineTtsModel.QWEN3_17B_Q4 ->
+                voiceModelDownloads.isReady(VoiceModelId.QWEN3_TTS_17B_Q4)
+        }
+        if (ready) neuralTtsPrefs.select(model)
+    }
+    fun selectTtsSpeaker(model: OfflineTtsModel, speakerId: Int) =
+        neuralTtsPrefs.setSpeaker(model, speakerId)
+    fun previewTtsVoice(model: OfflineTtsModel, speakerId: Int) =
+        ttsVoicePreview.preview(model, speakerId)
+    fun downloadSenseVoice() = senseVoiceModels.download()
+    fun deleteSenseVoice() {
+        senseVoiceRecognizer.close()
+        senseVoiceModels.delete()
+    }
+    fun downloadVoiceModel(id: VoiceModelId) = voiceModelDownloads.download(id)
+    fun selectAsrModel(model: OfflineAsrModel) {
+        asrPrefs.select(model)
+    }
+    fun deleteVoiceModel(id: VoiceModelId) {
+        if (id == VoiceModelId.FIRERED_ASR) {
+            fireRedAsrRecognizer.close()
+        }
+        val selected = neuralTtsPrefs.selected.value
+        if (
+            (id == VoiceModelId.AISHELL3_TTS && selected == OfflineTtsModel.AISHELL3) ||
+            (id == VoiceModelId.KOKORO_TTS && selected == OfflineTtsModel.KOKORO) ||
+            (id == VoiceModelId.QWEN3_TTS_06B_Q8 &&
+                selected == OfflineTtsModel.QWEN3_06B_Q8) ||
+            (id == VoiceModelId.QWEN3_TTS_17B_Q4 &&
+                selected == OfflineTtsModel.QWEN3_17B_Q4)
+        ) {
+            neuralTtsPrefs.setEnabled(false)
+        }
+        voiceModelDownloads.delete(id)
+    }
+    fun importKokoroArchive(uri: Uri) =
+        voiceModelDownloads.importArchive(VoiceModelId.KOKORO_TTS, uri)
 
     fun keyOf(p: AiProvider): String = settings.key(p.id)
 
@@ -233,6 +313,11 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
     val knowledgeBuildMode by vm.knowledgeBuildMode.collectAsState()
     val neuralTtsState by vm.neuralTtsState.collectAsState()
     val ttsUseNeural by vm.ttsUseNeural.collectAsState()
+    val selectedTtsModel by vm.selectedTtsModel.collectAsState()
+    val ttsSpeakers by vm.ttsSpeakers.collectAsState()
+    val selectedAsrModel by vm.selectedAsrModel.collectAsState()
+    val senseVoiceState by vm.senseVoiceState.collectAsState()
+    val voiceModelStates by vm.voiceModelStates.collectAsState()
     // 正在编辑的指令：null = 没在编辑；id 为 null = 新建
     var editing by remember { mutableStateOf<Pair<String?, Pair<String, String>>?>(null) }
     val ctx = LocalContext.current
@@ -511,9 +596,23 @@ fun AiAssistantScreen(onBack: () -> Unit, vm: AiAssistantViewModel = hiltViewMod
                     NeuralVoiceSection(
                         state = neuralTtsState,
                         useNeural = ttsUseNeural,
+                        selectedTtsModel = selectedTtsModel,
+                        selectedAsrModel = selectedAsrModel,
+                        ttsSpeakers = ttsSpeakers,
                         onDownload = vm::downloadNeuralTts,
                         onDelete = vm::deleteNeuralTts,
                         onUseNeural = vm::setTtsUseNeural,
+                        onSelectTtsModel = vm::selectTtsModel,
+                        onSelectTtsSpeaker = vm::selectTtsSpeaker,
+                        onPreviewTtsVoice = vm::previewTtsVoice,
+                        onSelectAsrModel = vm::selectAsrModel,
+                        senseVoiceState = senseVoiceState,
+                        onDownloadSenseVoice = vm::downloadSenseVoice,
+                        onDeleteSenseVoice = vm::deleteSenseVoice,
+                        voiceModelStates = voiceModelStates,
+                        onDownloadVoiceModel = vm::downloadVoiceModel,
+                        onDeleteVoiceModel = vm::deleteVoiceModel,
+                        onImportKokoroArchive = vm::importKokoroArchive,
                     )
                     Spacer(Modifier.height(24.dp))
                 }

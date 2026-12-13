@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.getOfflineTtsConfig
 import java.io.File
 import kotlin.math.abs
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -22,9 +23,13 @@ class Aishell3TtsSmokeTest {
     @Test
     fun chineseNumberTextProducesFiniteAudio() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dir = File(context.filesDir, "local_tts/aishell3")
+        val downloads = VoiceModelDownloadManager(context, OkHttpClient())
+        assumeTrue(
+            "AISHELL-3 is not installed",
+            downloads.isReady(VoiceModelId.AISHELL3_TTS),
+        )
+        val dir = downloads.root(VoiceModelId.AISHELL3_TTS)
         val model = File(dir, "vits-aishell3.int8.onnx")
-        assumeTrue("AISHELL-3 model is not installed", model.isFile)
         val config = getOfflineTtsConfig(
             modelDir = dir.absolutePath,
             modelName = model.name,

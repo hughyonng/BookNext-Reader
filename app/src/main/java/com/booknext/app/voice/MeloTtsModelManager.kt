@@ -3,6 +3,7 @@ package com.booknext.app.voice
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -92,50 +93,60 @@ class MeloTtsModelManager @Inject constructor(
                         completed += spec.size
                         return@forEach
                     }
-                    val builder = Request.Builder()
-                        .url(BASE_URL + spec.path)
-                        .header("User-Agent", "BookNext-Reader")
-                    if (existing > 0) builder.header("Range", "bytes=$existing-")
-                    val request = builder.build()
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            error("下载语音模型失败（HTTP ${response.code}）")
-                        }
-                        val body = response.body ?: error("下载语音模型失败：没有返回内容")
-                        if (existing > 0 && response.code == 206) {
-                            val rangeStart = response.header("Content-Range")
-                                ?.substringAfter("bytes ", "")
-                                ?.substringBefore("-")
-                                ?.toLongOrNull()
-                            if (rangeStart != existing) {
-                                part.delete()
-                                error("语音模型续传位置不正确")
-                            }
-                        }
-                        val append = existing > 0 && response.code == 206
-                        if (!append) part.delete()
-                        val start = if (append) existing else 0L
-                        body.byteStream().use { input ->
-                            val output = if (append) {
-                                java.io.FileOutputStream(part, true).buffered()
-                            } else {
-                                part.outputStream().buffered()
-                            }
-                            try {
-                                val buffer = ByteArray(64 * 1024)
-                                var fileDone = start
-                                while (true) {
-                                    val read = input.read(buffer)
-                                    if (read < 0) break
-                                    output.write(buffer, 0, read)
-                                    fileDone += read
-                                    _state.value = MeloTtsState.Downloading(completed + fileDone, total)
+                    var downloaded = false
+                    var lastError: Throwable? = null
+                    for (url in modelUrlCandidates(BASE_URL + spec.path)) {
+                        try {
+                            val builder = Request.Builder()
+                                .url(url)
+                                .header("User-Agent", "BookNext-Reader")
+                            if (existing > 0) builder.header("Range", "bytes=$existing-")
+                            client.newCall(builder.build()).execute().use { response ->
+                                if (!response.isSuccessful) {
+                                    error("下载语音模型失败（HTTP ${response.code}）")
                                 }
-                            } finally {
-                                output.close()
+                                val body = response.body ?: error("下载语音模型失败：没有返回内容")
+                                if (existing > 0 && response.code == 206) {
+                                    val rangeStart = response.header("Content-Range")
+                                        ?.substringAfter("bytes ", "")
+                                        ?.substringBefore("-")
+                                        ?.toLongOrNull()
+                                    if (rangeStart != existing) {
+                                        part.delete()
+                                        error("语音模型续传位置不正确")
+                                    }
+                                }
+                                val append = existing > 0 && response.code == 206
+                                if (!append) part.delete()
+                                val start = if (append) existing else 0L
+                                body.byteStream().use { input ->
+                                    val output = if (append) {
+                                        java.io.FileOutputStream(part, true).buffered()
+                                    } else {
+                                        part.outputStream().buffered()
+                                    }
+                                    try {
+                                        val buffer = ByteArray(64 * 1024)
+                                        var fileDone = start
+                                        while (true) {
+                                            val read = input.read(buffer)
+                                            if (read < 0) break
+                                            output.write(buffer, 0, read)
+                                            fileDone += read
+                                            _state.value = MeloTtsState.Downloading(completed + fileDone, total)
+                                        }
+                                    } finally {
+                                        output.close()
+                                    }
+                                }
                             }
+                            downloaded = true
+                            break
+                        } catch (e: IOException) {
+                            lastError = e
                         }
                     }
+                    if (!downloaded) throw IOException("网络连接失败或超时，请稍后重试", lastError)
                     if (part.length() != spec.size) {
                         part.delete()
                         error("下载的 ${spec.path} 大小不正确")

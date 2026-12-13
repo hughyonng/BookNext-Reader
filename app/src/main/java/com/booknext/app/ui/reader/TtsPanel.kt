@@ -19,12 +19,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.booknext.app.voice.MeloTtsState
+import com.booknext.app.voice.OfflineTtsModel
+import com.booknext.app.voice.OfflineTtsVoices
+import com.booknext.app.voice.displayName
+import com.booknext.app.ui.common.TtsVoicePickerDialog
 
 /** 朗读参数（只用手机系统自带的朗读引擎，不联网） */
 data class TtsState(
     val rate: Float = 1.0f,   // 语速 0.5～2.0
     val pitch: Float = 1.0f,  // 音调 0.5～2.0
     val volume: Float = 1.0f, // 音量 0～1
+    val engine: OfflineTtsModel = OfflineTtsModel.MELO,
+    val speakers: Map<OfflineTtsModel, Int> = OfflineTtsVoices.defaults,
+    val sentencePauseMs: Int = 180,
+    val previewVoice: (Int) -> Unit = {},
 )
 
 @Composable
@@ -142,6 +150,11 @@ fun TtsSettingsDialog(
     onDeleteVoice: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var engineMenuOpen by remember { mutableStateOf(false) }
+    var showTonePicker by remember { mutableStateOf(false) }
+    val selectedModel = ttsState.engine
+    val speakerId = ttsState.speakers[selectedModel]
+        ?: OfflineTtsVoices.defaults.getValue(selectedModel)
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(12.dp),
@@ -157,57 +170,77 @@ fun TtsSettingsDialog(
             ) {
                 Text("朗读设置", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "使用手机系统自带的朗读引擎，不联网。想换声音、下载更好的语音包，到系统的「文字转语音」设置里更换引擎。",
+                    "默认使用手机系统朗读；启用离线模型后，会优先使用所选模型。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedButton(onClick = onOpenTtsSettings, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("打开系统朗读设置")
+                    Text("打开朗读设置")
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Text("离线神经语音", style = MaterialTheme.typography.titleSmall)
+                Box {
+                    OutlinedButton(
+                        onClick = { engineMenuOpen = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (useNeural) selectedModel.displayName() else "系统语音",
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "选择朗读模型")
+                    }
+                    DropdownMenu(
+                        expanded = engineMenuOpen,
+                        onDismissRequest = { engineMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("系统语音") },
+                            onClick = {
+                                engineMenuOpen = false
+                                onUseNeural(false)
+                            },
+                        )
+                        OfflineTtsModel.entries.forEach { model ->
+                            DropdownMenuItem(
+                                text = { Text("${model.displayName()} · ${model.kind()}") },
+                                onClick = {
+                                    engineMenuOpen = false
+                                    onTtsStateChange(ttsState.copy(engine = model))
+                                    onUseNeural(true)
+                                },
+                            )
+                        }
+                    }
+                }
                 Text(
-                    "MeloTTS 中文/英文离线语音，INT8 模型约 61 MB，MIT 许可。下载后不再依赖网络。",
+                    selectedModel.note(),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    "当前真机生成速度约为播放耗时的 1.2 倍，长篇朗读可能停顿；系统朗读仍是默认保底。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                when (neuralState) {
-                    MeloTtsState.NotDownloaded -> {
-                        OutlinedButton(onClick = onDownloadVoice, modifier = Modifier.fillMaxWidth()) {
-                            Text("下载 MeloTTS 离线语音")
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "音色：${OfflineTtsVoices.label(selectedModel, speakerId)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (OfflineTtsVoices.options(selectedModel).size > 1) {
+                        TextButton(onClick = { showTonePicker = true }) { Text("选择音色") }
                     }
-                    is MeloTtsState.Downloading -> {
-                        val fraction = if (neuralState.total <= 0) 0f else {
-                            neuralState.downloaded.toFloat() / neuralState.total
-                        }
-                        LinearProgressIndicator(
-                            progress = { fraction.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            "正在下载 ${(fraction * 100).toInt()}%",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    MeloTtsState.Ready -> {
-                        SwitchRow("使用 MeloTTS 离线语音", useNeural, onUseNeural)
-                        TextButton(onClick = onDeleteVoice) { Text("删除离线语音模型") }
-                    }
-                    is MeloTtsState.Failed -> {
-                        Text(neuralState.message, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                        OutlinedButton(onClick = onDownloadVoice, modifier = Modifier.fillMaxWidth()) {
-                            Text("重新下载")
-                        }
-                    }
+                }
+                SwitchRow("启用 ${selectedModel.displayName()} 离线朗读", useNeural, onUseNeural)
+                ParamRow(
+                    "句间停顿",
+                    ttsState.sentencePauseMs / 1000f,
+                    0f..1.2f,
+                    "%.2f 秒".format(ttsState.sentencePauseMs / 1000f),
+                ) {
+                    onTtsStateChange(ttsState.copy(sentencePauseMs = (it * 1000).toInt()))
                 }
                 Spacer(Modifier.height(6.dp))
                 TtsParamSliders(ttsState, onTtsStateChange)
@@ -218,4 +251,33 @@ fun TtsSettingsDialog(
             }
         }
     }
+    if (showTonePicker) {
+        TtsVoicePickerDialog(
+            model = selectedModel,
+            selectedSpeakerId = speakerId,
+            onSelect = {
+                onTtsStateChange(
+                    ttsState.copy(speakers = ttsState.speakers + (selectedModel to it)),
+                )
+            },
+            onPreview = ttsState.previewVoice,
+            onDismiss = { showTonePicker = false },
+        )
+    }
+}
+
+private fun OfflineTtsModel.note(): String = when (this) {
+    OfflineTtsModel.MELO -> "中英数字混读；长篇连续朗读可能停顿。"
+    OfflineTtsModel.AISHELL3 -> "8 kHz 轻量纯中文，英文会跳过。"
+    OfflineTtsModel.KOKORO -> "24 kHz 多音色，中英双语，叙事感更好。"
+    OfflineTtsModel.QWEN3_06B_Q8 -> "24 kHz 高质量多音色；适合段落朗读，长篇连续听书仍较慢。"
+    OfflineTtsModel.QWEN3_17B_Q4 -> "24 kHz 质量优先档；适合短段试听，速度、发热和内存占用较高。"
+}
+
+private fun OfflineTtsModel.kind(): String = when (this) {
+    OfflineTtsModel.MELO -> "单女声"
+    OfflineTtsModel.AISHELL3 -> "174 个声线"
+    OfflineTtsModel.KOKORO -> "多音色"
+    OfflineTtsModel.QWEN3_06B_Q8 -> "0.6B 高质量"
+    OfflineTtsModel.QWEN3_17B_Q4 -> "1.7B 质量优先"
 }

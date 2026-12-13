@@ -436,8 +436,13 @@ class ReaderViewModel @Inject constructor(
     val ttsVolume: StateFlow<Float> get() = ttsController.volume
     val ttsNeuralState get() = ttsController.neuralState
     val ttsUseNeural get() = ttsController.useNeural
-    fun setTtsState(s: TtsState) = ttsController.setParams(s.rate, s.pitch, s.volume)
+    val ttsSelectedModel get() = ttsController.selectedNeuralModel
+    val ttsSpeakers get() = ttsController.neuralSpeakers
+    val ttsSentencePauseMs get() = ttsController.sentencePauseMs
+    fun setTtsState(s: TtsState) = ttsController.applyTtsState(s)
     fun setTtsUseNeural(on: Boolean) = ttsController.setUseNeural(on)
+    fun previewTtsVoice(model: com.booknext.app.voice.OfflineTtsModel, speakerId: Int) =
+        ttsController.previewTtsVoice(model, speakerId)
     fun downloadTtsVoice() = ttsController.downloadNeuralVoice()
     fun deleteTtsVoice() = ttsController.deleteNeuralVoice()
     fun openTtsSettings() = ttsController.openTtsSettings()

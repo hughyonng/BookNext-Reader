@@ -72,6 +72,8 @@ class KnowledgeV2Writer @Inject constructor(
         val chapterDraft: KnowledgeChapterDraft,
         val chapter: ChapterIdentityEntity,
         val evidenceId: String,
+        val charStart: Long,
+        val charEnd: Long,
     )
 
     private data class SearchIndexPayload(
@@ -362,6 +364,8 @@ class KnowledgeV2Writer @Inject constructor(
                     chapterDraft = chapterDraft,
                     chapter = chapter,
                     evidenceId = evidenceEntity.evidenceId,
+                    charStart = evidenceEntity.charStart,
+                    charEnd = evidenceEntity.charEnd,
                 )
             }
         }
@@ -588,8 +592,8 @@ class KnowledgeV2Writer @Inject constructor(
                 rawNameInChapter = value.name,
                 normalizedAlias = normalized,
                 roleInChapter = value.note,
-                charStart = value.charStart,
-                charEnd = value.charEnd,
+                charStart = ev.charStart,
+                charEnd = ev.charEnd,
                 evidenceId = ev.evidenceId,
                 status = EntityMentionStatus.RESOLVED.name,
                 confidence = value.confidence,
@@ -667,12 +671,7 @@ class KnowledgeV2Writer @Inject constructor(
             ?.let(ChapterIdentityPlanner::sha256)
             ?: fallbackHash
         if (proposedStart != null && proposedEnd != null) {
-            val inRange = proposedStart >= 0 &&
-                proposedEnd > proposedStart &&
-                (sourceText == null || proposedEnd <= sourceText.length)
-            val matchesSource = sourceText == null ||
-                sourceText.substring(proposedStart.toInt(), proposedEnd.toInt()) == quote
-            if (inRange && matchesSource) {
+            if (proposedSpanMatches(sourceText, proposedStart, proposedEnd, quote)) {
                 return ResolvedEvidenceOffset(
                     start = proposedStart,
                     end = proposedEnd,
@@ -709,6 +708,26 @@ class KnowledgeV2Writer @Inject constructor(
             basis = KnowledgeEvidenceOffsetBasis.UNKNOWN,
             source = KnowledgeEvidenceOffsetSource.UNRESOLVED,
         )
+    }
+
+    internal companion object {
+        internal fun proposedSpanMatches(
+            sourceText: String?,
+            proposedStart: Long,
+            proposedEnd: Long,
+            quote: String,
+        ): Boolean {
+            if (proposedStart < 0 || proposedEnd <= proposedStart) return false
+            if (sourceText == null) return true
+            if (
+                proposedStart > Int.MAX_VALUE ||
+                proposedEnd > Int.MAX_VALUE ||
+                proposedEnd > sourceText.length
+            ) {
+                return false
+            }
+            return sourceText.substring(proposedStart.toInt(), proposedEnd.toInt()) == quote
+        }
     }
 
     private fun itemAttributes(
@@ -823,8 +842,8 @@ class KnowledgeV2Writer @Inject constructor(
                     rawNameInChapter = chosen.decision.item.name,
                     normalizedAlias = normalized,
                     roleInChapter = chosen.decision.item.note,
-                    charStart = chosen.decision.item.charStart,
-                    charEnd = chosen.decision.item.charEnd,
+                    charStart = chosen.charStart,
+                    charEnd = chosen.charEnd,
                     evidenceId = chosen.evidenceId,
                     status = EntityMentionStatus.FILTERED_QUALITY.name,
                     confidence = chosen.decision.item.confidence,

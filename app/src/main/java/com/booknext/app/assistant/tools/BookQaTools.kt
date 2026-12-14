@@ -35,7 +35,7 @@ class BookQaTools @Inject constructor(
     val definitions: List<AppToolDefinition> = listOf(
         AppToolDefinition(
             name = "book.ask",
-            description = "只使用这本书已保存的知识库和阅读进度回答问题，不重新解析整本书。",
+            description = "优先使用这本书已保存的知识库和阅读进度；知识库不完整时允许当前模型补充，并在答案中区分“来自知识库”与“来自通用模型补充（非知识库）”。不重新解析整本书，也不伪造联网搜索。",
             parameters = listOf(
                 ToolParameterSpec("bookId", ToolValueType.STRING, required = true, description = "本地书 ID"),
                 ToolParameterSpec("question", ToolValueType.STRING, required = true, description = "要问这本书的问题"),
@@ -56,19 +56,16 @@ class BookQaTools @Inject constructor(
         val book = books.getById(bookId)
             ?: throw AppToolException("BOOK_NOT_FOUND", "找不到 bookId=$bookId 对应的书")
         val status = knowledgeStatus.status(bookId)
-        if (status == null || status.doneChapters <= 0) {
-            throw AppToolException(
-                "KNOWLEDGE_NOT_READY",
-                "《${book.title}》还没有可用知识库。可以打开知识库详情页查看，但不会自动开始整理。",
-            )
-        }
         val guard = settings.spoilerGuardEnabled()
+        val chapterIdentities = identities.identitiesFor(bookId)
+        val totalChapters = status?.totalChapters?.takeIf { it > 0 }
+            ?: chapterIdentities.size.coerceAtLeast(1)
         val maxVisible = BackgroundReadingScope.maxVisibleChapterIndex(
             progressJson = book.progress,
             readingPercent = book.readingPercent,
             isFinished = book.isFinished,
-            totalChapters = status.totalChapters,
-            identities = identities.identitiesFor(bookId),
+            totalChapters = totalChapters,
+            identities = chapterIdentities,
             guardEnabled = guard,
         )
         if (guard && maxVisible < 0) {
@@ -129,6 +126,8 @@ class BookQaTools @Inject constructor(
                 "answer" to result.answer,
                 "scope" to result.scope,
                 "overviewInsufficient" to result.overviewInsufficient,
+                "knowledgeComplete" to result.knowledgeComplete,
+                "allowModelSupplement" to result.allowModelSupplement,
                 "citations" to result.citations.map {
                     mapOf(
                         "chapter" to it.chapter,

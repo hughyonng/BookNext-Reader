@@ -155,6 +155,42 @@ class AskBookUseCaseCharacterizationTest {
         assertTrue((events.single() as AskBookEvent.Failed).message.startsWith("NO_READ_PROGRESS"))
     }
 
+    @Test
+    fun incompleteKnowledgeAddsDeterministicSourceCaveatWhenModelOmitsLabels() = runBlocking {
+        val material = AskMaterial(
+            messages = listOf(ChatMessage("user", "后台知识材料")),
+            excerpts = emptyList(),
+            overviewInsufficient = false,
+            scope = "后台知识库 · 17/54 章 · 允许模型补充",
+            knowledgeComplete = false,
+            allowModelSupplement = true,
+        )
+        val generator = FakeGenerator(listOf("《天龙八部》主要写北宋时期江湖恩怨。"))
+        val useCase = AskBookUseCase(
+            FakeMaterialSource(),
+            FakeBackgroundSource(material),
+            AiCache(FakeCacheDao()),
+            AiAccessGate(),
+        )
+
+        val events = mutableListOf<AskBookEvent>()
+        useCase.execute(
+            request(generator).copy(
+                mode = AskBookMode.BACKGROUND_KNOWLEDGE,
+                snapshot = null,
+                maxVisibleChapterIndex = 0,
+                source = AiSource.CLOUD,
+            ),
+        ).collect(events::add)
+
+        val result = (events.last() as AskBookEvent.Completed).result
+        assertFalse(result.knowledgeComplete)
+        assertTrue(result.allowModelSupplement)
+        assertTrue(result.answer.contains("【来源说明】"))
+        assertTrue(result.answer.contains("在线模型知识"))
+        assertTrue(result.answer.contains("没有进行实时网页搜索"))
+    }
+
     private fun request(
         generator: TextGenerator,
         question: String = "问题",

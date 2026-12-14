@@ -416,6 +416,26 @@ class ReadPromptsTest {
         assertTrue(open[0].content.contains("再给出一般性的说明，并标明那是书外的常识"))
     }
 
+    @Test fun askBookMessagesAllowsClearlyLabeledModelSupplementWhenKnowledgeIncomplete() {
+        val messages = ReadPrompts.askBookMessages(
+            title = "天龙八部",
+            author = "金庸",
+            question = "这本书讲了什么故事",
+            excerpts = emptyList(),
+            history = emptyList(),
+            spoilerGuard = true,
+            knowledgeCoverageNote = "知识库已完成 17/54 章，本次没有检索到可用知识库证据",
+            allowModelSupplement = true,
+        )
+        val system = messages.first().content
+
+        assertTrue(system.contains("【来自知识库】"))
+        assertTrue(system.contains("【来自通用模型补充（非知识库）】"))
+        assertTrue(system.contains("不代表已经实时联网搜索"))
+        assertTrue(system.contains("不得声称已经搜索网页"))
+        assertFalse(system.contains("禁止用书外知识"))
+    }
+
     @Test fun toolMessagesIncludeMaterial() {
         val ps = BookCorpus.split(listOf(BookChapter(0, "第一回", "林黛玉进贾府。")))
         for (t in ReadPrompts.Tool.entries) {

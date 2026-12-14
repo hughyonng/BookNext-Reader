@@ -45,6 +45,8 @@ data class AskBookResult(
     val fromCache: Boolean = false,
     val overviewInsufficient: Boolean = false,
     val engine: String = "",
+    val knowledgeComplete: Boolean = true,
+    val allowModelSupplement: Boolean = false,
 )
 
 sealed interface AskBookEvent {
@@ -67,6 +69,8 @@ data class AskMaterial(
     val overviewInsufficient: Boolean,
     val knowledgeCites: List<KnowledgeCite> = emptyList(),
     val scope: String = "",
+    val knowledgeComplete: Boolean = true,
+    val allowModelSupplement: Boolean = false,
 )
 
 data class ToolMaterial(

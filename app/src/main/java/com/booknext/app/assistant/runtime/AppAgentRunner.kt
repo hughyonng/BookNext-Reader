@@ -81,13 +81,18 @@ class AppAgentRunner @Inject constructor(
         var lastError: String? = null
         var awaitingApproval = false
         var bookNavigationDispatched = false
+        var bookSupplementRequired = false
 
         val finished = withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
             repeat(MAX_STEPS) { step ->
                 val decision = protocol.decide(generator, tools, session, transcript, question)
                 when (decision) {
                     is AgentDecision.Final -> {
-                        emit(AppAgentEvent.Answer(decision.markdown))
+                        emit(
+                            AppAgentEvent.Answer(
+                                ensureBookProvenance(decision.markdown, bookSupplementRequired),
+                            ),
+                        )
                         return@withTimeoutOrNull true
                     }
                     is AgentDecision.Failure -> {
@@ -201,6 +206,12 @@ class AppAgentRunner @Inject constructor(
                             return@repeat
                         }
                         trust.markEgress(chatId, result.egressTier)
+                        if (
+                            decision.name == "book.ask" &&
+                            result.data["allowModelSupplement"] == true
+                        ) {
+                            bookSupplementRequired = true
+                        }
                         if (result.uiIntent is UiIntent.OpenBook) {
                             bookNavigationDispatched = true
                         }
@@ -337,6 +348,14 @@ class AppAgentRunner @Inject constructor(
             "user",
             "工具调用 $callId 未执行：$message。请只修正参数或返回最终回答。",
         )
+
+    private fun ensureBookProvenance(markdown: String, required: Boolean): String {
+        if (!required) return markdown
+        val hasKnowledge = markdown.contains("来自知识库")
+        val hasSupplement = markdown.contains("通用模型补充")
+        if (hasKnowledge && hasSupplement) return markdown
+        return "【来源说明】本次问题涉及未完整建立或未命中材料的知识库，回答可能包含当前模型补充，不能全部视为书内证据。\n\n$markdown"
+    }
 
     private companion object {
         const val MAX_STEPS = 5

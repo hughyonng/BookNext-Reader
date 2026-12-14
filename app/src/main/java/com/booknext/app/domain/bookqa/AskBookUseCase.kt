@@ -4,6 +4,7 @@ import com.booknext.app.ai.AiCache
 import com.booknext.app.ai.AiCacheKeys
 import com.booknext.app.ai.AiChunk
 import com.booknext.app.ai.AiCorpus
+import com.booknext.app.ai.AiSource
 import com.booknext.app.ai.CiteRef
 import com.booknext.app.ai.Passage
 import com.booknext.app.ai.PromptVersions
@@ -117,7 +118,8 @@ class AskBookUseCase @Inject constructor(
                 willGenerate = true,
             ),
         )
-        val answer = collectAnswer(request, material.messages) ?: return
+        val generated = collectAnswer(request, material.messages) ?: return
+        val answer = ensureProvenance(generated, material, request.source)
         emit(AskBookEvent.Completed(askResult(request, material, answer)))
     }
 
@@ -144,8 +146,9 @@ class AskBookUseCase @Inject constructor(
             return
         }
         emit(AskBookEvent.ContextReady(willGenerate = true))
-        val answer = collectAnswer(request, material.messages)
+        val generated = collectAnswer(request, material.messages)
             ?: return
+        val answer = ensureProvenance(generated, material, request.source)
         emit(AskBookEvent.Completed(askResult(request, material, answer)))
     }
 
@@ -268,6 +271,8 @@ class AskBookUseCase @Inject constructor(
                 scope = material.scope,
                 overviewInsufficient = material.overviewInsufficient,
                 engine = request.generator.label,
+                knowledgeComplete = material.knowledgeComplete,
+                allowModelSupplement = material.allowModelSupplement,
             )
         }
 
@@ -306,6 +311,25 @@ class AskBookUseCase @Inject constructor(
                 passage.title,
                 passage.text.take(80),
             )
+
+        fun ensureProvenance(
+            answer: String,
+            material: AskMaterial,
+            source: AiSource,
+        ): String {
+            if (!material.allowModelSupplement) return answer
+            val hasKnowledgeSection = answer.contains("来自知识库")
+            val hasSupplementSection = answer.contains("通用模型补充")
+            if (hasKnowledgeSection && hasSupplementSection) return answer
+            val modelLabel = if (source == AiSource.CLOUD) "在线模型" else "本地模型"
+            return buildString {
+                append("【来源说明】当前知识库未完整覆盖本书，或本次没有检索到足够材料。")
+                append("下面的回答没有同时给出“【来自知识库】”和“【来自通用模型补充（非知识库）】”")
+                append("两段来源标注，可能混合了${modelLabel}知识，不能全部视为书内证据；")
+                append("这里也没有进行实时网页搜索。\n\n")
+                append(answer)
+            }
+        }
     }
 }
 

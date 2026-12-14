@@ -192,6 +192,35 @@ class AppAgentRunnerTest {
     }
 
     @Test
+    fun incompleteBookKnowledgeCannotLoseSourceWarningInFinalAnswer() = runBlocking {
+        val tool = AppToolDefinition(
+            name = "book.ask",
+            description = "ask",
+            parameters = emptyList(),
+            risk = ToolRisk.READ_ONLY,
+            egressTier = EgressTier.T2,
+        ) { _, _ ->
+            AppToolResult(
+                message = "《天龙八部》主要写北宋时期江湖恩怨。",
+                data = mapOf("allowModelSupplement" to true),
+                egressTier = EgressTier.T2,
+            )
+        }
+        val events = run(
+            decisions = listOf(
+                AgentDecision.ToolRequest("c1", "book.ask", emptyMap()),
+                AgentDecision.Final("《天龙八部》主要写北宋时期江湖恩怨。"),
+            ),
+            tools = listOf(tool),
+            question = "《天龙八部》讲了什么",
+        )
+
+        val answer = (events.last() as AppAgentEvent.Answer).markdown
+        assertTrue(answer.contains("【来源说明】"))
+        assertTrue(answer.contains("不能全部视为书内证据"))
+    }
+
+    @Test
     fun safeMutationWaitsForConfirmationThenExecutesAndOffersUndo() = runBlocking {
         var executed = 0
         var undone = 0

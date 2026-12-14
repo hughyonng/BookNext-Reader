@@ -40,13 +40,11 @@ class BackgroundBookMaterialProvider @Inject constructor(
         searchHint: String,
     ): AskMaterial {
         val status = knowledgeStatus.status(bookId)
-            ?: throw BackgroundKnowledgeUnavailableException("这本书还没有知识库记录")
-        if (status.doneChapters <= 0) {
-            throw BackgroundKnowledgeUnavailableException("这本书还没有可用知识")
-        }
-        val total = status.totalChapters.coerceAtLeast(1)
+        val total = status?.totalChapters?.takeIf { it > 0 } ?: 1
+        val done = status?.doneChapters?.coerceIn(0, total) ?: 0
+        val hasKnowledge = done > 0
         val maxChapter = if (guard) {
-            maxVisibleChapterIndex
+            maxVisibleChapterIndex.coerceAtMost(total - 1)
         } else {
             total - 1
         }
@@ -58,15 +56,23 @@ class BackgroundBookMaterialProvider @Inject constructor(
             maxVisibleChapterIndex = maxChapter,
             guardEnabled = guard,
         )
-        val snapshot = knowledgeRead.snapshot(scope)
-        val graphHits = knowledgeSearch.search(snapshot, searchHint, limit = 5)
-        val passageHits = passageSearch.searchKnowledgeOnly(
-            bookId = bookId,
-            query = searchHint,
-            maxVisibleChapterIndex = scope.maxVisibleChapterIndex,
-            limit = 5,
-        ).hits
-        val fallbackSummaries = if (graphHits.isEmpty()) {
+        val snapshot = if (hasKnowledge) knowledgeRead.snapshot(scope) else null
+        val graphHits = if (snapshot != null) {
+            knowledgeSearch.search(snapshot, searchHint, limit = 5)
+        } else {
+            emptyList()
+        }
+        val passageHits = if (hasKnowledge) {
+            passageSearch.searchKnowledgeOnly(
+                bookId = bookId,
+                query = searchHint,
+                maxVisibleChapterIndex = scope.maxVisibleChapterIndex,
+                limit = 5,
+            ).hits
+        } else {
+            emptyList()
+        }
+        val fallbackSummaries = if (snapshot != null && graphHits.isEmpty()) {
             snapshot.facts.asSequence()
                 .filter { it.factType == "SUMMARY" && it.objectText.isNotBlank() }
                 .sortedByDescending { it.chapterIndex }
@@ -108,15 +114,33 @@ class BackgroundBookMaterialProvider @Inject constructor(
                 )
             }
         }.distinctBy { it.id }
-        val coveredTo = (graphHits.maxOfOrNull { it.endChapter }
+        val coveredTo = graphHits.maxOfOrNull { it.endChapter }
             ?: passageHits.maxOfOrNull { it.chapterIndex }
-            ?: maxChapter) + 1
+            ?: fallbackSummaries.maxOfOrNull { it.chapterIndex }
+        val evidenceCount = graphHits.size + passageHits.size + fallbackSummaries.size
+        val answerCoverage = KnowledgeAnswerCoveragePolicy.evaluate(
+            doneChapters = done,
+            totalChapters = total,
+            retrievedEvidenceCount = evidenceCount,
+        )
         val coverageNote = buildString {
-            append("知识库已完成 ${status.doneChapters}/$total 章，")
-            append("本次只使用到第 ${maxChapter + 1} 章，")
-            append("检索证据覆盖到第 $coveredTo 章")
+            if (!hasKnowledge) {
+                append("这本书还没有可用知识库")
+            } else {
+                append("知识库已完成 $done/$total 章，")
+                append("本次只使用到第 ${maxChapter + 1} 章，")
+                if (coveredTo == null) {
+                    append("本次没有检索到可用知识库证据")
+                } else {
+                    append("检索证据覆盖到第 ${coveredTo + 1} 章")
+                }
+            }
+            if (answerCoverage.allowModelSupplement) {
+                append("；未覆盖部分允许用当前模型补充，必须标明非知识库")
+            }
         }
-        val displayScope = "后台知识库 · $coverageNote · passage命中 ${passageHits.size} 条"
+        val displayScope = "后台知识库 · $coverageNote · passage命中 ${passageHits.size} 条" +
+            if (answerCoverage.allowModelSupplement) " · 允许模型补充" else " · 仅知识库"
         return AskMaterial(
             messages = ReadPrompts.askBookMessages(
                 title = title,
@@ -127,11 +151,14 @@ class BackgroundBookMaterialProvider @Inject constructor(
                 spoilerGuard = guard,
                 knowledgeContext = knowledgeContext,
                 knowledgeCoverageNote = coverageNote,
+                allowModelSupplement = answerCoverage.allowModelSupplement,
             ),
             excerpts = excerpts,
             overviewInsufficient = false,
             knowledgeCites = knowledgeCites,
             scope = displayScope,
+            knowledgeComplete = answerCoverage.knowledgeComplete,
+            allowModelSupplement = answerCoverage.allowModelSupplement,
         )
     }
 

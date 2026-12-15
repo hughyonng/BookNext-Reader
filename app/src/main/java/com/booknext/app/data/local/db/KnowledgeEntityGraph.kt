@@ -234,6 +234,9 @@ interface KnowledgeEntityGraphDao {
     )
     suspend fun suspectedVisibleAt(bookId: String, maxVisibleChapter: Int): List<EntitySuspectedLinkEntity>
 
+    @Query("SELECT DISTINCT normalizedAlias FROM entity_suspected_links WHERE bookId=:bookId AND status IN ('pending','rejected')")
+    suspend fun blockedAliases(bookId: String): List<String>
+
     @Upsert
     suspend fun upsertEvidence(evidence: KnowledgeEvidenceEntity)
 
@@ -270,6 +273,9 @@ interface KnowledgeEntityGraphDao {
     @Query("SELECT * FROM entity_aliases WHERE bookId=:bookId ORDER BY normalizedAlias")
     suspend fun allAliases(bookId: String): List<EntityAliasEntity>
 
+    @Query("SELECT * FROM entity_suspected_links WHERE bookId=:bookId ORDER BY createdAt, id")
+    suspend fun allSuspectedLinks(bookId: String): List<EntitySuspectedLinkEntity>
+
     @Query("DELETE FROM chapter_entity_mentions WHERE bookId=:bookId")
     suspend fun clearMentions(bookId: String)
 
@@ -287,6 +293,27 @@ interface KnowledgeEntityGraphDao {
 
     @Query("DELETE FROM entity_aliases WHERE bookId=:bookId AND entityId LIKE 'legacy\\_%' ESCAPE '\\'")
     suspend fun clearLegacyAliases(bookId: String)
+
+    @Query("DELETE FROM entity_aliases WHERE bookId=:bookId AND id IN (:ids)")
+    suspend fun deleteAliasesByIds(bookId: String, ids: List<Long>)
+
+    @Query("DELETE FROM entity_aliases WHERE bookId=:bookId AND evidenceId LIKE 'alias_%'")
+    suspend fun clearExplicitBackfillAliases(bookId: String)
+
+    @Query("DELETE FROM knowledge_evidence WHERE bookId=:bookId AND evidenceId LIKE 'alias_%'")
+    suspend fun clearExplicitBackfillEvidence(bookId: String)
+
+    @Query(
+        "UPDATE entity_suspected_links SET status='confirmed', updatedAt=:now " +
+            "WHERE bookId=:bookId AND normalizedAlias=:normalizedAlias AND status='pending' " +
+            "AND (candidateEntityId=:entityId OR suggestedCanonicalEntityId=:entityId)",
+    )
+    suspend fun confirmPendingAliasLinks(
+        bookId: String,
+        normalizedAlias: String,
+        entityId: String,
+        now: Long,
+    )
 
     @Query(
         "DELETE FROM chapter_entity_mentions WHERE bookId=:bookId AND entityId IN (" +

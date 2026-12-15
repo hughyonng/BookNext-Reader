@@ -25,6 +25,9 @@ data class Passage(
     val start: Int,
     val text: String,
     val chapterLength: Int,
+    val stableChapterId: String = "",
+    val chapterHash: String = "",
+    val sourceId: String = "",
 ) {
     /** 在本章里的位置 0～1 */
     val progression: Double get() = if (chapterLength <= 0) 0.0 else (start.toDouble() / chapterLength).coerceIn(0.0, 1.0)
@@ -112,7 +115,7 @@ object BookCorpus {
      * 标题根本没带数字、或者是 TXT 小说按行数切块）才让调用方退回"数字减一"的旧算法兜底。
      */
     fun findChapterIndexByNumber(chapters: List<BookChapter>, number: Int): Int? =
-        chapters.firstOrNull { parseChapterTitleNumber(it.title) == number }?.index
+        ChapterNumbering.resolve(chapters).index(number)
 
     private val ENTITIES = mapOf(
         "&nbsp;" to " ", "&amp;" to "&", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&apos;" to "'",
@@ -170,7 +173,7 @@ object BookCorpus {
                     end = if (i < limit) i + 1 else end
                 }
                 val piece = text.substring(start, end).trim()
-                if (piece.isNotEmpty()) out.add(Passage(out.size, ch.index, ch.title, start, piece, text.length))
+                if (piece.isNotEmpty()) out.add(Passage(out.size, ch.index, ch.title, text.indexOf(piece, start), piece, text.length))
                 start = end
             }
         }
@@ -179,22 +182,32 @@ object BookCorpus {
 
     /** 这一段是否已经读过（读到的位置之前，或者在前面的章里） */
     fun isRead(p: Passage, pos: ReadPos): Boolean =
-        p.chapter < pos.chapter || (p.chapter == pos.chapter && p.progression <= pos.progression + 1e-9)
+        visiblePart(p, pos)?.text == p.text
+
+    fun visiblePart(p: Passage, pos: ReadPos): Passage? {
+        if (p.chapter < pos.chapter) return p
+        if (p.chapter > pos.chapter || !pos.progression.isFinite()) return null
+        val end = (p.chapterLength * pos.progression.coerceIn(0.0, 1.0)).toInt()
+        var size = (end - p.start).coerceAtMost(p.text.length)
+        if (size <= 0) return null
+        if (size == p.text.length) return p
+        if (p.text[size - 1].isHighSurrogate()) size--
+        return p.copy(text = p.text.take(size)).takeIf { it.text.isNotBlank() }
+    }
 
     fun readOnly(passages: List<Passage>, pos: ReadPos?): List<Passage> =
-        if (pos == null) passages else passages.filter { isRead(it, pos) }
+        if (pos == null) passages else passages.mapNotNull { visiblePart(it, pos) }
 
     /**
      * 关键词检索什么都没搜到时用的兜底：读到的位置附近、最近读过的 [k] 段（按原文顺序）。
      * 「到目前为止讲了什么？」「这一段什么意思」这类笼统问题里没有书里的词，BM25 一条也搜不出来，
      * 以前会把「没有检索到相关段落」交给 AI，回答也就没有出处（run 56 第 109 项）。
-     * 没有阅读位置时取开头 [k] 段；一段都没读过（位置在最前面）时也取开头。
+     * 未限制进度时取开头 [k] 段，进度为零时返回空。
      */
     fun nearPosition(passages: List<Passage>, pos: ReadPos?, k: Int = 6): List<Passage> {
         if (passages.isEmpty() || k <= 0) return emptyList()
         if (pos == null) return passages.take(k)
-        val read = passages.filter { isRead(it, pos) }
-        return if (read.isEmpty()) passages.take(k) else read.takeLast(k)
+        return readOnly(passages, pos).takeLast(k)
     }
 
     private val STOP = setOf(
@@ -312,7 +325,7 @@ object BookCorpus {
     /** 一章里已读的文字（防剧透时只到读到的位置；不防剧透就整章），超过 [max] 字时均匀取样 */
     fun chapterMaterial(passages: List<Passage>, chapter: Int, pos: ReadPos?, max: Int): List<Passage> {
         val inChapter = passages.filter { it.chapter == chapter }
-        val usable = if (pos != null && pos.chapter == chapter) inChapter.filter { isRead(it, pos) } else inChapter
+        val usable = readOnly(inChapter, pos)
         return sampleEvenly(usable, max)
     }
 

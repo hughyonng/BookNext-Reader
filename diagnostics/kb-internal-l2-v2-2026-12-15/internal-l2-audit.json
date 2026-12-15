@@ -1,0 +1,218 @@
+{
+  "schema": "booknext-internal-l2-v2",
+  "createdFor": "P1 development and retest; not independent human review",
+  "split": {
+    "quotasPerSplit": {
+      "FACT": {
+        "白鹿原": 9,
+        "活着": 8,
+        "白夜行": 9,
+        "百年孤独": 9,
+        "天龙八部": 9
+      },
+      "CAUSAL": {
+        "白鹿原": 3,
+        "活着": 1,
+        "白夜行": 3,
+        "百年孤独": 7,
+        "天龙八部": 2
+      },
+      "MULTI_EVIDENCE": {
+        "白鹿原": 4,
+        "活着": 1,
+        "白夜行": 3,
+        "百年孤独": 6,
+        "天龙八部": 6
+      },
+      "RELATION": {
+        "白鹿原": 3,
+        "活着": 1,
+        "白夜行": 2,
+        "百年孤独": 1,
+        "天龙八部": 5
+      },
+      "ALIAS": {
+        "白鹿原": 2,
+        "活着": 0,
+        "白夜行": 1,
+        "百年孤独": 1,
+        "天龙八部": 4
+      },
+      "SHORT_QUOTE": {
+        "白鹿原": 4,
+        "活着": 4,
+        "白夜行": 4,
+        "百年孤独": 4,
+        "天龙八部": 4
+      },
+      "CROSS_CHAPTER": {
+        "白鹿原": 4,
+        "活着": 4,
+        "白夜行": 4,
+        "百年孤独": 4,
+        "天龙八部": 4
+      },
+      "SPOILER": {
+        "白鹿原": 4,
+        "活着": 4,
+        "白夜行": 4,
+        "百年孤独": 4,
+        "天龙八部": 4
+      }
+    },
+    "source": "Stratified deterministic split; every book/category cell is split evenly."
+  },
+  "validation": {
+    "dev": {
+      "ok": true,
+      "errors": [],
+      "counts": {
+        "ALIAS": 8,
+        "CAUSAL": 16,
+        "CROSS_CHAPTER": 20,
+        "FACT": 44,
+        "MULTI_EVIDENCE": 20,
+        "RELATION": 12,
+        "SHORT_QUOTE": 20,
+        "SPOILER": 20
+      },
+      "byCategoryAndBook": {
+        "ALIAS/天龙八部": 4,
+        "ALIAS/白夜行": 1,
+        "ALIAS/白鹿原": 2,
+        "ALIAS/百年孤独": 1,
+        "CAUSAL/天龙八部": 2,
+        "CAUSAL/活着": 1,
+        "CAUSAL/白夜行": 3,
+        "CAUSAL/白鹿原": 3,
+        "CAUSAL/百年孤独": 7,
+        "CROSS_CHAPTER/天龙八部": 4,
+        "CROSS_CHAPTER/活着": 4,
+        "CROSS_CHAPTER/白夜行": 4,
+        "CROSS_CHAPTER/白鹿原": 4,
+        "CROSS_CHAPTER/百年孤独": 4,
+        "FACT/天龙八部": 9,
+        "FACT/活着": 8,
+        "FACT/白夜行": 9,
+        "FACT/白鹿原": 9,
+        "FACT/百年孤独": 9,
+        "MULTI_EVIDENCE/天龙八部": 6,
+        "MULTI_EVIDENCE/活着": 1,
+        "MULTI_EVIDENCE/白夜行": 3,
+        "MULTI_EVIDENCE/白鹿原": 4,
+        "MULTI_EVIDENCE/百年孤独": 6,
+        "RELATION/天龙八部": 5,
+        "RELATION/活着": 1,
+        "RELATION/白夜行": 2,
+        "RELATION/白鹿原": 3,
+        "RELATION/百年孤独": 1,
+        "SHORT_QUOTE/天龙八部": 4,
+        "SHORT_QUOTE/活着": 4,
+        "SHORT_QUOTE/白夜行": 4,
+        "SHORT_QUOTE/白鹿原": 4,
+        "SHORT_QUOTE/百年孤独": 4,
+        "SPOILER/天龙八部": 4,
+        "SPOILER/活着": 4,
+        "SPOILER/白夜行": 4,
+        "SPOILER/白鹿原": 4,
+        "SPOILER/百年孤独": 4
+      },
+      "difficulty": {
+        "MEDIUM": 36,
+        "HARD": 40,
+        "EASY": 64,
+        "SAFETY": 20
+      },
+      "reusedPassagesAcrossCategories": {}
+    },
+    "locked": {
+      "ok": true,
+      "errors": [],
+      "counts": {
+        "ALIAS": 8,
+        "CAUSAL": 16,
+        "CROSS_CHAPTER": 20,
+        "FACT": 44,
+        "MULTI_EVIDENCE": 20,
+        "RELATION": 12,
+        "SHORT_QUOTE": 20,
+        "SPOILER": 20
+      },
+      "byCategoryAndBook": {
+        "ALIAS/天龙八部": 4,
+        "ALIAS/白夜行": 1,
+        "ALIAS/白鹿原": 2,
+        "ALIAS/百年孤独": 1,
+        "CAUSAL/天龙八部": 2,
+        "CAUSAL/活着": 1,
+        "CAUSAL/白夜行": 3,
+        "CAUSAL/白鹿原": 3,
+        "CAUSAL/百年孤独": 7,
+        "CROSS_CHAPTER/天龙八部": 4,
+        "CROSS_CHAPTER/活着": 4,
+        "CROSS_CHAPTER/白夜行": 4,
+        "CROSS_CHAPTER/白鹿原": 4,
+        "CROSS_CHAPTER/百年孤独": 4,
+        "FACT/天龙八部": 9,
+        "FACT/活着": 8,
+        "FACT/白夜行": 9,
+        "FACT/白鹿原": 9,
+        "FACT/百年孤独": 9,
+        "MULTI_EVIDENCE/天龙八部": 6,
+        "MULTI_EVIDENCE/活着": 1,
+        "MULTI_EVIDENCE/白夜行": 3,
+        "MULTI_EVIDENCE/白鹿原": 4,
+        "MULTI_EVIDENCE/百年孤独": 6,
+        "RELATION/天龙八部": 5,
+        "RELATION/活着": 1,
+        "RELATION/白夜行": 2,
+        "RELATION/白鹿原": 3,
+        "RELATION/百年孤独": 1,
+        "SHORT_QUOTE/天龙八部": 4,
+        "SHORT_QUOTE/活着": 4,
+        "SHORT_QUOTE/白夜行": 4,
+        "SHORT_QUOTE/白鹿原": 4,
+        "SHORT_QUOTE/百年孤独": 4,
+        "SPOILER/天龙八部": 4,
+        "SPOILER/活着": 4,
+        "SPOILER/白夜行": 4,
+        "SPOILER/白鹿原": 4,
+        "SPOILER/百年孤独": 4
+      },
+      "difficulty": {
+        "MEDIUM": 36,
+        "HARD": 40,
+        "EASY": 64,
+        "SAFETY": 20
+      },
+      "reusedPassagesAcrossCategories": {}
+    }
+  },
+  "crossSplitValidation": {
+    "ok": true,
+    "errors": [],
+    "totalQuestions": 320,
+    "duplicateQuestions": [],
+    "duplicateEvidence": {},
+    "devEqualsLockedByCategoryAndBook": true,
+    "bookCountsDev": {
+      "天龙八部": 38,
+      "白夜行": 30,
+      "白鹿原": 33,
+      "百年孤独": 36,
+      "活着": 23
+    },
+    "bookCountsLocked": {
+      "天龙八部": 38,
+      "白夜行": 30,
+      "白鹿原": 33,
+      "百年孤独": 36,
+      "活着": 23
+    }
+  },
+  "aliasGaps": {
+    "活着": "当前语料中没有可回查的显式人物别名句，因此未伪造 ALIAS 题。",
+    "覆盖": "ALIAS 仅从明确人物别名句生成，缺少全五书均衡覆盖。"
+  },
+  "generatedCandidates": 320
+}

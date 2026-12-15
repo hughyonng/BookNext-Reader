@@ -179,6 +179,9 @@ interface KnowledgeBuildStateDao {
     @Query("SELECT * FROM book_knowledge_state ORDER BY updatedAt DESC")
     fun observeAllStates(): Flow<List<KnowledgeBuildStateEntity>>
 
+    @Query("SELECT * FROM book_knowledge_state ORDER BY updatedAt DESC")
+    suspend fun allStates(): List<KnowledgeBuildStateEntity>
+
     @Query("SELECT * FROM book_knowledge_state WHERE status IN ('running','retry_wait') ORDER BY updatedAt DESC")
     suspend fun activeStates(): List<KnowledgeBuildStateEntity>
 

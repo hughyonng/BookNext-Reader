@@ -47,9 +47,12 @@ internal interface KnowledgeReviewActions {
     val knowledgeReviewState: StateFlow<KnowledgeReviewUiState>
 
     fun openKnowledgeReview()
+    fun undoKnowledgeEdit() {}
+    fun repairKnowledgeHistory() {}
     fun mergeKnowledgeEntities(sourceEntityId: String, targetEntityId: String)
     fun renameKnowledgeEntity(entityId: String, name: String)
     fun splitKnowledgeEntity(entityId: String, aliasText: String, newName: String)
+    fun confirmKnowledgeParticipant(link: Long, person: String)
     fun rejectKnowledgeSuspected(linkId: Long)
     fun markKnowledgeIssueWrong(kind: String, id: String)
 }
@@ -60,10 +63,19 @@ internal fun KnowledgeReviewDialog(
     onDismiss: () -> Unit,
 ) {
     val state by vm.knowledgeReviewState.collectAsState()
+    var confirmingRepair by remember { mutableStateOf(false) }
+    if (confirmingRepair) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmingRepair = false },
+        title = { Text("修复本书历史关联？") },
+        text = { Text("核对全书人物与证据。不能确定的关联转入疑似列表，保留原事件，可撤销。") },
+        confirmButton = { TextButton(onClick = { confirmingRepair = false; vm.repairKnowledgeHistory() }) { Text("修复") } },
+        dismissButton = { TextButton(onClick = { confirmingRepair = false }) { Text("取消") } },
+    )
     var tab by remember { mutableStateOf(ReviewTab.ENTITIES) }
     var renaming by remember { mutableStateOf<KnowledgeReviewEntity?>(null) }
     var splitting by remember { mutableStateOf<KnowledgeReviewEntity?>(null) }
     var splitAliasTarget by remember { mutableStateOf<Pair<KnowledgeReviewEntity, String>?>(null) }
+    var participant by remember { mutableStateOf<Long?>(null) }
     var merging by remember { mutableStateOf<KnowledgeReviewEntity?>(null) }
     LaunchedEffect(Unit) { vm.openKnowledgeReview() }
 
@@ -83,6 +95,7 @@ internal fun KnowledgeReviewDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    TextButton(onClick = vm::undoKnowledgeEdit, enabled = !state.loading) { Text("撤销上次修改") }
                     TextButton(onClick = onDismiss) { Text("关闭") }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -103,6 +116,7 @@ internal fun KnowledgeReviewDialog(
                         )
                     }
                 }
+                TextButton(onClick = { confirmingRepair = true }, enabled = !state.loading) { Text("修复本书历史关联") }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 if (state.loading) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -170,6 +184,9 @@ internal fun KnowledgeReviewDialog(
                                                 style = MaterialTheme.typography.bodySmall,
                                             )
                                             if (link.evidence.isNotBlank()) QuoteText(link.evidence)
+                                            if (link.historical && link.evidence.isNotBlank()) {
+                                                TextButton(onClick = { participant = link.id }) { Text("指定本次事件的参与者") }
+                                            }
                                             TextButton(onClick = { vm.rejectKnowledgeSuspected(link.id) }) {
                                                 Text("不是同一人，拒绝关联")
                                             }
@@ -220,15 +237,24 @@ internal fun KnowledgeReviewDialog(
             },
         )
     }
+    fun KnowledgeReviewEntity.choiceLabel() = "$name · 首见第${firstChapter + 1}节 · ${id.takeLast(8)}"
+    participant?.let { link ->
+        val people = state.data?.entities.orEmpty().filter { it.type == "PERSON" }
+        ChoiceDialog("确认事件参与者", "只修改本次事件，不合并人物。", people.map { it.choiceLabel() },
+            onDismiss = { participant = null }, onChoose = { selected ->
+                participant = null
+                people.singleOrNull { it.choiceLabel() == selected }?.let { vm.confirmKnowledgeParticipant(link, it.id) }
+            })
+    }
     merging?.let { source ->
         val candidates = state.data?.entities.orEmpty().filter { it.id != source.id && it.type == source.type }
         ChoiceDialog(
             title = "合并到",
             message = "把「${source.name}」的别名、章节提及和事件参与者并入另一个实体。",
-            choices = candidates.map { it.name },
+            choices = candidates.map { it.choiceLabel() },
             onDismiss = { merging = null },
             onChoose = { targetName ->
-                val target = candidates.firstOrNull { it.name == targetName }
+                val target = candidates.singleOrNull { it.choiceLabel() == targetName }
                 merging = null
                 if (target != null) vm.mergeKnowledgeEntities(source.id, target.id)
             },

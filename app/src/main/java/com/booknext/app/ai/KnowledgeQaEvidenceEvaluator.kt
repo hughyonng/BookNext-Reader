@@ -15,6 +15,10 @@ data class KnowledgeQaEvaluationInput(
     val productionPassageResult: KnowledgePassageSearchResult,
     val subqueryResults: List<KnowledgePassageSearchResult>,
     val evidenceFirstHits: List<KnowledgeSearchHit> = emptyList(),
+    /** 请求发出前捕获的材料。缺省时生成和引用阶段保持未验证。 */
+    val sent: com.booknext.app.domain.bookqa.AskMaterial? = null,
+    val answer: com.booknext.app.domain.bookqa.AskBookResult? = null,
+    val reviews: Map<String, KnowledgeConditionReview> = emptyMap(),
 )
 
 data class KnowledgeQaEvidenceObservation(
@@ -57,6 +61,7 @@ data class KnowledgeQaCaseResult(
     val knowledgeMaxChapter: Int,
     val aliasPassageMaxChapter: Int,
     val productionPassageMaxChapter: Int,
+    val conditionTrace: List<KnowledgeConditionTrace> = emptyList(),
 )
 
 /**
@@ -108,6 +113,7 @@ object KnowledgeQaEvidenceEvaluator {
         }
         return KnowledgeQaCaseResult(
             case = case,
+            conditionTrace = case.conditions.map { KnowledgeConditionTrace.inspect(input, it) },
             matchedConditions = unionRanks.count { it > 0 },
             productionEvidenceMatchedConditions = productionRanks.count { it > 0 },
             subqueryMatchedConditions = subqueryMatched,

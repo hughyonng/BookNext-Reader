@@ -21,7 +21,7 @@ object KnowledgePassageChunker {
     const val TARGET_CHARS = 480
     const val MAX_CHARS = 600
     const val MIN_CHARS = 200
-    const val VERSION = 2
+    const val VERSION = 4
     private const val SENTENCE_END = "。！？!?；;…"
     private const val HARD_SENTENCE_END = "。！？!?；;…\n"
 
@@ -31,13 +31,22 @@ object KnowledgePassageChunker {
         chapter: BookChapter,
         identity: ChapterIdentityEntity,
         sourceKind: KnowledgeChapterSourceKind = KnowledgeChapterSourceKind.BODY,
+        overlapChars: Int = 0,
     ): List<KnowledgePassage> {
         val text = chapter.text
         if (text.isBlank()) return emptyList()
         val grouped = mergeUnits(paragraphUnits(text))
         val result = ArrayList<KnowledgePassage>()
         grouped.forEach { unit ->
-            val start = trimmedStart(text, unit.start, unit.end)
+            val boundary = trimmedStart(text, unit.start, unit.end)
+            val previous = result.lastOrNull()
+            val budget = minOf(overlapChars.coerceIn(0, 96), MAX_CHARS - (unit.end - boundary))
+            val start = if (previous == null || budget <= 0) boundary else {
+                val lower = maxOf(previous.charStart, boundary - budget)
+                val split = (lower until previous.charEnd - 1).lastOrNull { text[it] in HARD_SENTENCE_END }
+                val candidate = trimmedStart(text, split?.plus(1) ?: lower, boundary)
+                if (candidate < boundary && text[candidate].isLowSurrogate()) candidate + 1 else candidate
+            }
             val end = trimmedEnd(text, start, unit.end)
             if (end <= start) return@forEach
             val piece = text.substring(start, end)
@@ -93,10 +102,13 @@ object KnowledgePassageChunker {
         val earliest = (start + MIN_CHARS).coerceAtMost(hardEnd)
         var cursor = hardEnd
         while (cursor > earliest) {
-            if (text[cursor - 1] in HARD_SENTENCE_END) return cursor
+            if (text[cursor - 1] in HARD_SENTENCE_END) {
+                if (cursor < hardEnd && text[cursor] in "”’」』") return cursor + 1
+                return cursor
+            }
             cursor--
         }
-        return hardEnd
+        return if (text[hardEnd - 1].isHighSurrogate()) hardEnd - 1 else hardEnd
     }
 
     private fun mergeUnits(units: List<Unit>): List<Unit> {
@@ -142,8 +154,15 @@ object KnowledgePassageChunker {
         return cursor
     }
 
-    fun sha256(value: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    fun sha256(value: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val hex = "0123456789abcdef"
+        return buildString(bytes.size * 2) {
+            for (byte in bytes) {
+                val n = byte.toInt() and 255
+                append(hex[n ushr 4])
+                append(hex[n and 15])
+            }
+        }
+    }
 }

@@ -1,6 +1,8 @@
 package com.booknext.app.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.booknext.app.data.local.db.AppDatabase
 import android.util.Log
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -74,19 +76,14 @@ class KnowledgeSearchIndexer @Inject constructor(
     )
 
     suspend fun ensureSnapshotIndexed(snapshot: KnowledgeSnapshot) {
-        val entityText = snapshot.entities.associate { entity ->
-            val aliases = snapshot.aliases
-                .filter { it.entityId == entity.entityId }
-                .filter { KnowledgeNamePolicy.usableAlias(it.aliasText) }
-                .map { it.aliasText }
-            entity.entityId to (listOf(entity.canonicalName) + aliases).distinct().joinToString(" ")
-        }
+        if (snapshot.scope.guardEnabled) return
+        val entityText = emptyMap<String, String>()
         val documents = buildList {
             addAll(snapshot.facts.map {
                 Document(it.factId, it.bookId, it.chapterIndex, it.predicate, factText(it, entityText))
             })
             val chapters = snapshot.eventSources.groupBy { it.eventId }
-                .mapValues { (_, sources) -> sources.minOf { it.chapterIndex } }
+                .mapValues { (_, sources) -> sources.maxOf { it.chapterIndex } }
             val participantsByEvent = snapshot.eventParticipants.groupBy { it.eventId }
             val eventsById = snapshot.events.associateBy { it.eventId }
             addAll(snapshot.events.map {
@@ -137,13 +134,13 @@ class KnowledgeSearchIndexer @Inject constructor(
         }
         val indexedDocuments = try {
             withConnection { c ->
-                c.prepare("SELECT docId,title,body FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
+                c.prepare("SELECT docId,title,body,chapterIndex FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use { statement ->
                     statement.bindText(1, snapshot.scope.bookId)
                     buildMap<String, String> {
                         while (statement.step()) {
                             put(
                                 statement.getText(0),
-                                statement.getText(1) + "\u0000" + statement.getText(2),
+                                statement.getInt(3).toString() + "\u0000" + statement.getText(1) + "\u0000" + statement.getText(2),
                             )
                         }
                     }
@@ -156,12 +153,13 @@ class KnowledgeSearchIndexer @Inject constructor(
         }
         val expectedDocuments = documents.associate { document ->
             document.docId to (
-                document.title + "\u0000" +
+                document.chapterIndex.toString() + "\u0000" + document.title + "\u0000" +
                     KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}")
                 )
         }
         if (indexedDocuments == expectedDocuments) return
-        replaceDocuments(documents, deleteBookId = snapshot.scope.bookId)
+        replaceDocuments(documents.filter { expectedDocuments[it.docId] != indexedDocuments[it.docId] },
+            deleteBookId = null, obsolete = indexedDocuments.keys - expectedDocuments.keys)
     }
 
     private fun factText(fact: KnowledgeFactEntity, entityText: Map<String, String>): String =
@@ -257,22 +255,72 @@ class KnowledgeSearchIndexer @Inject constructor(
         }
     }
 
+    private val maintenance = Mutex()
+
+    // 主库事务提交后只刷新脏章。崩溃或队列被新写入覆盖时保留待办，下次维护重新取当前值。
+    internal suspend fun refreshPending(database: AppDatabase, book: String) = maintenance.withLock {
+        try {
+            while (true) {
+                val pending = database.withTransaction {
+                    val db = database.openHelper.writableDatabase
+                    val task = db.query("SELECT chapter,token FROM kb_dirty WHERE book=? LIMIT 1", arrayOf(book)).use {
+                        if (!it.moveToFirst()) return@withTransaction null
+                        it.getInt(0) to it.getString(1)
+                    }
+                    val documents = mutableListOf<Document>()
+                    fun load(sql: String) {
+                        db.query(sql, arrayOf<Any>(book, task.first)).use { rows ->
+                            while (rows.moveToNext()) documents += Document(rows.getString(0), book, task.first,
+                                rows.getString(1), rows.getString(2))
+                        }
+                    }
+                    load("SELECT factId,predicate,objectText FROM chapter_facts WHERE bookId=? AND chapterIndex=? AND knowledgeType!='CONTRADICTED'")
+                    load("SELECT e.eventId,e.title,e.description||' '||e.cause||' '||e.result FROM knowledge_events e " +
+                        "JOIN event_sources s ON e.eventId=s.eventId WHERE e.bookId=? AND e.knowledgeType!='CONTRADICTED' " +
+                        "GROUP BY e.eventId HAVING MAX(s.chapterIndex)=?")
+                    load("SELECT 'evidence:'||evidenceId,quoteText,normalizedText FROM knowledge_evidence WHERE bookId=? AND chapterIndex=?")
+                    load("SELECT blockId,'阶段摘要',summary FROM knowledge_blocks WHERE bookId=? AND endChapter=? AND status='COMPLETED'")
+                    task to documents
+                } ?: break
+                val (task, documents) = pending
+                replaceDocuments(documents, null, chapter = book to task.first)
+                database.withTransaction {
+                    database.openHelper.writableDatabase.execSQL("DELETE FROM kb_dirty WHERE book=? AND chapter=? AND token=?",
+                        arrayOf<Any>(book, task.first, task.second))
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w("BookNext", "知识索引刷新待重试，当前使用可见快照", failure)
+        }
+    }
+
     private suspend fun replaceAll(documents: List<Document>): Unit =
         replaceDocuments(documents, deleteBookId = null)
 
     private suspend fun replaceDocuments(
         documents: List<Document>,
         deleteBookId: String?,
+        obsolete: Set<String> = emptySet(),
+        chapter: Pair<String, Int>? = null,
     ): Unit = withContext(Dispatchers.IO) {
         val indexed = documents.mapNotNull { document ->
             val body = KnowledgeSearchSchema.pretokenize("${document.title} ${document.body}")
             document.takeIf { body.isNotBlank() }?.copy(body = body)
         }
-        if (indexed.isEmpty() && deleteBookId == null) return@withContext
+        if (indexed.isEmpty() && deleteBookId == null && obsolete.isEmpty() && chapter == null) return@withContext
         try {
             withConnection { c ->
                 c.prepare("BEGIN IMMEDIATE").use { it.step() }
                 try {
+                    if (chapter != null) {
+                        c.prepare("DELETE FROM ${KnowledgeSearchSchema.TABLE} WHERE bookId=? AND CAST(chapterIndex AS INTEGER)=?").use {
+                            it.bindText(1, chapter.first)
+                            it.bindLong(2, chapter.second.toLong())
+                            it.step()
+                        }
+                    }
                     if (deleteBookId != null) {
                         c.prepare("DELETE FROM `${KnowledgeSearchSchema.TABLE}` WHERE bookId=?").use {
                             it.bindText(1, deleteBookId)
@@ -284,6 +332,11 @@ class KnowledgeSearchIndexer @Inject constructor(
                             "INSERT INTO `${KnowledgeSearchSchema.TABLE}` " +
                                 "(docId, bookId, chapterIndex, title, body) VALUES (?, ?, ?, ?, ?)",
                         ).use { insert ->
+                            obsolete.forEach { id ->
+                                delete.bindText(1, id)
+                                delete.step()
+                                delete.reset()
+                            }
                             indexed.forEach { document ->
                                 delete.bindText(1, document.docId)
                                 delete.step()
@@ -307,6 +360,7 @@ class KnowledgeSearchIndexer @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            if (chapter != null) throw e
             Log.e("BookNext", "知识 FTS5 索引写入失败，将回退内存检索", e)
         }
     }
@@ -348,5 +402,14 @@ class KnowledgeSearchIndexer @Inject constructor(
         private const val EVIDENCE_DOC_PREFIX = "evidence:"
 
         fun evidenceDocumentId(evidenceId: String): String = EVIDENCE_DOC_PREFIX + evidenceId
+    }
+}
+
+internal fun AppDatabase.queueKnowledgeIndex(book: String, chapters: Collection<Int>) {
+    val db = openHelper.writableDatabase
+    db.execSQL("CREATE TABLE IF NOT EXISTS kb_dirty(book TEXT,chapter INTEGER,token TEXT,PRIMARY KEY(book,chapter))")
+    val token = java.util.UUID.randomUUID().toString()
+    chapters.distinct().forEach {
+        db.execSQL("INSERT OR REPLACE INTO kb_dirty VALUES(?,?,?)", arrayOf<Any>(book, it, token))
     }
 }

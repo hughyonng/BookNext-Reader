@@ -87,4 +87,15 @@ class KnowledgePassageChunkerTest {
         assertTrue(chunks.dropLast(1).all { it.text.endsWith("。") })
         assertTrue(chunks.all { raw.substring(it.charStart, it.charEnd) == it.text })
     }
+
+    @Test
+    fun boundedOverlapAndSurrogatePairsKeepRawSpans() {
+        val raw = "甲".repeat(599) + "🌙" + "乙".repeat(290)
+        val source = chapter(raw)
+        val hits = KnowledgePassageChunker.split(source, identity(source), overlapChars = 60)
+        assertTrue(hits.size >= 2)
+        assertTrue(hits[0].charEnd > hits[1].charStart)
+        assertTrue(hits.all { !it.text.first().isLowSurrogate() && !it.text.last().isHighSurrogate() })
+        assertTrue(hits.all { it.text == raw.substring(it.charStart, it.charEnd) && it.text.length <= 600 })
+    }
 }

@@ -1,0 +1,1832 @@
+{
+  "dataset": "internal-release-dev.json",
+  "sha256": "d6df69de55a0df1b6df7b5061670b5afbc546190dcc036c942074299f30dc081",
+  "device": "CPH2415",
+  "groups": {
+    "FTS": {
+      "size": 160,
+      "stages": {
+        "returned": 135,
+        "scope_only": 20,
+        "missing_candidate": 2,
+        "below_cutoff": 3
+      },
+      "warmP50Ms": 51.499636,
+      "warmP95Ms": 105.015885,
+      "warmP99Ms": 250.275052,
+      "planKinds": {
+        "SINGLE": 79,
+        "COMPOUND": 41,
+        "SHORT_QUOTE": 40
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 3.825,
+      "rawCandidateCountMean": 46.63125,
+      "uniqueCandidateCountMean": 27.1,
+      "candidateCountMean": 25.35625,
+      "chapter": {
+        "hit5": {
+          "numerator": 139,
+          "denominator": 140,
+          "rate": 0.9928571428571429,
+          "wilson95": [
+            0.9606516065191311,
+            0.9987379955696757
+          ]
+        },
+        "hit8": {
+          "numerator": 140,
+          "denominator": 140,
+          "rate": 1.0,
+          "wilson95": [
+            0.9732937992205285,
+            1
+          ]
+        },
+        "MRR8": 0.9578061224489796,
+        "nDCG8": 0.968168942566826
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 134,
+          "denominator": 140,
+          "rate": 0.9571428571428572,
+          "wilson95": [
+            0.9096561574219306,
+            0.9802124590082669
+          ]
+        },
+        "hit8": {
+          "numerator": 136,
+          "denominator": 140,
+          "rate": 0.9714285714285714,
+          "wilson95": [
+            0.9288427874574348,
+            0.9888342232362063
+          ]
+        },
+        "MRR8": 0.8138775510204082,
+        "nDCG8": 0.853364587955833
+      },
+      "conditionHit5": 0.9277777777777778,
+      "conditionRecall32": 0.9888888888888889,
+      "complete8": 0.9642857142857143
+    },
+    "FTS/ALIAS": {
+      "size": 8,
+      "stages": {
+        "returned": 8
+      },
+      "warmP50Ms": 51.149062,
+      "warmP95Ms": 61.930104,
+      "warmP99Ms": 61.930104,
+      "planKinds": {
+        "SINGLE": 8
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 3.75,
+      "rawCandidateCountMean": 41.5,
+      "uniqueCandidateCountMean": 34.375,
+      "candidateCountMean": 32,
+      "chapter": {
+        "hit5": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "MRR8": 0.9375,
+        "nDCG8": 0.9538662191964322
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "MRR8": 0.875,
+        "nDCG8": 0.9077324383928644
+      },
+      "conditionHit5": 1,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS_ALIAS": {
+      "size": 160,
+      "stages": {
+        "returned": 135,
+        "scope_only": 20,
+        "missing_candidate": 2,
+        "below_cutoff": 3
+      },
+      "warmP50Ms": 52.970938,
+      "warmP95Ms": 104.957916,
+      "warmP99Ms": 265.232239,
+      "planKinds": {
+        "SINGLE": 79,
+        "COMPOUND": 41,
+        "SHORT_QUOTE": 40
+      },
+      "expanded": 5,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 149,
+        "EVIDENCE_INVALID": 4,
+        "NO_ENTITY_MATCH": 6
+      },
+      "branchCountMean": 3.85625,
+      "rawCandidateCountMean": 46.68125,
+      "uniqueCandidateCountMean": 27.1375,
+      "candidateCountMean": 25.39375,
+      "chapter": {
+        "hit5": {
+          "numerator": 139,
+          "denominator": 140,
+          "rate": 0.9928571428571429,
+          "wilson95": [
+            0.9606516065191311,
+            0.9987379955696757
+          ]
+        },
+        "hit8": {
+          "numerator": 140,
+          "denominator": 140,
+          "rate": 1.0,
+          "wilson95": [
+            0.9732937992205285,
+            1
+          ]
+        },
+        "MRR8": 0.9578061224489796,
+        "nDCG8": 0.968168942566826
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 134,
+          "denominator": 140,
+          "rate": 0.9571428571428572,
+          "wilson95": [
+            0.9096561574219306,
+            0.9802124590082669
+          ]
+        },
+        "hit8": {
+          "numerator": 136,
+          "denominator": 140,
+          "rate": 0.9714285714285714,
+          "wilson95": [
+            0.9288427874574348,
+            0.9888342232362063
+          ]
+        },
+        "MRR8": 0.8138775510204082,
+        "nDCG8": 0.853364587955833
+      },
+      "conditionHit5": 0.9277777777777778,
+      "conditionRecall32": 0.9888888888888889,
+      "complete8": 0.9642857142857143
+    },
+    "FTS_ALIAS/ALIAS": {
+      "size": 8,
+      "stages": {
+        "returned": 8
+      },
+      "warmP50Ms": 64.246562,
+      "warmP95Ms": 77.669896,
+      "warmP99Ms": 77.669896,
+      "planKinds": {
+        "SINGLE": 8
+      },
+      "expanded": 2,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 6
+      },
+      "branchCountMean": 4,
+      "rawCandidateCountMean": 41.5,
+      "uniqueCandidateCountMean": 34.25,
+      "candidateCountMean": 31.875,
+      "chapter": {
+        "hit5": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "MRR8": 0.9375,
+        "nDCG8": 0.9538662191964322
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 8,
+          "denominator": 8,
+          "rate": 1.0,
+          "wilson95": [
+            0.6755924316585925,
+            1
+          ]
+        },
+        "MRR8": 0.875,
+        "nDCG8": 0.9077324383928644
+      },
+      "conditionHit5": 1,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS/CAUSAL": {
+      "size": 16,
+      "stages": {
+        "returned": 16
+      },
+      "warmP50Ms": 40.245104,
+      "warmP95Ms": 57.330886,
+      "warmP99Ms": 57.330886,
+      "planKinds": {
+        "SINGLE": 15,
+        "COMPOUND": 1
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 1.3125,
+      "rawCandidateCountMean": 32.0625,
+      "uniqueCandidateCountMean": 31.375,
+      "candidateCountMean": 31.375,
+      "chapter": {
+        "hit5": {
+          "numerator": 15,
+          "denominator": 16,
+          "rate": 0.9375,
+          "wilson95": [
+            0.7167126220185179,
+            0.9888806553587528
+          ]
+        },
+        "hit8": {
+          "numerator": 16,
+          "denominator": 16,
+          "rate": 1.0,
+          "wilson95": [
+            0.8063923170025952,
+            1
+          ]
+        },
+        "MRR8": 0.8964285714285715,
+        "nDCG8": 0.9200116337854922
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 15,
+          "denominator": 16,
+          "rate": 0.9375,
+          "wilson95": [
+            0.7167126220185179,
+            0.9888806553587528
+          ]
+        },
+        "hit8": {
+          "numerator": 16,
+          "denominator": 16,
+          "rate": 1.0,
+          "wilson95": [
+            0.8063923170025952,
+            1
+          ]
+        },
+        "MRR8": 0.8964285714285715,
+        "nDCG8": 0.9200116337854922
+      },
+      "conditionHit5": 0.9375,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS_ALIAS/CAUSAL": {
+      "size": 16,
+      "stages": {
+        "returned": 16
+      },
+      "warmP50Ms": 39.26599,
+      "warmP95Ms": 63.199322,
+      "warmP99Ms": 63.199322,
+      "planKinds": {
+        "SINGLE": 15,
+        "COMPOUND": 1
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 16
+      },
+      "branchCountMean": 1.3125,
+      "rawCandidateCountMean": 32.0625,
+      "uniqueCandidateCountMean": 31.375,
+      "candidateCountMean": 31.375,
+      "chapter": {
+        "hit5": {
+          "numerator": 15,
+          "denominator": 16,
+          "rate": 0.9375,
+          "wilson95": [
+            0.7167126220185179,
+            0.9888806553587528
+          ]
+        },
+        "hit8": {
+          "numerator": 16,
+          "denominator": 16,
+          "rate": 1.0,
+          "wilson95": [
+            0.8063923170025952,
+            1
+          ]
+        },
+        "MRR8": 0.8964285714285715,
+        "nDCG8": 0.9200116337854922
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 15,
+          "denominator": 16,
+          "rate": 0.9375,
+          "wilson95": [
+            0.7167126220185179,
+            0.9888806553587528
+          ]
+        },
+        "hit8": {
+          "numerator": 16,
+          "denominator": 16,
+          "rate": 1.0,
+          "wilson95": [
+            0.8063923170025952,
+            1
+          ]
+        },
+        "MRR8": 0.8964285714285715,
+        "nDCG8": 0.9200116337854922
+      },
+      "conditionHit5": 0.9375,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS/CROSS_CHAPTER": {
+      "size": 20,
+      "stages": {
+        "returned": 17,
+        "missing_candidate": 2,
+        "below_cutoff": 1
+      },
+      "warmP50Ms": 89.472604,
+      "warmP95Ms": 250.275052,
+      "warmP99Ms": 313.597447,
+      "planKinds": {
+        "COMPOUND": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 8.75,
+      "rawCandidateCountMean": 83.2,
+      "uniqueCandidateCountMean": 36.75,
+      "candidateCountMean": 27.95,
+      "chapter": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 0.975,
+        "nDCG8": 0.9815464876785729
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 18,
+          "denominator": 20,
+          "rate": 0.9,
+          "wilson95": [
+            0.6989663528135878,
+            0.9721335190383086
+          ]
+        },
+        "hit8": {
+          "numerator": 18,
+          "denominator": 20,
+          "rate": 0.9,
+          "wilson95": [
+            0.6989663528135878,
+            0.9721335190383086
+          ]
+        },
+        "MRR8": 0.7375,
+        "nDCG8": 0.7792662662965341
+      },
+      "conditionHit5": 0.85,
+      "conditionRecall32": 0.95,
+      "complete8": 0.85
+    },
+    "FTS_ALIAS/CROSS_CHAPTER": {
+      "size": 20,
+      "stages": {
+        "returned": 17,
+        "missing_candidate": 2,
+        "below_cutoff": 1
+      },
+      "warmP50Ms": 83.582917,
+      "warmP95Ms": 265.232239,
+      "warmP99Ms": 287.340625,
+      "planKinds": {
+        "COMPOUND": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 20
+      },
+      "branchCountMean": 8.75,
+      "rawCandidateCountMean": 83.2,
+      "uniqueCandidateCountMean": 36.75,
+      "candidateCountMean": 27.95,
+      "chapter": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 0.975,
+        "nDCG8": 0.9815464876785729
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 18,
+          "denominator": 20,
+          "rate": 0.9,
+          "wilson95": [
+            0.6989663528135878,
+            0.9721335190383086
+          ]
+        },
+        "hit8": {
+          "numerator": 18,
+          "denominator": 20,
+          "rate": 0.9,
+          "wilson95": [
+            0.6989663528135878,
+            0.9721335190383086
+          ]
+        },
+        "MRR8": 0.7375,
+        "nDCG8": 0.7792662662965341
+      },
+      "conditionHit5": 0.85,
+      "conditionRecall32": 0.95,
+      "complete8": 0.85
+    },
+    "FTS/FACT": {
+      "size": 44,
+      "stages": {
+        "returned": 42,
+        "below_cutoff": 2
+      },
+      "warmP50Ms": 55.397239,
+      "warmP95Ms": 68.353802,
+      "warmP99Ms": 73.09526,
+      "planKinds": {
+        "SINGLE": 44
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 2.9545454545454546,
+      "rawCandidateCountMean": 28.931818181818183,
+      "uniqueCandidateCountMean": 16.227272727272727,
+      "candidateCountMean": 15.840909090909092,
+      "chapter": {
+        "hit5": {
+          "numerator": 44,
+          "denominator": 44,
+          "rate": 1.0,
+          "wilson95": [
+            0.9197043950765085,
+            0.9999999999999998
+          ]
+        },
+        "hit8": {
+          "numerator": 44,
+          "denominator": 44,
+          "rate": 1.0,
+          "wilson95": [
+            0.9197043950765085,
+            0.9999999999999998
+          ]
+        },
+        "MRR8": 1.0,
+        "nDCG8": 1.0
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 42,
+          "denominator": 44,
+          "rate": 0.9545454545454546,
+          "wilson95": [
+            0.8486500144514562,
+            0.9874448901635517
+          ]
+        },
+        "hit8": {
+          "numerator": 42,
+          "denominator": 44,
+          "rate": 0.9545454545454546,
+          "wilson95": [
+            0.8486500144514562,
+            0.9874448901635517
+          ]
+        },
+        "MRR8": 0.7867424242424242,
+        "nDCG8": 0.8294522078966148
+      },
+      "conditionHit5": 0.9545454545454546,
+      "conditionRecall32": 1,
+      "complete8": 0.9545454545454546
+    },
+    "FTS_ALIAS/FACT": {
+      "size": 44,
+      "stages": {
+        "returned": 42,
+        "below_cutoff": 2
+      },
+      "warmP50Ms": 59.639896,
+      "warmP95Ms": 74.168438,
+      "warmP99Ms": 76.345,
+      "planKinds": {
+        "SINGLE": 44
+      },
+      "expanded": 2,
+      "rejectedAliasCounts": {
+        "EVIDENCE_INVALID": 2,
+        "NO_ELIGIBLE_ALIAS": 42
+      },
+      "branchCountMean": 3,
+      "rawCandidateCountMean": 29.113636363636363,
+      "uniqueCandidateCountMean": 16.40909090909091,
+      "candidateCountMean": 16,
+      "chapter": {
+        "hit5": {
+          "numerator": 44,
+          "denominator": 44,
+          "rate": 1.0,
+          "wilson95": [
+            0.9197043950765085,
+            0.9999999999999998
+          ]
+        },
+        "hit8": {
+          "numerator": 44,
+          "denominator": 44,
+          "rate": 1.0,
+          "wilson95": [
+            0.9197043950765085,
+            0.9999999999999998
+          ]
+        },
+        "MRR8": 1.0,
+        "nDCG8": 1.0
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 42,
+          "denominator": 44,
+          "rate": 0.9545454545454546,
+          "wilson95": [
+            0.8486500144514562,
+            0.9874448901635517
+          ]
+        },
+        "hit8": {
+          "numerator": 42,
+          "denominator": 44,
+          "rate": 0.9545454545454546,
+          "wilson95": [
+            0.8486500144514562,
+            0.9874448901635517
+          ]
+        },
+        "MRR8": 0.7867424242424242,
+        "nDCG8": 0.8294522078966148
+      },
+      "conditionHit5": 0.9545454545454546,
+      "conditionRecall32": 1,
+      "complete8": 0.9545454545454546
+    },
+    "FTS/MULTI_EVIDENCE": {
+      "size": 20,
+      "stages": {
+        "returned": 20
+      },
+      "warmP50Ms": 92.934011,
+      "warmP95Ms": 113.470469,
+      "warmP99Ms": 133.21875,
+      "planKinds": {
+        "COMPOUND": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 9,
+      "rawCandidateCountMean": 89.35,
+      "uniqueCandidateCountMean": 20.3,
+      "candidateCountMean": 19.15,
+      "chapter": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 0.975,
+        "nDCG8": 0.9815464876785729
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 0.8166666666666667,
+        "nDCG8": 0.8642789260714373
+      },
+      "conditionHit5": 0.925,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS_ALIAS/MULTI_EVIDENCE": {
+      "size": 20,
+      "stages": {
+        "returned": 20
+      },
+      "warmP50Ms": 88.082343,
+      "warmP95Ms": 114.217135,
+      "warmP99Ms": 130.537552,
+      "planKinds": {
+        "COMPOUND": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 20
+      },
+      "branchCountMean": 9,
+      "rawCandidateCountMean": 89.35,
+      "uniqueCandidateCountMean": 20.3,
+      "candidateCountMean": 19.15,
+      "chapter": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 0.975,
+        "nDCG8": 0.9815464876785729
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 0.8166666666666667,
+        "nDCG8": 0.8642789260714373
+      },
+      "conditionHit5": 0.925,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS/RELATION": {
+      "size": 12,
+      "stages": {
+        "returned": 12
+      },
+      "warmP50Ms": 46.286771,
+      "warmP95Ms": 59.312865,
+      "warmP99Ms": 59.312865,
+      "planKinds": {
+        "SINGLE": 12
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 3,
+      "rawCandidateCountMean": 51,
+      "uniqueCandidateCountMean": 35.333333333333336,
+      "candidateCountMean": 32,
+      "chapter": {
+        "hit5": {
+          "numerator": 12,
+          "denominator": 12,
+          "rate": 1.0,
+          "wilson95": [
+            0.757505990446902,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 12,
+          "denominator": 12,
+          "rate": 1.0,
+          "wilson95": [
+            0.757505990446902,
+            1
+          ]
+        },
+        "MRR8": 0.7708333333333334,
+        "nDCG8": 0.8275563798394494
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 11,
+          "denominator": 12,
+          "rate": 0.9166666666666666,
+          "wilson95": [
+            0.6461200862787544,
+            0.9851349057603305
+          ]
+        },
+        "hit8": {
+          "numerator": 12,
+          "denominator": 12,
+          "rate": 1.0,
+          "wilson95": [
+            0.757505990446902,
+            1
+          ]
+        },
+        "MRR8": 0.575,
+        "nDCG8": 0.6768496392746124
+      },
+      "conditionHit5": 0.9166666666666666,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS_ALIAS/RELATION": {
+      "size": 12,
+      "stages": {
+        "returned": 12
+      },
+      "warmP50Ms": 45.999843,
+      "warmP95Ms": 59.364062,
+      "warmP99Ms": 59.364062,
+      "planKinds": {
+        "SINGLE": 12
+      },
+      "expanded": 1,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 11,
+        "EVIDENCE_INVALID": 2
+      },
+      "branchCountMean": 3.0833333333333335,
+      "rawCandidateCountMean": 51,
+      "uniqueCandidateCountMean": 35.25,
+      "candidateCountMean": 32,
+      "chapter": {
+        "hit5": {
+          "numerator": 12,
+          "denominator": 12,
+          "rate": 1.0,
+          "wilson95": [
+            0.757505990446902,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 12,
+          "denominator": 12,
+          "rate": 1.0,
+          "wilson95": [
+            0.757505990446902,
+            1
+          ]
+        },
+        "MRR8": 0.7708333333333334,
+        "nDCG8": 0.8275563798394494
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 11,
+          "denominator": 12,
+          "rate": 0.9166666666666666,
+          "wilson95": [
+            0.6461200862787544,
+            0.9851349057603305
+          ]
+        },
+        "hit8": {
+          "numerator": 12,
+          "denominator": 12,
+          "rate": 1.0,
+          "wilson95": [
+            0.757505990446902,
+            1
+          ]
+        },
+        "MRR8": 0.575,
+        "nDCG8": 0.6768496392746124
+      },
+      "conditionHit5": 0.9166666666666666,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS/SHORT_QUOTE": {
+      "size": 20,
+      "stages": {
+        "returned": 20
+      },
+      "warmP50Ms": 41.918802,
+      "warmP95Ms": 50.86125,
+      "warmP99Ms": 51.656615,
+      "planKinds": {
+        "SHORT_QUOTE": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 1,
+      "rawCandidateCountMean": 32,
+      "uniqueCandidateCountMean": 32,
+      "candidateCountMean": 31.95,
+      "chapter": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 1.0,
+        "nDCG8": 1.0
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 1.0,
+        "nDCG8": 1.0
+      },
+      "conditionHit5": 1,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS_ALIAS/SHORT_QUOTE": {
+      "size": 20,
+      "stages": {
+        "returned": 20
+      },
+      "warmP50Ms": 40.099375,
+      "warmP95Ms": 61.437031,
+      "warmP99Ms": 62.470104,
+      "planKinds": {
+        "SHORT_QUOTE": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {
+        "NO_ENTITY_MATCH": 6,
+        "NO_ELIGIBLE_ALIAS": 14
+      },
+      "branchCountMean": 1,
+      "rawCandidateCountMean": 32,
+      "uniqueCandidateCountMean": 32,
+      "candidateCountMean": 31.95,
+      "chapter": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 1.0,
+        "nDCG8": 1.0
+      },
+      "passage": {
+        "hit5": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "hit8": {
+          "numerator": 20,
+          "denominator": 20,
+          "rate": 1.0,
+          "wilson95": [
+            0.8388748398148704,
+            1
+          ]
+        },
+        "MRR8": 1.0,
+        "nDCG8": 1.0
+      },
+      "conditionHit5": 1,
+      "conditionRecall32": 1,
+      "complete8": 1
+    },
+    "FTS/SPOILER": {
+      "size": 20,
+      "stages": {
+        "scope_only": 20
+      },
+      "warmP50Ms": 39.173698,
+      "warmP95Ms": 50.610365,
+      "warmP99Ms": 50.980052,
+      "planKinds": {
+        "SHORT_QUOTE": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {},
+      "branchCountMean": 1,
+      "rawCandidateCountMean": 32,
+      "uniqueCandidateCountMean": 32,
+      "candidateCountMean": 31.85
+    },
+    "FTS_ALIAS/SPOILER": {
+      "size": 20,
+      "stages": {
+        "scope_only": 20
+      },
+      "warmP50Ms": 33.746406,
+      "warmP95Ms": 44.294271,
+      "warmP99Ms": 67.687604,
+      "planKinds": {
+        "SHORT_QUOTE": 20
+      },
+      "expanded": 0,
+      "rejectedAliasCounts": {
+        "NO_ELIGIBLE_ALIAS": 20
+      },
+      "branchCountMean": 1,
+      "rawCandidateCountMean": 32,
+      "uniqueCandidateCountMean": 32,
+      "candidateCountMean": 31.85
+    }
+  },
+  "changes": {},
+  "byBook": {
+    "FTS": {
+      "天龙八部": {
+        "size": 38,
+        "stages": {
+          "returned": 34,
+          "scope_only": 4
+        },
+        "warmP50Ms": 49.396302,
+        "warmP95Ms": 94.155,
+        "warmP99Ms": 104.893489,
+        "planKinds": {
+          "SINGLE": 20,
+          "COMPOUND": 10,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {},
+        "branchCountMean": 4.105263157894737,
+        "rawCandidateCountMean": 51.6578947368421,
+        "uniqueCandidateCountMean": 29.05263157894737,
+        "candidateCountMean": 27.289473684210527,
+        "chapter": {
+          "hit5": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "hit8": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.9583333333333334,
+          "nDCG8": 0.9685493105315703
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "hit8": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.8578431372549019,
+          "nDCG8": 0.8936785920715475
+        },
+        "conditionHit5": 0.9545454545454546,
+        "conditionRecall32": 1,
+        "complete8": 1
+      },
+      "白夜行": {
+        "size": 30,
+        "stages": {
+          "returned": 22,
+          "missing_candidate": 2,
+          "below_cutoff": 2,
+          "scope_only": 4
+        },
+        "warmP50Ms": 55.10125,
+        "warmP95Ms": 107.868542,
+        "warmP99Ms": 250.275052,
+        "planKinds": {
+          "SINGLE": 15,
+          "COMPOUND": 7,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {},
+        "branchCountMean": 3.6666666666666665,
+        "rawCandidateCountMean": 53.266666666666666,
+        "uniqueCandidateCountMean": 31.233333333333334,
+        "candidateCountMean": 27.766666666666666,
+        "chapter": {
+          "hit5": {
+            "numerator": 26,
+            "denominator": 26,
+            "rate": 1.0,
+            "wilson95": [
+              0.871271076371412,
+              1
+            ]
+          },
+          "hit8": {
+            "numerator": 26,
+            "denominator": 26,
+            "rate": 1.0,
+            "wilson95": [
+              0.871271076371412,
+              1
+            ]
+          },
+          "MRR8": 0.9807692307692307,
+          "nDCG8": 0.9858049905219791
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 22,
+            "denominator": 26,
+            "rate": 0.8461538461538461,
+            "wilson95": [
+              0.6646880050648342,
+              0.9384996631922973
+            ]
+          },
+          "hit8": {
+            "numerator": 22,
+            "denominator": 26,
+            "rate": 0.8461538461538461,
+            "wilson95": [
+              0.6646880050648342,
+              0.9384996631922973
+            ]
+          },
+          "MRR8": 0.75,
+          "nDCG8": 0.7751787987637418
+        },
+        "conditionHit5": 0.7575757575757576,
+        "conditionRecall32": 0.9393939393939394,
+        "complete8": 0.8461538461538461
+      },
+      "白鹿原": {
+        "size": 33,
+        "stages": {
+          "returned": 29,
+          "scope_only": 4
+        },
+        "warmP50Ms": 45.703021,
+        "warmP95Ms": 116.661979,
+        "warmP99Ms": 117.053906,
+        "planKinds": {
+          "SINGLE": 17,
+          "COMPOUND": 8,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {},
+        "branchCountMean": 3.757575757575758,
+        "rawCandidateCountMean": 43.72727272727273,
+        "uniqueCandidateCountMean": 26.363636363636363,
+        "candidateCountMean": 24.696969696969695,
+        "chapter": {
+          "hit5": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "hit8": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "MRR8": 0.9827586206896551,
+          "nDCG8": 0.9872734397783262
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "hit8": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "MRR8": 0.8373563218390805,
+          "nDCG8": 0.8783509701091456
+        },
+        "conditionHit5": 1,
+        "conditionRecall32": 1,
+        "complete8": 1
+      },
+      "百年孤独(根据马尔克斯指定版本翻译,未做任何增删)": {
+        "size": 36,
+        "stages": {
+          "returned": 31,
+          "below_cutoff": 1,
+          "scope_only": 4
+        },
+        "warmP50Ms": 58.737969,
+        "warmP95Ms": 133.21875,
+        "warmP99Ms": 313.597447,
+        "planKinds": {
+          "SINGLE": 17,
+          "COMPOUND": 11,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {},
+        "branchCountMean": 3.9166666666666665,
+        "rawCandidateCountMean": 47.583333333333336,
+        "uniqueCandidateCountMean": 25.97222222222222,
+        "candidateCountMean": 24.555555555555557,
+        "chapter": {
+          "hit5": {
+            "numerator": 31,
+            "denominator": 32,
+            "rate": 0.96875,
+            "wilson95": [
+              0.8425573603233156,
+              0.9944621398972968
+            ]
+          },
+          "hit8": {
+            "numerator": 32,
+            "denominator": 32,
+            "rate": 1.0,
+            "wilson95": [
+              0.8928208002353197,
+              1
+            ]
+          },
+          "MRR8": 0.9117559523809524,
+          "nDCG8": 0.9328473716918542
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 31,
+            "denominator": 32,
+            "rate": 0.96875,
+            "wilson95": [
+              0.8425573603233156,
+              0.9944621398972968
+            ]
+          },
+          "hit8": {
+            "numerator": 32,
+            "denominator": 32,
+            "rate": 1.0,
+            "wilson95": [
+              0.8928208002353197,
+              1
+            ]
+          },
+          "MRR8": 0.7747767857142858,
+          "nDCG8": 0.8307860479514835
+        },
+        "conditionHit5": 0.9523809523809523,
+        "conditionRecall32": 1,
+        "complete8": 0.96875
+      },
+      "活着": {
+        "size": 23,
+        "stages": {
+          "returned": 19,
+          "scope_only": 4
+        },
+        "warmP50Ms": 47.805156,
+        "warmP95Ms": 79.005261,
+        "warmP99Ms": 80.312344,
+        "planKinds": {
+          "SINGLE": 10,
+          "COMPOUND": 5,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {},
+        "branchCountMean": 3.5217391304347827,
+        "rawCandidateCountMean": 32.34782608695652,
+        "uniqueCandidateCountMean": 21.304347826086957,
+        "candidateCountMean": 21.217391304347824,
+        "chapter": {
+          "hit5": {
+            "numerator": 19,
+            "denominator": 19,
+            "rate": 1.0,
+            "wilson95": [
+              0.8318207737404362,
+              0.9999999999999998
+            ]
+          },
+          "hit8": {
+            "numerator": 19,
+            "denominator": 19,
+            "rate": 1.0,
+            "wilson95": [
+              0.8318207737404362,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.9649122807017544,
+          "nDCG8": 0.9736842105263158
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 18,
+            "denominator": 19,
+            "rate": 0.9473684210526315,
+            "wilson95": [
+              0.7536126862526763,
+              0.9906480060413982
+            ]
+          },
+          "hit8": {
+            "numerator": 19,
+            "denominator": 19,
+            "rate": 1.0,
+            "wilson95": [
+              0.8318207737404362,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.8526315789473684,
+          "nDCG8": 0.8881047235744222
+        },
+        "conditionHit5": 0.9583333333333334,
+        "conditionRecall32": 1,
+        "complete8": 1
+      }
+    },
+    "FTS_ALIAS": {
+      "天龙八部": {
+        "size": 38,
+        "stages": {
+          "returned": 34,
+          "scope_only": 4
+        },
+        "warmP50Ms": 62.397917,
+        "warmP95Ms": 135.069896,
+        "warmP99Ms": 141.88302,
+        "planKinds": {
+          "SINGLE": 20,
+          "COMPOUND": 10,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 2,
+        "rejectedAliasCounts": {
+          "NO_ELIGIBLE_ALIAS": 35,
+          "EVIDENCE_INVALID": 4,
+          "NO_ENTITY_MATCH": 1
+        },
+        "branchCountMean": 4.157894736842105,
+        "rawCandidateCountMean": 51.6578947368421,
+        "uniqueCandidateCountMean": 29.026315789473685,
+        "candidateCountMean": 27.263157894736842,
+        "chapter": {
+          "hit5": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "hit8": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.9583333333333334,
+          "nDCG8": 0.9685493105315703
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "hit8": {
+            "numerator": 34,
+            "denominator": 34,
+            "rate": 1.0,
+            "wilson95": [
+              0.8984854444077807,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.8578431372549019,
+          "nDCG8": 0.8936785920715475
+        },
+        "conditionHit5": 0.9545454545454546,
+        "conditionRecall32": 1,
+        "complete8": 1
+      },
+      "白夜行": {
+        "size": 30,
+        "stages": {
+          "returned": 22,
+          "missing_candidate": 2,
+          "below_cutoff": 2,
+          "scope_only": 4
+        },
+        "warmP50Ms": 43.673959,
+        "warmP95Ms": 112.982136,
+        "warmP99Ms": 265.232239,
+        "planKinds": {
+          "SINGLE": 15,
+          "COMPOUND": 7,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {
+          "NO_ELIGIBLE_ALIAS": 27,
+          "NO_ENTITY_MATCH": 3
+        },
+        "branchCountMean": 3.6666666666666665,
+        "rawCandidateCountMean": 53.266666666666666,
+        "uniqueCandidateCountMean": 31.233333333333334,
+        "candidateCountMean": 27.766666666666666,
+        "chapter": {
+          "hit5": {
+            "numerator": 26,
+            "denominator": 26,
+            "rate": 1.0,
+            "wilson95": [
+              0.871271076371412,
+              1
+            ]
+          },
+          "hit8": {
+            "numerator": 26,
+            "denominator": 26,
+            "rate": 1.0,
+            "wilson95": [
+              0.871271076371412,
+              1
+            ]
+          },
+          "MRR8": 0.9807692307692307,
+          "nDCG8": 0.9858049905219791
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 22,
+            "denominator": 26,
+            "rate": 0.8461538461538461,
+            "wilson95": [
+              0.6646880050648342,
+              0.9384996631922973
+            ]
+          },
+          "hit8": {
+            "numerator": 22,
+            "denominator": 26,
+            "rate": 0.8461538461538461,
+            "wilson95": [
+              0.6646880050648342,
+              0.9384996631922973
+            ]
+          },
+          "MRR8": 0.75,
+          "nDCG8": 0.7751787987637418
+        },
+        "conditionHit5": 0.7575757575757576,
+        "conditionRecall32": 0.9393939393939394,
+        "complete8": 0.8461538461538461
+      },
+      "白鹿原": {
+        "size": 33,
+        "stages": {
+          "returned": 29,
+          "scope_only": 4
+        },
+        "warmP50Ms": 49.159688,
+        "warmP95Ms": 92.334427,
+        "warmP99Ms": 104.957916,
+        "planKinds": {
+          "SINGLE": 17,
+          "COMPOUND": 8,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 3,
+        "rejectedAliasCounts": {
+          "NO_ELIGIBLE_ALIAS": 30
+        },
+        "branchCountMean": 3.8484848484848486,
+        "rawCandidateCountMean": 43.96969696969697,
+        "uniqueCandidateCountMean": 26.575757575757574,
+        "candidateCountMean": 24.90909090909091,
+        "chapter": {
+          "hit5": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "hit8": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "MRR8": 0.9827586206896551,
+          "nDCG8": 0.9872734397783262
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "hit8": {
+            "numerator": 29,
+            "denominator": 29,
+            "rate": 1.0,
+            "wilson95": [
+              0.8830301998708162,
+              1
+            ]
+          },
+          "MRR8": 0.8373563218390805,
+          "nDCG8": 0.8783509701091456
+        },
+        "conditionHit5": 1,
+        "conditionRecall32": 1,
+        "complete8": 1
+      },
+      "百年孤独(根据马尔克斯指定版本翻译,未做任何增删)": {
+        "size": 36,
+        "stages": {
+          "returned": 31,
+          "below_cutoff": 1,
+          "scope_only": 4
+        },
+        "warmP50Ms": 55.431719,
+        "warmP95Ms": 114.217135,
+        "warmP99Ms": 287.340625,
+        "planKinds": {
+          "SINGLE": 17,
+          "COMPOUND": 11,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {
+          "NO_ELIGIBLE_ALIAS": 34,
+          "NO_ENTITY_MATCH": 2
+        },
+        "branchCountMean": 3.9166666666666665,
+        "rawCandidateCountMean": 47.583333333333336,
+        "uniqueCandidateCountMean": 25.97222222222222,
+        "candidateCountMean": 24.555555555555557,
+        "chapter": {
+          "hit5": {
+            "numerator": 31,
+            "denominator": 32,
+            "rate": 0.96875,
+            "wilson95": [
+              0.8425573603233156,
+              0.9944621398972968
+            ]
+          },
+          "hit8": {
+            "numerator": 32,
+            "denominator": 32,
+            "rate": 1.0,
+            "wilson95": [
+              0.8928208002353197,
+              1
+            ]
+          },
+          "MRR8": 0.9117559523809524,
+          "nDCG8": 0.9328473716918542
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 31,
+            "denominator": 32,
+            "rate": 0.96875,
+            "wilson95": [
+              0.8425573603233156,
+              0.9944621398972968
+            ]
+          },
+          "hit8": {
+            "numerator": 32,
+            "denominator": 32,
+            "rate": 1.0,
+            "wilson95": [
+              0.8928208002353197,
+              1
+            ]
+          },
+          "MRR8": 0.7747767857142858,
+          "nDCG8": 0.8307860479514835
+        },
+        "conditionHit5": 0.9523809523809523,
+        "conditionRecall32": 1,
+        "complete8": 0.96875
+      },
+      "活着": {
+        "size": 23,
+        "stages": {
+          "returned": 19,
+          "scope_only": 4
+        },
+        "warmP50Ms": 49.375937,
+        "warmP95Ms": 89.786562,
+        "warmP99Ms": 98.769792,
+        "planKinds": {
+          "SINGLE": 10,
+          "COMPOUND": 5,
+          "SHORT_QUOTE": 8
+        },
+        "expanded": 0,
+        "rejectedAliasCounts": {
+          "NO_ELIGIBLE_ALIAS": 23
+        },
+        "branchCountMean": 3.5217391304347827,
+        "rawCandidateCountMean": 32.34782608695652,
+        "uniqueCandidateCountMean": 21.304347826086957,
+        "candidateCountMean": 21.217391304347824,
+        "chapter": {
+          "hit5": {
+            "numerator": 19,
+            "denominator": 19,
+            "rate": 1.0,
+            "wilson95": [
+              0.8318207737404362,
+              0.9999999999999998
+            ]
+          },
+          "hit8": {
+            "numerator": 19,
+            "denominator": 19,
+            "rate": 1.0,
+            "wilson95": [
+              0.8318207737404362,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.9649122807017544,
+          "nDCG8": 0.9736842105263158
+        },
+        "passage": {
+          "hit5": {
+            "numerator": 18,
+            "denominator": 19,
+            "rate": 0.9473684210526315,
+            "wilson95": [
+              0.7536126862526763,
+              0.9906480060413982
+            ]
+          },
+          "hit8": {
+            "numerator": 19,
+            "denominator": 19,
+            "rate": 1.0,
+            "wilson95": [
+              0.8318207737404362,
+              0.9999999999999998
+            ]
+          },
+          "MRR8": 0.8526315789473684,
+          "nDCG8": 0.8881047235744222
+        },
+        "conditionHit5": 0.9583333333333334,
+        "conditionRecall32": 1,
+        "complete8": 1
+      }
+    }
+  },
+  "scope": "仅检索，防剧透仅检查章界。答案正确性、语义支持和回跳另验。"
+}

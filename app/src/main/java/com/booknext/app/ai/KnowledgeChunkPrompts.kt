@@ -162,7 +162,7 @@ object KnowledgeChunkPrompts {
                 - 不输出地点、势力、物品和事件。
             """.trimIndent()
             KnowledgeLocalPass.WORLD_ENTITIES -> """
-                本轮只补地点、势力、物品和上一轮遗漏的人物。
+                本轮只补地点、势力、物品和上一轮遗漏的人物。若没有任何新增实体，必须在 CH 内只写 <NO_ENTITIES/>。
                 - PLACE：只输出原文中出现的具体地名。
                 - FACTION：只输出可识别的国家、家族、教会、军团、组织或机构。
                 - ITEM：输出可单独指认的剧情物品候选。除专名物品外，普通物件只要被获得、失去、交接、

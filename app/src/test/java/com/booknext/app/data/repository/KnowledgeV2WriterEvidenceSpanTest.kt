@@ -83,4 +83,10 @@ class KnowledgeV2WriterEvidenceSpanTest {
             KnowledgeV2Writer.proposedSpanMatches(source, start, end, "原文")
         }
     }
+
+    @Test
+    fun missingSourceIsNotVerifiableEvenWithPlausibleOffsets() {
+        assertFalse(KnowledgeV2Writer.proposedSpanMatches(null, 0, 2, "原文"))
+        assertFalse(KnowledgeV2Writer.proposedSpanMatches("  ", 0, 2, "  "))
+    }
 }

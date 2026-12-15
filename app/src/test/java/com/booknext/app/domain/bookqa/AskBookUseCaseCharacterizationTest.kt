@@ -28,7 +28,7 @@ class AskBookUseCaseCharacterizationTest {
         val material = AskMaterial(
             messages = listOf(
                 ChatMessage("system", "固定系统提示"),
-                ChatMessage("user", "固定用户问题"),
+                ChatMessage("user", "【原文摘录】\n[1]（第一章）第一段原文\n[2]（第一章）第二段原文\n【问题】固定用户问题"),
             ),
             excerpts = listOf(
                 Passage(1, 0, "第一章", 0, "第一段原文", 100),
@@ -48,11 +48,24 @@ class AskBookUseCaseCharacterizationTest {
             ),
         ).collect(events::add)
 
-        assertEquals(listOf("固定系统提示", "固定用户问题"), generator.received.last().map { it.content })
+        assertEquals(listOf("固定系统提示", "【原文摘录】\n[1]（第一章）第一段原文\n[2]（第一章）第二段原文\n【问题】固定用户问题"), generator.received.last().map { it.content })
         assertEquals("答案[1]", (events.last() as AskBookEvent.Completed).result.answer)
         assertEquals(1, (events.last() as AskBookEvent.Completed).result.citations.size)
         assertFalse((events.last() as AskBookEvent.Completed).result.citesAreRefs)
         assertEquals(2, events.filterIsInstance<AskBookEvent.TextDelta>().size)
+    }
+
+    @Test
+    fun noCitationForUnsentExcerptOrSupplement() {
+        val material = AskMaterial(
+            messages = listOf(ChatMessage("user", "【原文摘录】\\n[1]（第一章）甲乙")),
+            excerpts = listOf(Passage(1, 0, "第一章", 0, "甲乙", 10), Passage(2, 0, "第一章", 2, "丙丁", 10)),
+            overviewInsufficient = true, allowModelSupplement = true,
+        )
+        val req = request(generator = FakeGenerator(emptyList()), question = "依据是什么？")
+        val result = AskBookUseCase.askResult(req, material, "【来自知识库】丙丁[2]【来自通用模型补充（非知识库）】甲乙[1]")
+        assertTrue(result.citations.isEmpty())
+        assertFalse(result.answer.contains("[2]"))
     }
 
     @Test

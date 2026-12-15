@@ -213,7 +213,7 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
-    fun lengthKeepsClosedChapterOnlyWhenEndAnchorProvesCoverage() = kotlinx.coroutines.runBlocking {
+    fun lengthRejectsWholeBatchEvenWhenClosedChapterHasEndAnchor() = kotlinx.coroutines.runBlocking {
         val raw = """
             <CH id="1" end_anchor="第一章完整原文">
               <SUMMARY>第一章已经完整闭合。</SUMMARY>
@@ -233,10 +233,10 @@ class KnowledgeChunkExtractorTest {
             ),
             includeBlockSummary = false,
         )
-        assertEquals(KnowledgeExtractionCompletion.COMPLETE, result.chapterStates[0]?.status)
+        assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[0]?.status)
         assertEquals(KnowledgeExtractionCompletion.INVALID, result.chapterStates[1]?.status)
-        assertEquals(setOf(0), result.completeChapterIds)
-        assertEquals(setOf(1), result.failedChapterIds)
+        assertTrue(result.completeChapterIds.isEmpty())
+        assertEquals(setOf(0, 1), result.failedChapterIds)
         assertTrue(result.failed)
     }
 
@@ -254,7 +254,7 @@ class KnowledgeChunkExtractorTest {
             </CH>
         """.trimIndent()
         val result = KnowledgeChunkExtractor.extract(
-            generator = FakeGenerator(raw),
+            generator = FirstThenRawGenerator(raw, events),
             title = "测试书",
             author = "作者",
             chapters = listOf(BookChapter(0, "第一章", source)),
@@ -263,6 +263,21 @@ class KnowledgeChunkExtractorTest {
         assertEquals("event_overdense", result.resultCategory)
         assertEquals(KnowledgeCallFailure.EVENT_OVERDENSE, result.failureType)
         assertEquals(setOf(0), result.failedChapterIds)
+    }
+
+    @Test
+    fun refinementAuthFailureIsPreservedInsteadOfOverwrittenByDensity() = kotlinx.coroutines.runBlocking {
+        val source = (0 until 900).joinToString("") { "事件${it}发生变化。" }
+        val result = KnowledgeChunkExtractor.extract(
+            generator = SplitRefinementAuthGenerator(),
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(0, "第一章", source)),
+            includeBlockSummary = false,
+        )
+
+        assertEquals(KnowledgeCallFailure.AUTH, result.failureType)
+        assertTrue(result.errorMessage.orEmpty().contains("余额或免费额度用完"))
     }
 
     @Test
@@ -455,6 +470,28 @@ class KnowledgeChunkExtractorTest {
     }
 
     @Test
+    fun missingSegmentSummaryIsRepairedWithoutReextractingEvents() = kotlinx.coroutines.runBlocking {
+        val source = (1..800).joinToString("") { "第${it}句用于组成超长章节。" }
+        val generator = SummaryRepairSegmentGenerator()
+        val result = KnowledgeChunkExtractor.extract(
+            generator = generator,
+            title = "测试书",
+            author = "作者",
+            chapters = listOf(BookChapter(17, "超长章", source)),
+            includeBlockSummary = false,
+        )
+        assertFalse(result.failed)
+        assertTrue(result.raw.contains("SUMMARY_REPAIR"))
+        val mergedSummary = result.draft?.chapters?.single()?.summary.orEmpty()
+        assertTrue(
+            "summary=$mergedSummary repairCalls=${generator.summaryRepairCalls}",
+            mergedSummary.contains("补回的末段摘要"),
+        )
+        assertTrue(generator.summaryRepairCalls == 1)
+        assertEquals(KnowledgeExtractionCompletion.EMPTY_CONFIRMED, result.eventStates[17])
+    }
+
+    @Test
     fun oversizedChapterIsSplitEvenWhenBatchedWithShortChapter() = kotlinx.coroutines.runBlocking {
         val longSource = (1..800).joinToString("") { "第${it}句用于组成超长章节。" }
         val result = KnowledgeChunkExtractor.extract(
@@ -505,6 +542,58 @@ class KnowledgeChunkExtractorTest {
         }
     }
 
+    private class FirstThenRawGenerator(
+        private val first: String,
+        private val second: String,
+    ) : TextGenerator {
+        override val label = "fake-refine"
+        override val cacheTag = "fake-refine"
+        private var calls = 0
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            calls++
+            emit(AiChunk.Text(if (calls == 1) first else second))
+            emit(AiChunk.Done)
+        }
+    }
+
+    private class SplitRefinementAuthGenerator : TextGenerator {
+        override val label = "fake-refine-auth"
+        override val cacheTag = "fake-refine-auth"
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            val prompt = messages.last().content
+            if (prompt.contains("<CANDIDATES>")) {
+                emit(
+                    AiChunk.Failed(
+                        "余额或免费额度用完了，请到服务商网站充值或换一个服务",
+                        false,
+                    ),
+                )
+                return@flow
+            }
+            val sourceId = Regex("""<SOURCE\s+id="(\d+)"""").find(prompt)?.groupValues?.get(1) ?: "1"
+            val quotes = Regex("""事件\d+发生变化。""").findAll(prompt)
+                .map { it.value }
+                .distinct()
+                .take(16)
+                .toList()
+            val events = quotes.mapIndexed { index, quote ->
+                """<EVENT evidence="$quote" participants="林风">事件${index + 1}</EVENT>"""
+            }.joinToString("\n")
+            emit(AiChunk.Text("<CH id=\"$sourceId\"><SUMMARY>分段摘要。</SUMMARY>$events</CH>"))
+            emit(AiChunk.Done)
+        }
+    }
+
     private class CoverageRepairGenerator(
         private val initialRaw: String,
     ) : TextGenerator {
@@ -549,6 +638,41 @@ class KnowledgeChunkExtractorTest {
                 ?.get(1)
                 ?: "0"
             emit(AiChunk.Text("<CH id=\"$sourceId\"><SUMMARY>分段摘要。</SUMMARY><NO_EVENTS/></CH>"))
+            emit(AiChunk.Done)
+        }
+    }
+
+    private class SummaryRepairSegmentGenerator : TextGenerator {
+        override val label = "fake-summary-repair"
+        override val cacheTag = "fake-summary-repair"
+        private var initialCalls = 0
+        var summaryRepairCalls = 0
+            private set
+
+        override fun stream(
+            messages: List<ChatMessage>,
+            maxTokens: Int?,
+            temperature: Double?,
+        ): Flow<AiChunk> = flow {
+            val prompt = messages.last().content
+            val summaryOnly = messages.first().content.contains("本轮只提取本章摘要和主要人物")
+            val response = if (summaryOnly) {
+                summaryRepairCalls++
+                """<CH id="1"><SUMMARY>补回的末段摘要。</SUMMARY></CH>"""
+            } else {
+                val sourceId = Regex("""<SOURCE\s+id="(\d+)"""")
+                    .find(prompt)
+                    ?.groupValues
+                    ?.get(1)
+                    ?: "1"
+                initialCalls++
+                if (initialCalls == 1) {
+                    """<CH id="$sourceId"><SUMMARY> </SUMMARY><NO_EVENTS/></CH>"""
+                } else {
+                    """<CH id="$sourceId"><SUMMARY>分段摘要。</SUMMARY><NO_EVENTS/></CH>"""
+                }
+            }
+            emit(AiChunk.Text(response))
             emit(AiChunk.Done)
         }
     }

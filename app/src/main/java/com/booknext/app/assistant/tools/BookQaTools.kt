@@ -128,8 +128,17 @@ class BookQaTools @Inject constructor(
                 "overviewInsufficient" to result.overviewInsufficient,
                 "knowledgeComplete" to result.knowledgeComplete,
                 "allowModelSupplement" to result.allowModelSupplement,
+                "citesAreRefs" to result.citesAreRefs,
                 "citations" to result.citations.map {
+                    val sourcePassage = result.excerpts.getOrNull(it.n - 1)
                     mapOf(
+                        "n" to it.n,
+                        "stableChapterId" to sourcePassage?.stableChapterId,
+                        "chapterHash" to sourcePassage?.chapterHash,
+                        "sourceId" to sourcePassage?.sourceId,
+                        "start" to sourcePassage?.start,
+                        "end" to sourcePassage?.let { p -> p.start + p.text.length },
+                        "progression" to it.progression,
                         "chapter" to it.chapter,
                         "title" to it.title,
                         "snippet" to it.snippet,

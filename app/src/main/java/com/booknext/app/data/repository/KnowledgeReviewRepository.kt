@@ -27,6 +27,7 @@ data class KnowledgeReviewIssue(
 )
 
 data class KnowledgeReviewSuspected(
+    val historical: Boolean,
     val id: Long,
     val aliasText: String,
     val candidateName: String,
@@ -110,6 +111,7 @@ class KnowledgeReviewRepository @Inject constructor(
             }
         val suspected = snapshot.suspectedLinks.map { link ->
             KnowledgeReviewSuspected(
+                historical = link.confidence == "HISTORY",
                 id = link.id,
                 aliasText = link.aliasText,
                 candidateName = link.candidateEntityId?.let(entityNames::get).orEmpty(),

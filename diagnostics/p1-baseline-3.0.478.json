@@ -1,0 +1,112 @@
+{
+  "baseline": "P1-3.0.478",
+  "date": "2026-12-15",
+  "status": "P1_INTERNAL_ACCEPTED",
+  "p1Scorecard": {
+    "passed": true,
+    "passedCount": 25,
+    "totalChecks": 25,
+    "path": "diagnostics/kb-p1-round7-2026-12-15/p1-scorecard-final.json",
+    "sha256": "48EED16148381B339DA8685FB949DFD30749E868170EF7CF8A24E00C9DCE126D"
+  },
+  "device": {
+    "model": "CPH2415",
+    "serial": "bdc9f62"
+  },
+  "app": {
+    "versionName": "3.0.478",
+    "versionCode": 478,
+    "file": "BookNext-v3.0.478-p1-event-layer-final-debug.apk",
+    "bytes": 129494124,
+    "sha256": "7FF89247E99D47754D547D26D11E63EC5ECE97A5DBF6311252ED9F4D3A377149"
+  },
+  "androidTestApk": {
+    "file": "app-debug-androidTest-round7-478.apk",
+    "bytes": 1997930,
+    "sha256": "8ACFECDA0E1824F315F33ED5FB95F9244CD698E259500236B34C2176D104DB4D"
+  },
+  "frozenDataset": {
+    "name": "internal L2 v2",
+    "dev": {
+      "path": "diagnostics/kb-internal-l2-v2-2026-12-15/internal-release-dev.json",
+      "bytes": 214428,
+      "sha256": "D6DF69DE55A0DF1B6DF7B5061670B5AFBC546190DCC036C942074299F30DC081"
+    },
+    "locked": {
+      "path": "diagnostics/kb-internal-l2-v2-2026-12-15/internal-release-locked.json",
+      "bytes": 216204,
+      "sha256": "F7771405CEC4A21ED9C45BECDB775B86F0E88463DD1CB756B276D48C3AB2B868"
+    }
+  },
+  "finalRun": {
+    "devSummary": {
+      "path": "diagnostics/kb-p1-round7-2026-12-15/dev-478/device.summary.json",
+      "bytes": 46950,
+      "sha256": "988577BBD5EBE83C1B00A6F5D36E1D07EA76CBCCF80CFA513754941086B83A6D"
+    },
+    "lockedSummary": {
+      "path": "diagnostics/kb-p1-round7-2026-12-15/locked-478/device.summary.json",
+      "bytes": 47837,
+      "sha256": "B321D8670574C9B2560FE758AAA3D4C202E05C74922B6EB6D7D6305286035095"
+    },
+    "devRawJsonl": {
+      "path": "diagnostics/kb-p1-round7-2026-12-15/dev-478/device-raw.jsonl",
+      "bytes": 28222210,
+      "sha256": "4D7A7F14483DC9BC72D61BF313CB813C15C1269969AE7267F885B36672FA45AB"
+    },
+    "lockedRawJsonl": {
+      "path": "diagnostics/kb-p1-round7-2026-12-15/locked-478/device-raw.jsonl",
+      "bytes": 28849511,
+      "sha256": "F8EB6BAAA31892F49EB32379A501986D6BCE4BBD1FF586D15C67C626AB367ED8"
+    },
+    "comparison": {
+      "path": "diagnostics/kb-p1-round7-2026-12-15/round6-vs-round7-comparison.json",
+      "bytes": 691634,
+      "sha256": "34B58F5BAF9B0FD33879A220885A459DF84BF3D12513ABC87CFC3F2F0D4F4231"
+    }
+  },
+  "metrics": {
+    "dev": {
+      "chapterHit8": 1.0,
+      "evidenceHit5": 0.9571,
+      "evidenceHit8": 0.9714,
+      "complete8": 0.9643,
+      "mrr8": 0.8139,
+      "ndcg8": 0.8534,
+      "p95Ms": 105.02
+    },
+    "locked": {
+      "chapterHit8": 0.9929,
+      "evidenceHit5": 0.9357,
+      "evidenceHit8": 0.9714,
+      "complete8": 0.95,
+      "mrr8": 0.809,
+      "ndcg8": 0.8489,
+      "p95Ms": 110.56,
+      "p99Ms": 184.97
+    },
+    "devLockedHit5GapPp": 2.14,
+    "spoilerViolations": 0,
+    "aliasExpanded": {
+      "dev": 5,
+      "locked": 3
+    }
+  },
+  "verification": {
+    "jvmSuites": 154,
+    "jvmTests": 1082,
+    "jvmFailures": 0,
+    "jvmErrors": 0,
+    "jvmSkipped": 1,
+    "p0BooksCompleted": 5,
+    "p0Violations": 0,
+    "p0WorkflowTests": 7,
+    "evidenceAuditTotal": 8777,
+    "evidenceAuditMismatches": 0
+  },
+  "externalArchive": "G:\\code\\BookNext Reader对话记录\\复制文档\\知识库文件源代码\\7",
+  "notes": [
+    "Raw JSONL, database copies, device logs and APKs are archived outside Git to avoid repository bloat.",
+    "This baseline is the internal L2 v2 retrieval acceptance baseline, not an independent human-reviewed dataset or a full production graph certification."
+  ]
+}

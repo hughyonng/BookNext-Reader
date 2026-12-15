@@ -52,8 +52,10 @@ object KnowledgeChapterSegmenter {
         var cursor = 0
         val starts = ArrayList<Int>(pieces.size)
         val segments = pieces.mapIndexed { index, text ->
-            starts += cursor
-            cursor += text.length
+            val start = chapter.text.indexOf(text, cursor)
+            require(start >= cursor) { "分段无法映射到原文" }
+            starts += start
+            cursor = start + text.length
             BookChapter(
                 index = index,
                 title = "${chapter.title}（第 ${index + 1}/${pieces.size} 段）",
@@ -95,7 +97,8 @@ object KnowledgeChapterSegmentMerger {
     private fun mergeEvents(values: List<KnowledgeEvidenceCandidate>): List<KnowledgeEvidenceCandidate> {
         val seen = LinkedHashMap<String, KnowledgeEvidenceCandidate>()
         values.forEach { value ->
-            val key = ChapterIdentityPlanner.normalizeForIdentity(value.quote)
+            val key = listOf(ChapterIdentityPlanner.normalizeForIdentity(value.quote), value.charStart, value.charEnd,
+                value.actorMention, value.patientMention, value.eventType).joinToString("\u0000")
             val previous = seen[key]
             seen[key] = if (previous == null) {
                 value
@@ -117,17 +120,9 @@ object KnowledgeChapterSegmentMerger {
     private fun mergeNamed(values: List<KnowledgeNamedDraft>): List<KnowledgeNamedDraft> {
         val merged = ArrayList<KnowledgeNamedDraft>()
         values.forEach { value ->
-            val valueKeys = (value.aliases + value.name)
-                .map(ChapterIdentityPlanner::normalizeForIdentity)
-                .filter(String::isNotBlank)
-                .toSet()
-            if (valueKeys.isEmpty()) return@forEach
+            if (value.name.isBlank()) return@forEach
             val index = merged.indexOfFirst { existing ->
-                val existingKeys = (existing.aliases + existing.name)
-                    .map(ChapterIdentityPlanner::normalizeForIdentity)
-                    .filter(String::isNotBlank)
-                    .toSet()
-                existingKeys.any { it in valueKeys }
+                ChapterIdentityPlanner.normalizeForIdentity(existing.name) == ChapterIdentityPlanner.normalizeForIdentity(value.name)
             }
             if (index < 0) {
                 merged += value
@@ -148,8 +143,8 @@ object KnowledgeChapterSegmentMerger {
                         },
                     note = existing.note.takeIf { it.length >= value.note.length } ?: value.note,
                     evidence = existing.evidence.takeIf { it.isNotBlank() } ?: value.evidence,
-                    charStart = existing.charStart.takeIf { it > 0 } ?: value.charStart,
-                    charEnd = existing.charEnd.takeIf { it > 0 } ?: value.charEnd,
+                    charStart = existing.charStart.takeIf { existing.charEnd > it } ?: value.charStart,
+                    charEnd = existing.charEnd.takeIf { it > existing.charStart } ?: value.charEnd,
                 )
             }
         }

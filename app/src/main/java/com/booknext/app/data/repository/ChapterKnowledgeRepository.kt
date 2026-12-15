@@ -150,6 +150,20 @@ class ChapterKnowledgeRepository @Inject constructor(
 
     suspend fun statusesFor(bookId: String) = statusDao.forBook(bookId)
 
+    /** V2 结构化结果里没有人物标签本身就是明确的空集合，用于修正旧桥接逻辑留下的伪失败状态。 */
+    suspend fun confirmEmptyCharacters(bookId: String, chapterIndex: Int) {
+        val previous = statusDao.forChapter(bookId, chapterIndex) ?: return
+        if (previous.characterStatus == ChapterKnowledgeStatus.EMPTY_CONFIRMED) return
+        statusDao.upsertAll(
+            listOf(
+                previous.copy(
+                    characterStatus = ChapterKnowledgeStatus.EMPTY_CONFIRMED,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            ),
+        )
+    }
+
     /** 旧版零事件章节中，尚未得到 EVENT 或 NO_EVENTS 明确确认的章节。 */
     suspend fun zeroEventChaptersNeedingConfirmation(bookId: String): Set<Int> =
         statusDao.zeroEventChaptersNeedingConfirmation(bookId).toSet()

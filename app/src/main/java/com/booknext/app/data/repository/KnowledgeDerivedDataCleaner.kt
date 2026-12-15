@@ -39,6 +39,9 @@ class KnowledgeDerivedDataCleaner @Inject constructor(
     suspend fun clear(bookId: String) {
         require(bookId.isNotBlank()) { "bookId 不能为空" }
         database.withTransaction {
+            KnowledgeCorrectionJournal(database.openHelper.writableDatabase).clear(bookId)
+            database.queueKnowledgeIndex(bookId, emptyList())
+            database.openHelper.writableDatabase.execSQL("DELETE FROM kb_dirty WHERE book=?", arrayOf(bookId))
             dependencyDao.clearDependencies(bookId)
             dependencyDao.clearBlocks(bookId)
 
@@ -57,6 +60,7 @@ class KnowledgeDerivedDataCleaner @Inject constructor(
             entityDao.clearEvidence(bookId)
             entityDao.clearEntities(bookId)
             attributeDao.clearBook(bookId)
+            database.knowledgeAliasResolutionDao().clearForBook(bookId)
 
             chapterKnowledge.clear(bookId)
             sourceMetaDao.deleteForBook(bookId)

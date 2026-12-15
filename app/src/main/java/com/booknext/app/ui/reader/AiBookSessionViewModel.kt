@@ -25,6 +25,7 @@ import com.booknext.app.ai.ReadPrompts
 import com.booknext.app.ai.SavedChat
 import com.booknext.app.ai.SpoilerGuard
 import com.booknext.app.data.repository.ChapterKnowledgeRepository
+import com.booknext.app.data.repository.KnowledgeP0Reconciler
 import com.booknext.app.data.repository.KnowledgeReadRepository
 import com.booknext.app.domain.bookqa.AskBookEvent
 import com.booknext.app.domain.bookqa.AskBookMode
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -58,9 +60,11 @@ class AiBookSessionViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val chapterKnowledge: ChapterKnowledgeRepository,
     private val knowledgeRead: KnowledgeReadRepository,
+    private val passageStore: com.booknext.app.data.repository.KnowledgePassageStore,
     private val knowledgeStateDao: KnowledgeBuildStateDao,
     private val knowledgeDependencyDao: KnowledgeDependencyDao,
     private val knowledgeEventGraphDao: KnowledgeEventGraphDao,
+    private val p0Reconciler: KnowledgeP0Reconciler,
     private val knowledge: AiBookKnowledgeCoordinator,
     private val knowledgeReview: KnowledgeReviewCoordinator,
     private val askBook: AskBookUseCase,
@@ -168,6 +172,23 @@ class AiBookSessionViewModel @Inject constructor(
         this.title = title
         this.author = author
         knowledge.open(bookId, title, author)
+        knowledgeAuxJobs += viewModelScope.launch(Dispatchers.IO) {
+            val snap = corpus.filterNotNull().first { it.bookKey == bookId && it.chapters.isNotEmpty() }
+            try {
+                p0Reconciler.reconcile(bookId, snap.chapters)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("BookNext", "知识库 P0 对账失败，保留已有状态", failure)
+            }
+            try {
+                passageStore.backfillOnOpen(bookId, snap.chapters, knowledgeStateDao.identitiesFor(bookId))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("BookNext", "补建原文索引失败，保留原定位", failure)
+            }
+        }
         _selection.value = settings.modelSelection(AiSurface.BOOK_SHEET)
         _source.value = _selection.value.source
         _knowledgeSelection.value = settings.modelSelection(AiSurface.KNOWLEDGE)
@@ -478,6 +499,12 @@ class AiBookSessionViewModel @Inject constructor(
         knowledgeReview.open(bookKey(), corpus.value?.pos?.chapter ?: 0, _guard.value)
     }
 
+    override fun repairKnowledgeHistory() {
+        corpus.value?.let { knowledgeReview.repair(it.bookKey, it.chapters) }
+    }
+
+    override fun undoKnowledgeEdit() = knowledgeReview.undo()
+
     override fun mergeKnowledgeEntities(sourceEntityId: String, targetEntityId: String) =
         knowledgeReview.merge(sourceEntityId, targetEntityId)
 
@@ -486,6 +513,9 @@ class AiBookSessionViewModel @Inject constructor(
 
     override fun splitKnowledgeEntity(entityId: String, aliasText: String, newName: String) =
         knowledgeReview.split(entityId, aliasText, newName)
+
+    override fun confirmKnowledgeParticipant(link: Long, person: String) =
+        knowledgeReview.confirmParticipant(link, person)
 
     override fun rejectKnowledgeSuspected(linkId: Long) = knowledgeReview.rejectSuspected(linkId)
 

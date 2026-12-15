@@ -7,7 +7,6 @@ import com.booknext.app.ai.EventParticipantResolver
 import com.booknext.app.ai.ItemQualityPolicy
 import com.booknext.app.ai.KnowledgeNarratorIdentity
 import com.booknext.app.ai.ItemQualityDecision
-import com.booknext.app.ai.KnowledgeChapterDraft
 import com.booknext.app.ai.KnowledgeChunkDraft
 import com.booknext.app.ai.KnowledgeNamedDraft
 import com.booknext.app.ai.KnowledgeNamePolicy
@@ -69,19 +68,10 @@ class KnowledgeV2Writer @Inject constructor(
 
     private data class ItemDecisionRecord(
         val decision: ItemQualityDecision,
-        val chapterDraft: KnowledgeChapterDraft,
         val chapter: ChapterIdentityEntity,
         val evidenceId: String,
         val charStart: Long,
         val charEnd: Long,
-    )
-
-    private data class SearchIndexPayload(
-        val facts: List<KnowledgeFactEntity>,
-        val entityText: Map<String, String>,
-        val events: List<KnowledgeEventEntity>,
-        val eventChapters: Map<String, Int>,
-        val block: KnowledgeBlockEntity?,
     )
 
     suspend fun writeBlock(
@@ -106,16 +96,34 @@ class KnowledgeV2Writer @Inject constructor(
             return Result(false, "缺少章节身份：${missingIdentities.joinToString(",")}")
         }
         return writeMutex.withLock {
-        correction.reconcileLegacyEntities(bookId)
-        val searchPayload = database.withTransaction {
+        database.withTransaction {
+        val fresh = draft.chapters.mapNotNull {
+            database.knowledgeBuildStateDao().identityAt(bookId, it.chapterIndex)
+        }.associateBy { it.chapterIndex }
+        check(draft.chapters.all {
+            val original = identities.getValue(it.chapterIndex)
+            val current = fresh[it.chapterIndex]
+            current != null && current.stableChapterId == original.stableChapterId && current.normalizedContentHash == original.normalizedContentHash &&
+                chapterSources[it.chapterIndex]?.let { text ->
+                    ChapterIdentityPlanner.sha256(ChapterIdentityPlanner.normalizeForIdentity(text))
+                } == current.normalizedContentHash
+        }) { "正文版本已变化，取消旧任务写入" }
         val allEntities = entityDao.allEntities(bookId).associateBy { it.entityId }.toMutableMap()
+        val blocked = entityDao.blockedAliases(bookId).toHashSet()
         val aliases = entityDao.allAliases(bookId)
             .mapNotNull { alias ->
                 val type = allEntities[alias.entityId]?.entityType ?: return@mapNotNull null
                 "$type:${alias.normalizedAlias}" to alias
             }
-            .toMap()
-            .toMutableMap()
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, rows) ->
+                val manual = rows.filter { it.confidence == "MANUAL" }
+                val usable = if (manual.isEmpty()) rows else manual
+                if (usable.distinctBy { it.entityId }.size == 1 &&
+                    (manual.isNotEmpty() || rows.first().normalizedAlias !in blocked))
+                    usable.minByOrNull { it.firstSeenChapterIndex }!!
+                else rows.first().copy(entityId = "") // 歧义键只作占位，不允许推断身份
+            }.toMutableMap()
         val entitiesToWrite = LinkedHashMap<String, CanonicalEntityEntity>()
         val aliasesToWrite = LinkedHashMap<String, EntityAliasEntity>()
         val mentions = ArrayList<ChapterEntityMentionEntity>()
@@ -123,34 +131,17 @@ class KnowledgeV2Writer @Inject constructor(
         val evidences = LinkedHashMap<String, KnowledgeEvidenceEntity>()
         val events = ArrayList<KnowledgeEventEntity>()
         val eventParticipants = ArrayList<EventParticipantEntity>()
+        val manualParticipants = ArrayList<EventParticipantEntity>()
         val eventSources = ArrayList<EventSourceEntity>()
         val suspectedLinks = ArrayList<EntitySuspectedLinkEntity>()
         val suppressedFactIds = HashSet<String>()
         val suppressedEventIds = HashSet<String>()
-        val suppressedEventSignatures = ArrayList<Pair<String, String>>()
+
         val itemDecisionRecords = ArrayList<ItemDecisionRecord>()
         val narratorDraft = narrator?.toDraft()
-        val narratorChapter = narrator?.let { identities[it.chapterIndex] }
-        if (narratorDraft != null && narratorChapter != null) {
-            addNamed(
-                bookId = bookId,
-                chapter = narratorChapter,
-                type = KnowledgeEntityType.PERSON,
-                values = listOf(narratorDraft),
-                sourceText = chapterSources[narratorChapter.chapterIndex],
-                allEntities = allEntities,
-                aliases = aliases,
-                entitiesToWrite = entitiesToWrite,
-                aliasesToWrite = aliasesToWrite,
-                mentions = mentions,
-                facts = facts,
-                evidences = evidences,
-                suspectedLinks = suspectedLinks,
-            )
-        }
-
         for (chapterDraft in draft.chapters) {
             val chapter = identities.getValue(chapterDraft.chapterIndex)
+            val suppressedEventSignatures = ArrayList<Pair<String, String>>()
             dependencyDao.markBlocksStaleCovering(bookId, chapter.chapterIndex, System.currentTimeMillis())
             entityDao.clearMentionsForChapter(bookId, chapter.stableChapterId)
             suppressedFactIds += eventDao.factIdsForChapterWithType(
@@ -180,6 +171,9 @@ class KnowledgeV2Writer @Inject constructor(
             eventDao.clearFactsForChapter(bookId, chapter.stableChapterId)
             val oldEventIds = eventDao.eventIdsForChapter(bookId, chapter.stableChapterId)
             if (oldEventIds.isNotEmpty()) {
+                oldEventIds.chunked(400).forEach { ids ->
+                    manualParticipants += eventDao.participantsFor(ids).filter { it.resolutionMethod == "manual" }
+                }
                 eventDao.clearParticipantsFor(oldEventIds)
                 eventDao.clearSourcesFor(oldEventIds)
                 eventDao.clearEventsFor(oldEventIds)
@@ -197,21 +191,28 @@ class KnowledgeV2Writer @Inject constructor(
                         sourceText = chapterSources[chapter.chapterIndex],
                     )
                 }
+                ?.takeIf { it.charEnd > it.charStart }
                 ?.also { evidences[it.evidenceId] = it }
             val uniqueEvents = chapterDraft.events.distinctBy { event ->
                 ChapterIdentityPlanner.normalizeForIdentity(event.text) + "\u0000" +
-                    ChapterIdentityPlanner.normalizeForIdentity(event.quote)
+                    ChapterIdentityPlanner.normalizeForIdentity(event.quote) + ":" + event.charStart + ":" + event.charEnd + ":" + event.actorMention + ":" + event.patientMention + ":" + event.eventType
             }
             val itemQuality = ItemQualityPolicy.filter(chapterDraft.items, uniqueEvents)
             val qualityItems = itemQuality.kept
-            val participantCharacters = if (narratorDraft == null) {
+            val participantCharacters = if (narratorDraft == null || narrator.chapterIndex > chapter.chapterIndex) {
                 chapterDraft.characters
             } else {
                 (chapterDraft.characters + narratorDraft).distinctBy {
                     ChapterIdentityPlanner.normalizeForIdentity(it.name)
                 }
             }
-            val participantChapter = chapterDraft.copy(characters = participantCharacters)
+            addNamed(
+                bookId, chapter, KnowledgeEntityType.PERSON,
+                if (narratorDraft != null && narrator.chapterIndex == chapter.chapterIndex)
+                    participantCharacters else chapterDraft.characters,
+                chapterSources[chapter.chapterIndex],
+                allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
+            )
 
             val oldExtraction = ExtractPrompts.ChapterExtraction(
                 summary = chapterDraft.summary,
@@ -220,6 +221,8 @@ class KnowledgeV2Writer @Inject constructor(
                 places = chapterDraft.places.map { it.name },
                 factions = chapterDraft.factions.map { it.name },
                 items = qualityItems.map { ExtractPrompts.NamedNote(it.name, it.note) },
+                sawCharsLine = true,
+                charsExplicitlyEmpty = chapterDraft.characters.isEmpty(),
             )
             val eventStatus = when {
                 chapterDraft.events.isNotEmpty() -> ChapterKnowledgeStatus.DONE
@@ -240,6 +243,7 @@ class KnowledgeV2Writer @Inject constructor(
                 stableChapterId = chapter.stableChapterId,
                 chapterIndex = chapter.chapterIndex,
                 factType = "SUMMARY",
+                state = "source:" + chapter.normalizedContentHash,
                 predicate = "summary",
                 objectText = chapterDraft.summary,
                 knowledgeType = summaryKnowledgeType,
@@ -263,6 +267,7 @@ class KnowledgeV2Writer @Inject constructor(
                     proposedEnd = event.charEnd,
                     sourceText = chapterSources[chapter.chapterIndex],
                 )
+                check(ev.charEnd > ev.charStart) { "事件缺少可定位的原文，不能将本章标记为已完成" }
                 evidences[ev.evidenceId] = ev
                 val eventId = stableId(
                     "event",
@@ -270,6 +275,7 @@ class KnowledgeV2Writer @Inject constructor(
                     chapter.stableChapterId,
                     ChapterIdentityPlanner.normalizeForIdentity(event.text),
                     ChapterIdentityPlanner.normalizeForIdentity(event.quote),
+                    event.charStart.toString(), event.charEnd.toString(), event.actorMention, event.patientMention, event.eventType,
                 )
                 val normalizedText = ChapterIdentityPlanner.normalizeForIdentity(event.text)
                 val normalizedQuote = ChapterIdentityPlanner.normalizeForIdentity(event.quote)
@@ -295,27 +301,80 @@ class KnowledgeV2Writer @Inject constructor(
                     promptVersion = ChapterExtractor.PROMPT_VERSION,
                     schemaVersion = ChapterExtractor.SCHEMA_VERSION,
                 )
+                val verifiedCharacters = participantCharacters.map { person ->
+                    val primary = aliases["PERSON:" + ChapterIdentityPlanner.normalizeForIdentity(person.name)]
+                    person.copy(aliases = person.aliases.filter { name ->
+                        val alias = aliases["PERSON:" + ChapterIdentityPlanner.normalizeForIdentity(name)]
+                        alias != null && alias.entityId.isNotBlank() && alias.entityId == primary?.entityId &&
+                            alias.firstSeenChapterIndex <= chapter.chapterIndex && alias.evidenceId != null
+                    })
+                }
                 val participantResolution = EventParticipantResolver.resolve(
-                    event,
-                    participantCharacters,
-                    narrator,
+                    event, verifiedCharacters, narrator?.takeIf { it.chapterIndex <= chapter.chapterIndex },
                 )
-                participantResolution.names.mapNotNull { name ->
-                    resolveNamedEntityId(
-                        name = name,
-                        chapter = participantChapter,
-                        bookId = bookId,
-                        allEntities = allEntities,
-                        aliases = aliases,
-                    )
-                }.distinct().forEach { entityId ->
+                val hints = (event.participants + event.actorMention + event.patientMention).filter { it.isNotBlank() }
+                val resolvedNames = verifiedCharacters.filter { it.name in participantResolution.names }
+                    .flatMap { it.aliases + it.name }.map(ChapterIdentityPlanner::normalizeForIdentity).toSet()
+                hints.distinct().forEach { hint ->
+                    val key = ChapterIdentityPlanner.normalizeForIdentity(hint)
+                    if (key.isNotBlank() && key !in resolvedNames) {
+                        suspectedLinks += EntitySuspectedLinkEntity(bookId = bookId, aliasText = hint,
+                            normalizedAlias = key, candidateEntityId = null, suggestedCanonicalEntityId = null,
+                            evidenceId = ev.evidenceId)
+                    }
+                }
+                val roles = linkedMapOf<String, MutableSet<String>>()
+                for (name in participantResolution.names) {
+                    val key = ChapterIdentityPlanner.normalizeForIdentity(name)
+                    val local = mentions.asSequence().filter {
+                        it.stableChapterId == chapter.stableChapterId && it.normalizedAlias == key
+                    }.mapNotNull { it.entityId }.filter { allEntities[it]?.entityType == "PERSON" }.distinct().toList()
+                    val alias = aliases["PERSON:$key"]?.takeIf {
+                        it.firstSeenChapterIndex <= chapter.chapterIndex && it.entityId.isNotBlank() &&
+                            (it.evidenceId != null || allEntities[it.entityId]?.canonicalName == name)
+                    }
+                    val id = if (local.isEmpty()) alias?.entityId else local.singleOrNull()
+                    if (id == null || allEntities[id]?.bookId != bookId) {
+                        suspectedLinks += EntitySuspectedLinkEntity(bookId = bookId, aliasText = name,
+                            normalizedAlias = key, candidateEntityId = null, suggestedCanonicalEntityId = null,
+                            evidenceId = ev.evidenceId)
+                        continue
+                    }
+                    val role = roles.getOrPut(id) { linkedSetOf() }
+                    val names = verifiedCharacters.firstOrNull { it.name == name }?.aliases.orEmpty() + name
+                    if (event.actorMention in names) role += "actor"
+                    if (event.patientMention in names) role += "patient"
+                }
+                roles.forEach { (id, role) ->
                     eventParticipants += EventParticipantEntity(
-                        eventId = eventId,
-                        entityId = entityId,
-                        evidenceId = ev.evidenceId,
-                        confidence = participantResolution.confidence,
+                        eventId = eventId, entityId = id, role = role.joinToString("|"),
+                        evidenceId = ev.evidenceId, confidence = participantResolution.confidence,
                         resolutionMethod = participantResolution.method,
                     )
+                }
+                // 仅使用逐字证据中方向明确的关系，不把同场、称谓猜测写成事实。
+                val people = roles.keys.mapNotNull { id ->
+                    val name = allEntities[id]?.canonicalName ?: return@mapNotNull null
+                    (id to name).takeIf { name.length >= 2 && name in ev.quoteText }
+                }
+                if (people.size == 2 && ev.charEnd > ev.charStart) {
+                    for ((subject, name) in people) {
+                        val (other, target) = people.single { it.first != subject }
+                        val a = Regex.escape(name)
+                        val b = Regex.escape(target)
+                        val relation = Regex("${a}的(父亲|母亲|生父|生母)(?:是|叫|名叫)$b").find(ev.quoteText)
+                            ?: Regex("${a}(?:将|把)[^，。！？]{1,16}?(交给|送给|赠给)了?$b").find(ev.quoteText)
+                            ?: continue
+                        val predicate = relation.groupValues[1]
+                        facts += KnowledgeFactEntity(
+                            factId = stableId("relation", eventId, subject, predicate, other),
+                            bookId = bookId, stableChapterId = chapter.stableChapterId, chapterIndex = chapter.chapterIndex,
+                            factType = "RELATION", subjectEntityId = subject, objectEntityId = other,
+                            predicate = predicate, objectText = relation.value, evidenceId = ev.evidenceId,
+                            confidence = event.confidence, knowledgeType = events.last().knowledgeType,
+                            promptVersion = ChapterExtractor.PROMPT_VERSION, schemaVersion = ChapterExtractor.SCHEMA_VERSION,
+                        )
+                    }
                 }
                 eventSources += EventSourceEntity(
                     eventId = eventId,
@@ -326,11 +385,6 @@ class KnowledgeV2Writer @Inject constructor(
                 )
             }
 
-            addNamed(
-                bookId, chapter, KnowledgeEntityType.PERSON, chapterDraft.characters,
-                chapterSources[chapter.chapterIndex],
-                allEntities, aliases, entitiesToWrite, aliasesToWrite, mentions, facts, evidences, suspectedLinks,
-            )
             addNamed(
                 bookId, chapter, KnowledgeEntityType.PLACE, chapterDraft.places,
                 chapterSources[chapter.chapterIndex],
@@ -358,10 +412,10 @@ class KnowledgeV2Writer @Inject constructor(
                     proposedEnd = decision.item.charEnd,
                     sourceText = chapterSources[chapter.chapterIndex],
                 )
+                if (evidenceEntity.charEnd <= evidenceEntity.charStart) return@forEach
                 evidences[evidenceEntity.evidenceId] = evidenceEntity
                 itemDecisionRecords += ItemDecisionRecord(
                     decision = decision,
-                    chapterDraft = chapterDraft,
                     chapter = chapter,
                     evidenceId = evidenceEntity.evidenceId,
                     charStart = evidenceEntity.charStart,
@@ -379,11 +433,19 @@ class KnowledgeV2Writer @Inject constructor(
         )
         entityDao.upsertEntities(entitiesToWrite.values.toList())
         aliasesToWrite.values.forEach { entityDao.upsertAlias(it) }
-        mentions.forEach { entityDao.insertMention(it) }
+        mentions.distinctBy { listOf(it.stableChapterId, it.entityId, it.normalizedAlias, it.evidenceId) }
+            .forEach { entityDao.insertMention(it) }
         entityDao.upsertEvidenceAll(evidences.values.toList())
         entityAttributeDao.upsertAll(entityAttributes)
-        suspectedLinks.distinctBy {
-            listOf(it.bookId, it.normalizedAlias, it.candidateEntityId.orEmpty(), it.suggestedCanonicalEntityId.orEmpty())
+        val priorLinks = mutableSetOf<Pair<String, String>>()
+        database.openHelper.writableDatabase.query(
+            "SELECT normalizedAlias,COALESCE(evidenceId,'') FROM entity_suspected_links WHERE bookId=?",
+            arrayOf(bookId),
+        ).use { cursor ->
+            while (cursor.moveToNext()) priorLinks += cursor.getString(0) to cursor.getString(1)
+        }
+        suspectedLinks.filterNot { (it.normalizedAlias to it.evidenceId.orEmpty()) in priorLinks }.distinctBy {
+            listOf(it.bookId, it.normalizedAlias, it.candidateEntityId.orEmpty(), it.suggestedCanonicalEntityId.orEmpty(), it.evidenceId.orEmpty())
         }.forEach { entityDao.insertSuspectedLink(it) }
         val finalFacts = facts.map {
             if (it.factId in suppressedFactIds) it.copy(knowledgeType = KnowledgeType.CONTRADICTED.name) else it
@@ -391,25 +453,19 @@ class KnowledgeV2Writer @Inject constructor(
         val finalEvents = events.map {
             if (it.eventId in suppressedEventIds) it.copy(knowledgeType = KnowledgeType.CONTRADICTED.name) else it
         }
-        val entityText = allEntities.mapValues { (entityId, entity) ->
-            val aliasText = aliases.values
-                .asSequence()
-                .filter { it.entityId == entityId }
-                .filter { KnowledgeNamePolicy.usableAlias(it.aliasText) }
-                .map { it.aliasText }
-            (sequenceOf(entity.canonicalName) + aliasText)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(" ")
-        }
         eventDao.upsertFacts(finalFacts)
         finalEvents.forEach { eventDao.upsertEvent(it) }
-        val eventChapters = eventSources.groupBy { it.eventId }
-            .mapValues { (_, sources) -> sources.minOf { it.chapterIndex } }
+        val sourcePairs = eventSources.map { it.eventId to it.evidenceId }.toSet()
+        manualParticipants.filter { (it.eventId to it.evidenceId) in sourcePairs && it.entityId in allEntities }
+            .forEach { manual ->
+                eventParticipants.removeAll { it.eventId == manual.eventId && it.entityId == manual.entityId }
+                eventParticipants += manual
+            }
+        check(eventParticipants.all { allEntities[it.entityId]?.bookId == bookId &&
+            it.evidenceId != null && (it.eventId to it.evidenceId) in sourcePairs }) { "事件关联校验失败" }
         if (eventParticipants.isNotEmpty()) eventDao.insertParticipants(eventParticipants)
         if (eventSources.isNotEmpty()) eventDao.insertSources(eventSources)
         eventDao.clearOrphanEvents(bookId)
-        var indexedBlock: KnowledgeBlockEntity? = null
         if (blockSummary != null) {
             val blockId = stableId("block", bookId, blockIndex.toString())
             val blockEntity = KnowledgeBlockEntity(
@@ -426,7 +482,6 @@ class KnowledgeV2Writer @Inject constructor(
                 model = model,
             )
             dependencyDao.upsertBlock(blockEntity)
-            indexedBlock = dependencyDao.blocksFor(bookId).firstOrNull { it.blockId == blockId }
             dependencyDao.insertDependencies(
                 draft.chapters.map { chapter ->
                     KnowledgeDependencyEntity(
@@ -439,17 +494,12 @@ class KnowledgeV2Writer @Inject constructor(
                 },
             )
         }
-        SearchIndexPayload(
-            facts = finalFacts,
-            entityText = entityText,
-            events = finalEvents,
-            eventChapters = eventChapters,
-            block = indexedBlock,
-        )
+        draft.chapters.forEach {
+            database.knowledgeLocalPassDao().clearForChapter(bookId, identities.getValue(it.chapterIndex).stableChapterId)
         }
-        searchIndexer.replaceFacts(searchPayload.facts, searchPayload.entityText)
-        searchIndexer.replaceEvents(searchPayload.events, searchPayload.eventChapters)
-        searchPayload.block?.let { searchIndexer.replaceBlock(it) }
+        database.queueKnowledgeIndex(bookId, draft.chapters.map { it.chapterIndex } + listOfNotNull(blockSummary?.let { blockEnd }))
+        }
+        searchIndexer.refreshPending(database, bookId)
         Result(true)
         }
     }
@@ -473,27 +523,38 @@ class KnowledgeV2Writer @Inject constructor(
             if (!KnowledgeNamePolicy.usableEntityName(value.name, type.name)) return@forEach
             val normalized = ChapterIdentityPlanner.normalizeForIdentity(value.name)
             if (normalized.isBlank()) return@forEach
-            val aliasKeys = (value.aliases + value.name)
-                .filter(KnowledgeNamePolicy::usableAlias)
-                .map(ChapterIdentityPlanner::normalizeForIdentity)
-                .filter { it.isNotBlank() }
-            val existingAlias = aliasKeys.firstNotNullOfOrNull { aliases["${type.name}:$it"] }
-            val canonicalMatch = allEntities.values.firstOrNull {
-                it.entityType == type.name &&
-                    ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName) == normalized
+            val existingAlias = aliases["${type.name}:$normalized"]
+            val canonicalMatches = allEntities.values.filter {
+                it.entityType == type.name && ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName) == normalized
             }
-            val localPrefixMatch = if (value.knowledgeType == KnowledgeType.LOCAL_FALLBACK.name) {
-                allEntities.values.firstOrNull {
-                    if (it.entityType != type.name) return@firstOrNull false
-                    val other = ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName)
-                    other != normalized &&
-                        normalized.length >= 2 &&
-                        other.length >= 2 &&
-                        (other.startsWith(normalized) || normalized.startsWith(other)) &&
-                        kotlin.math.abs(other.length - normalized.length) <= 4
-                }
-            } else null
-            val entityId = existingAlias?.entityId ?: canonicalMatch?.entityId ?: localPrefixMatch?.entityId
+            val confirmed = existingAlias?.takeIf {
+                it.entityId.isNotBlank() && (it.evidenceId != null || it.entityId.startsWith("manual_") || it.confidence == "MANUAL" ||
+                    allEntities[it.entityId]?.canonicalName == value.name)
+            }
+            val ev = evidence(
+                bookId = bookId,
+                chapter = chapter,
+                kind = "${type.name}-${value.name}",
+                quote = value.evidence,
+                proposedStart = value.charStart,
+                proposedEnd = value.charEnd,
+                sourceText = sourceText,
+            )
+            val canonicalMatch = canonicalMatches.singleOrNull()
+            val manual = confirmed?.takeIf { it.entityId.startsWith("manual_") || it.confidence == "MANUAL" }
+            val ambiguous = canonicalMatches.size > 1 ||
+                (existingAlias?.entityId == "" && canonicalMatch == null) ||
+                (confirmed != null && canonicalMatch != null && confirmed.entityId != canonicalMatch.entityId)
+            if (ev.charEnd <= ev.charStart || (manual == null && ambiguous)) {
+                val proof = ev.takeIf { it.charEnd > it.charStart }
+                if (proof != null) evidences[proof.evidenceId] = proof
+                suspectedLinks += EntitySuspectedLinkEntity(
+                    bookId = bookId, aliasText = value.name, normalizedAlias = normalized,
+                    candidateEntityId = canonicalMatch?.entityId,
+                    suggestedCanonicalEntityId = confirmed?.entityId, evidenceId = proof?.evidenceId)
+                return@forEach
+            }
+            val entityId = manual?.entityId ?: canonicalMatch?.entityId ?: confirmed?.entityId
                 ?: stableId("entity", bookId, type.name, normalized)
             val existing = allEntities[entityId]
             val updated = (existing ?: CanonicalEntityEntity(
@@ -505,84 +566,42 @@ class KnowledgeV2Writer @Inject constructor(
                 lastSeenChapterIndex = chapter.chapterIndex,
                 firstSeenStableChapterId = chapter.stableChapterId,
             )).copy(
-                canonicalName = when {
-                    existing != null &&
-                        (existingAlias != null || localPrefixMatch != null || canonicalMatch != null) &&
-                        value.name.length > existing.canonicalName.length -> value.name
-                    else -> existing?.canonicalName ?: value.name
-                },
+                canonicalName = existing?.canonicalName ?: value.name,
                 firstSeenChapterIndex = minOf(existing?.firstSeenChapterIndex ?: chapter.chapterIndex, chapter.chapterIndex),
                 lastSeenChapterIndex = maxOf(existing?.lastSeenChapterIndex ?: chapter.chapterIndex, chapter.chapterIndex),
                 updatedAt = System.currentTimeMillis(),
             )
             allEntities[entityId] = updated
             entitiesToWrite[entityId] = updated
-            aliasKeys.forEach { aliasKey ->
-                val typedKey = "${type.name}:$aliasKey"
-                aliases[typedKey]?.let { old ->
-                    if (chapter.chapterIndex < old.firstSeenChapterIndex) {
-                        val earlier = old.copy(
-                            firstSeenChapterIndex = chapter.chapterIndex,
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                        aliases[typedKey] = earlier
-                        aliasesToWrite[typedKey] = earlier
-                    }
-                }
-            }
-            if (existingAlias == null) {
-                val alias = EntityAliasEntity(
-                    bookId = bookId,
-                    entityId = entityId,
-                    aliasText = value.name,
-                    normalizedAlias = normalized,
-                    firstSeenChapterIndex = chapter.chapterIndex,
-                    confidence = value.confidence,
-                )
-                aliases["${type.name}:$normalized"] = alias
-                aliasesToWrite["${type.name}:$normalized"] = alias
-            }
-            value.aliases.forEach { aliasText ->
-                if (!KnowledgeNamePolicy.usableAlias(aliasText)) return@forEach
-                val aliasKey = ChapterIdentityPlanner.normalizeForIdentity(aliasText)
-                val typedKey = "${type.name}:$aliasKey"
-                if (aliasKey.isNotBlank() && typedKey !in aliases) {
-                    val alias = EntityAliasEntity(
-                        bookId = bookId,
-                        entityId = entityId,
-                        aliasText = aliasText,
-                        normalizedAlias = aliasKey,
-                        firstSeenChapterIndex = chapter.chapterIndex,
-                        confidence = value.confidence,
-                    )
-                    aliases[typedKey] = alias
-                    aliasesToWrite[typedKey] = alias
-                }
-            }
-            val ev = evidence(
-                bookId = bookId,
-                chapter = chapter,
-                kind = "${type.name}-${value.name}",
-                quote = value.evidence,
-                proposedStart = value.charStart,
-                proposedEnd = value.charEnd,
-                sourceText = sourceText,
-            )
             evidences[ev.evidenceId] = ev
-            if (
-                existingAlias != null &&
-                canonicalMatch != null &&
-                existingAlias.entityId != canonicalMatch.entityId
-            ) {
-                suspectedLinks += EntitySuspectedLinkEntity(
-                    bookId = bookId,
-                    aliasText = value.name,
-                    normalizedAlias = normalized,
-                    candidateEntityId = existingAlias.entityId,
-                    suggestedCanonicalEntityId = canonicalMatch.entityId,
-                    confidence = KnowledgeConfidence.MEDIUM.name,
-                    evidenceId = ev.evidenceId,
-                )
+            for (name in (listOf(value.name) + value.aliases).distinct()) {
+                if (!KnowledgeNamePolicy.usableAlias(name) || name in setOf("我", "俺", "咱")) continue
+                val key = ChapterIdentityPlanner.normalizeForIdentity(name)
+                val typed = "${type.name}:$key"
+                val old = aliases[typed]
+                val proof = if (key != normalized && sourceText != null && name.length >= 2 && value.name.length >= 2) {
+                    val a = Regex.escape(value.name)
+                    val b = Regex.escape(name)
+                    val link = """[，,（( ]{0,2}(?:又名|化名|本名|改名|原名|别名|绰号|人称)(?:为|是|叫)?[“「 ]?"""
+                    Regex("(?:$a$link$b|$b$link$a)").find(sourceText)?.let { match ->
+                        evidence(bookId, chapter, "alias-$normalized-$key", match.value,
+                            match.range.first.toLong(), (match.range.last + 1).toLong(), sourceText)
+                    }
+                } else null
+                val supported = proof != null
+                if ((old != null && old.entityId != entityId) || (key != normalized && !supported)) {
+                    suspectedLinks += EntitySuspectedLinkEntity(bookId = bookId, aliasText = name, normalizedAlias = key,
+                        candidateEntityId = old?.entityId?.takeIf { it.isNotBlank() },
+                        suggestedCanonicalEntityId = entityId, evidenceId = ev.evidenceId)
+                    continue
+                }
+                if (old != null && (old.confidence == "MANUAL" || old.firstSeenChapterIndex <= chapter.chapterIndex)) continue
+                if (proof != null) evidences[proof.evidenceId] = proof
+                val row = EntityAliasEntity(id = old?.id ?: 0L, bookId = bookId, entityId = entityId,
+                    aliasText = name, normalizedAlias = key, firstSeenChapterIndex = chapter.chapterIndex,
+                    confidence = value.confidence, evidenceId = proof?.evidenceId ?: ev.evidenceId.takeIf { name == updated.canonicalName })
+                aliases[typed] = row
+                aliasesToWrite[typed] = row
             }
             mentions += ChapterEntityMentionEntity(
                 bookId = bookId,
@@ -633,7 +652,7 @@ class KnowledgeV2Writer @Inject constructor(
             fallbackHash = chapter.normalizedContentHash,
         )
         return KnowledgeEvidenceEntity(
-        evidenceId = stableId("evidence", bookId, chapter.stableChapterId, kind, quote),
+        evidenceId = stableId("evidence", bookId, chapter.stableChapterId, kind, quote, offset.start.toString(), offset.end.toString()),
         bookId = bookId,
         stableChapterId = chapter.stableChapterId,
         chapterIndex = chapter.chapterIndex,
@@ -683,7 +702,8 @@ class KnowledgeV2Writer @Inject constructor(
         }
         if (sourceText != null) {
             val located = KnowledgeQuoteLocator.locate(sourceText, quote)
-            if (located.status == KnowledgeQuoteLocationStatus.UNIQUE) {
+            if (located.status == KnowledgeQuoteLocationStatus.UNIQUE && quote.isNotBlank() &&
+                located.occurrences.single().let { sourceText.substring(it.start, it.end) == quote }) {
                 val range = located.occurrences.single()
                 return ResolvedEvidenceOffset(
                     start = range.start.toLong(),
@@ -718,7 +738,7 @@ class KnowledgeV2Writer @Inject constructor(
             quote: String,
         ): Boolean {
             if (proposedStart < 0 || proposedEnd <= proposedStart) return false
-            if (sourceText == null) return true
+            if (sourceText == null || quote.isBlank()) return false
             if (
                 proposedStart > Int.MAX_VALUE ||
                 proposedEnd > Int.MAX_VALUE ||
@@ -816,7 +836,7 @@ class KnowledgeV2Writer @Inject constructor(
                     compareBy<ItemDecisionRecord> { it.chapter.chapterIndex }
                         .thenBy { it.decision.item.name },
                 ) ?: return@forEach
-                val existingEntityId = aliases["${KnowledgeEntityType.ITEM.name}:$normalized"]?.entityId
+                val existingEntityId = aliases["${KnowledgeEntityType.ITEM.name}:$normalized"]?.entityId?.takeIf { it.isNotBlank() }
                     ?: allEntities.values.firstOrNull {
                         it.entityType == KnowledgeEntityType.ITEM.name &&
                             ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName) == normalized
@@ -855,13 +875,12 @@ class KnowledgeV2Writer @Inject constructor(
                     .thenBy { it.chapter.chapterIndex }
                     .thenBy { it.decision.item.name },
             ) ?: return@forEach
-            val entityId = resolveNamedEntityId(
-                name = chosen.decision.item.name,
-                chapter = chosen.chapterDraft,
-                bookId = bookId,
-                allEntities = allEntities,
-                aliases = aliases,
-            ) ?: return@forEach
+            val entityId = aliases["ITEM:$normalized"]?.entityId?.takeIf {
+                allEntities[it]?.entityType == KnowledgeEntityType.ITEM.name
+            } ?: allEntities.values.singleOrNull {
+                it.entityType == KnowledgeEntityType.ITEM.name &&
+                    ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName) == normalized
+            }?.entityId ?: return@forEach
             entityAttributeDao.deleteEntity(bookId, filteredId)
             entityDao.clearMentionsForEntity(bookId, filteredId)
             attributes += itemAttributes(
@@ -874,34 +893,6 @@ class KnowledgeV2Writer @Inject constructor(
             )
         }
         return attributes
-    }
-
-    private fun resolveNamedEntityId(
-        name: String,
-        chapter: KnowledgeChapterDraft,
-        bookId: String,
-        allEntities: Map<String, CanonicalEntityEntity>,
-        aliases: Map<String, EntityAliasEntity>,
-    ): String? {
-        val normalized = ChapterIdentityPlanner.normalizeForIdentity(name)
-        if (normalized.isBlank()) return null
-        val named = buildList {
-            addAll(chapter.characters.map { KnowledgeEntityType.PERSON to it })
-            addAll(chapter.places.map { KnowledgeEntityType.PLACE to it })
-            addAll(chapter.factions.map { KnowledgeEntityType.FACTION to it })
-            addAll(chapter.items.map { KnowledgeEntityType.ITEM to it })
-        }
-        val match = named.firstOrNull { (_, value) ->
-            ChapterIdentityPlanner.normalizeForIdentity(value.name) == normalized ||
-                value.aliases.any { ChapterIdentityPlanner.normalizeForIdentity(it) == normalized }
-        } ?: return null
-        val type = match.first
-        aliases["${type.name}:$normalized"]?.let { return it.entityId }
-        allEntities.values.firstOrNull {
-            it.entityType == type.name && ChapterIdentityPlanner.normalizeForIdentity(it.canonicalName) == normalized
-        }?.let { return it.entityId }
-        val canonical = ChapterIdentityPlanner.normalizeForIdentity(match.second.name)
-        return stableId("entity", bookId, match.first.name, canonical)
     }
 
     private fun stableId(vararg parts: String): String =

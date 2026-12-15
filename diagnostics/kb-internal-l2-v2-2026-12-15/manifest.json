@@ -1,0 +1,25 @@
+{
+  "schema": "booknext-internal-l2-v2",
+  "datasetFiles": {
+    "internal-release-dev.json": "d6df69de55a0df1b6df7b5061670b5afbc546190dcc036c942074299f30dc081",
+    "internal-release-locked.json": "f7771405cec4a21ed9c45becdb775b86f0e88463dd1cb756b276d48c3ab2b868"
+  },
+  "auditFile": "internal-l2-audit.json",
+  "expectedCountsPerSplit": {
+    "ALIAS": 8,
+    "CAUSAL": 16,
+    "CROSS_CHAPTER": 20,
+    "FACT": 44,
+    "MULTI_EVIDENCE": 20,
+    "RELATION": 12,
+    "SHORT_QUOTE": 20,
+    "SPOILER": 20
+  },
+  "mainSnapshot": "diagnostics\\kb-acceptance-2026-12-15-rerun\\phone-upgraded\\upgraded-main.db",
+  "searchSnapshot": "diagnostics\\kb-acceptance-2026-12-15-rerun\\phone-upgraded\\upgraded-search.db",
+  "mainSnapshotSha256": "46065a6a0a5c636b2da0dd9f10858040c095eb6dd44a3bee79edbc31a14406ef",
+  "searchSnapshotSha256": "3ed6ff4e083fa87eaed35cc421318cd48797ea5eaaff1b94a9ad2ec0b6ac7f82",
+  "reviewed": false,
+  "internalOnly": true,
+  "createdAt": "2026-12-15"
+}

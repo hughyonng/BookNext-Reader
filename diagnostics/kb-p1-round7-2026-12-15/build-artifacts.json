@@ -1,0 +1,12 @@
+[
+  {
+    "path": "app\\build\\outputs\\apk\\debug\\BookNext-v3.0.478-debug.apk",
+    "bytes": 129494124,
+    "sha256": "7FF89247E99D47754D547D26D11E63EC5ECE97A5DBF6311252ED9F4D3A377149"
+  },
+  {
+    "path": "app\\build\\outputs\\apk\\androidTest\\debug\\app-debug-androidTest.apk",
+    "bytes": 1997930,
+    "sha256": "8ACFECDA0E1824F315F33ED5FB95F9244CD698E259500236B34C2176D104DB4D"
+  }
+]

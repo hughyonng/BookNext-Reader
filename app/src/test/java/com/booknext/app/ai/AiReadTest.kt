@@ -26,8 +26,8 @@ class BookCorpusTest {
         assertEquals(2, near.size)
         assertTrue(near.all { it.chapter <= 1 })
         assertEquals(1, near.last().chapter)
-        // 一段都没读过、没有位置：取开头
-        assertEquals(ps.take(2), BookCorpus.nearPosition(ps, ReadPos(-1, 0.0), 2))
+        // 没有已读位置时不能暴露开头正文；只有不限制进度时才取开头
+        assertTrue(BookCorpus.nearPosition(ps, ReadPos(-1, 0.0), 2).isEmpty())
         assertEquals(ps.take(3), BookCorpus.nearPosition(ps, null, 3))
         // 边界：空书、k=0
         assertTrue(BookCorpus.nearPosition(emptyList(), ReadPos(0, 0.5)).isEmpty())
@@ -72,8 +72,9 @@ class BookCorpusTest {
         val ps = BookCorpus.split(chapters())
         val pos = ReadPos(1, 0.0)
         val read = BookCorpus.readOnly(ps, pos)
-        assertTrue(read.all { it.chapter <= 1 })
-        assertTrue(read.any { it.chapter == 1 })
+        assertTrue(read.all { it.chapter < 1 })
+        assertTrue(read.any { it.chapter == 0 })
+        assertFalse(read.any { it.chapter == 1 })
         assertFalse(read.any { it.chapter == 2 })
         assertEquals(ps, BookCorpus.readOnly(ps, null))
         assertFalse(BookCorpus.isRead(ps.last(), ReadPos(0, 1.0)))
@@ -124,7 +125,8 @@ class BookCorpusTest {
         val ps = hundreds(10)
         val m = BookCorpus.chapterMaterial(ps, 0, ReadPos(0, 0.5), 10_000)
         assertTrue(m.all { it.progression <= 0.5 })
-        assertEquals(6, m.size)
+        assertEquals(5, m.size)
+        assertTrue(m.none { it.start == 500 })
         assertEquals(10, BookCorpus.chapterMaterial(ps, 0, null, 10_000).size)
         assertTrue(BookCorpus.chapterMaterial(ps, 3, null, 10_000).isEmpty())
     }
@@ -363,13 +365,13 @@ class ReadPromptsTest {
         val ps = BookCorpus.split(listOf(BookChapter(0, "第一回", "林黛玉进贾府。")))
         val history = (1..6).map { "问$it" to "答$it" }
         val m = ReadPrompts.askBookMessages("红楼梦", "曹雪芹", "黛玉是谁", ps, history, spoilerGuard = true)
-        assertEquals(1 + 8 + 1, m.size)
-        assertTrue(m[0].content.contains("绝对不要提后面"))
-        assertEquals("问3", m[1].content)
+        assertEquals(2, m.size)
+        assertTrue(m[0].content.contains("不能透露后文"))
+        assertTrue(m.none { it.content == "问3" || it.content.contains("答6") })
         assertTrue(m.last().content.contains("[1]（第一回）林黛玉进贾府。"))
         assertTrue(m.last().content.contains("【问题】\n黛玉是谁"))
         val open = ReadPrompts.askBookMessages("", "", "q", emptyList(), emptyList(), spoilerGuard = false)
-        assertFalse(open[0].content.contains("绝对不要提后面"))
+        assertFalse(open[0].content.contains("不能透露后文"))
         assertTrue(open.last().content.contains("没有检索到相关段落"))
     }
 
@@ -413,7 +415,7 @@ class ReadPromptsTest {
         assertTrue(guarded[0].content.contains("禁止用书外知识"))
         assertFalse(guarded[0].content.contains("再给出一般性的说明，并标明那是书外的常识"))
         val open = ReadPrompts.askBookMessages("", "", "q", emptyList(), emptyList(), spoilerGuard = false)
-        assertTrue(open[0].content.contains("再给出一般性的说明，并标明那是书外的常识"))
+        assertTrue(open[0].content.contains("摘录里找不到答案时说明材料不足"))
     }
 
     @Test fun askBookMessagesAllowsClearlyLabeledModelSupplementWhenKnowledgeIncomplete() {
@@ -423,7 +425,7 @@ class ReadPromptsTest {
             question = "这本书讲了什么故事",
             excerpts = emptyList(),
             history = emptyList(),
-            spoilerGuard = true,
+            spoilerGuard = false,
             knowledgeCoverageNote = "知识库已完成 17/54 章，本次没有检索到可用知识库证据",
             allowModelSupplement = true,
         )

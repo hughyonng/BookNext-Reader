@@ -28,6 +28,8 @@ data class KnowledgePassageHit(
     val quote: String,
     val score: Double,
     val rank: Int,
+    val chapterLength: Int = 0,
+    val chapterHash: String = "",
 )
 
 data class KnowledgeRetrievalTrace(

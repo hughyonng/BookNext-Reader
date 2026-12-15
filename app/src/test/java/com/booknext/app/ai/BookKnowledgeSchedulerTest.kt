@@ -453,14 +453,14 @@ class BookKnowledgeSchedulerTest {
 
     // ── 2026-12-05 A7 复核修复新增：持久化重试，不再整本停摆 ──
 
-    @Test fun singleChapterFailureIsRecordedButDoesNotStopWholeBook() {
+    @Test fun singleChapterFailureProcessesOtherChaptersAndReportsIncomplete() {
         val (repo, _, _) = newRepository()
         val scheduler = BookKnowledgeScheduler(repo)
         val chapterGen = ScriptedGenerator("本机", "摘要", failOnCalls = setOf(2)) // 第2次调用（第2章）失败
         scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { chapterGen }
 
         val finished = awaitFinished(scheduler, "book1")
-        assertEquals(KnowledgeBuildPhase.DONE, finished.phase) // 单次失败不再整本停摆
+        assertEquals(KnowledgeBuildPhase.FAILED, finished.phase) // 所有章节仍尝试，但未覆盖不能报完成
         assertEquals(1, finished.failedChapters)
 
         val saved = runBlocking { repo.summariesFor("book1") }
@@ -484,7 +484,7 @@ class BookKnowledgeSchedulerTest {
         assertEquals(1, saved.size) // 只有第一章在连续失败触发停摆之前成功了
     }
 
-    @Test fun nonConsecutiveFailuresNeverReachLimitAndBookStillCompletes() {
+    @Test fun nonConsecutiveFailuresProcessRemainingChaptersAndReportIncomplete() {
         val (repo, _, _) = newRepository()
         val scheduler = BookKnowledgeScheduler(repo)
         // 第2、4次调用失败，但中间第3次成功——连续失败计数会被重置，不会累积到上限
@@ -492,7 +492,7 @@ class BookKnowledgeSchedulerTest {
         scheduler.start("book1", "测试书", "作者", chapters(5), BookScale.REGULAR) { chapterGen }
 
         val finished = awaitFinished(scheduler, "book1")
-        assertEquals(KnowledgeBuildPhase.DONE, finished.phase)
+        assertEquals(KnowledgeBuildPhase.FAILED, finished.phase)
         assertEquals(2, finished.failedChapters)
 
         val saved = runBlocking { repo.summariesFor("book1") }

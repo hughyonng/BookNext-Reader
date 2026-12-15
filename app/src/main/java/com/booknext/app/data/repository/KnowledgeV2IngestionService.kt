@@ -76,12 +76,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         bookId: String,
         target: KnowledgeCoverageTarget = KnowledgeCoverageTarget.BASIC,
     ): Set<Int> = when (target) {
-        KnowledgeCoverageTarget.BASIC ->
-            eventDao.factsVisibleAt(bookId, Int.MAX_VALUE)
-                .asSequence()
-                .filter { it.factType == "SUMMARY" && it.knowledgeType != "LEGACY_UNVERIFIED" }
-                .map { it.chapterIndex }
-                .toSet()
+        KnowledgeCoverageTarget.BASIC -> eventDao.basicSummaryChapterIndices(bookId).toSet()
         KnowledgeCoverageTarget.FULL_V2 ->
             eventDao.fullV2SummaryChapterIndices(bookId).toSet()
     }
@@ -90,6 +85,12 @@ class KnowledgeV2IngestionService @Inject constructor(
         bookId: String,
         target: KnowledgeCoverageTarget = KnowledgeCoverageTarget.BASIC,
     ): Int = coveredChapterIndices(bookId, target).size
+
+    suspend fun integritySummary(bookId: String): String {
+        val issues = eventDao.integrityIssues(bookId)
+        val aliases = eventDao.ambiguousAliases(bookId)
+        return "关联或证据异常 $issues 项，歧义别名 $aliases 组，检索质量未验收"
+    }
 
     suspend fun completedBlockCount(bookId: String): Int = dependencyDao.completedBlockCount(bookId)
 
@@ -208,6 +209,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         val directStartedAt = System.currentTimeMillis()
         var direct = try {
             KnowledgeChunkExtractor.extract(
+                perChapter = segmentCheckpoints(bookId, block.chapters, identities, generator, title, author, forceEvents),
                 generator = generator,
                 title = title,
                 author = author,
@@ -270,7 +272,10 @@ class KnowledgeV2IngestionService @Inject constructor(
         val expected = block.chapters.map { it.index }.toSet()
         if (direct.draft != null) {
             val failedChapterIds = direct.failedChapterIds.intersect(expected)
-            val validChapters = direct.draft.chapters.filter { it.chapterIndex !in failedChapterIds }
+            val validChapters = direct.draft.chapters.filter {
+                it.chapterIndex in expected && it.chapterIndex !in failedChapterIds &&
+                    direct.chapterStates[it.chapterIndex]?.countsAsComplete == true
+            }
             if (validChapters.isNotEmpty()) {
                 val coversWholeBlock = expected.containsAll(
                     (block.startChapterIndex..block.endChapterIndex).toSet(),
@@ -304,7 +309,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     return BlockResult(emptySet(), expected, written.message)
                 }
                 val done = validChapters.map { it.chapterIndex }.toSet()
-                val retryChapters = block.chapters.filter { it.index in failedChapterIds }
+                val retryChapters = block.chapters.filter { it.index !in done }
                 if (retryChapters.isEmpty()) {
                     return BlockResult(done, emptySet(), direct.errorMessage)
                 }
@@ -379,7 +384,10 @@ class KnowledgeV2IngestionService @Inject constructor(
         chapters: List<BookChapter>,
         generator: TextGenerator,
     ): KnowledgeNarratorIdentity? {
-        val probeChapters = chapters.take(3)
+        val probeChapters = chapters.asSequence().filter {
+            com.booknext.app.ai.ChapterSourcePolicy.isKnowledgeIndexable(
+                com.booknext.app.ai.ChapterSourceClassifier.classify(it).kind)
+        }.take(3).toList()
         val fingerprint = KnowledgeNarratorProbe.fingerprint(generator.cacheTag, probeChapters)
         narratorCache[bookId]?.takeIf { it.fingerprint == fingerprint }?.let { return it.narrator }
         val outcome = runCatching {
@@ -402,7 +410,7 @@ class KnowledgeV2IngestionService @Inject constructor(
      * 速度模式（本机模型和在线小模型共用）固定一章三遍：
      * 1. 摘要 + 主要人物；2. 地点、势力、物品、别名和漏人物；3. 带原文锚点的事件。
      *
-     * 每遍成功后只把原始结果写进断点表；三遍齐全才合并写入正式知识表。
+     * 每遍成功后保存校验过的结构化断点及原始响应；三遍齐全才合并写入正式知识表。
      */
     private suspend fun ingestMultiPassChapter(
         bookId: String,
@@ -425,19 +433,23 @@ class KnowledgeV2IngestionService @Inject constructor(
         }
         val cached = localPassDao.passesFor(bookId, chapterIdentity.stableChapterId, contentHash)
             .filter { it.promptVersion == KnowledgeLocalPass.PROMPT_VERSION }
-            .associateBy { it.passIndex }
+            .associateBy { it.passIndex }.toMutableMap()
         val drafts = ArrayList<KnowledgeChapterDraft>()
         var knownCharacters = emptyList<String>()
 
         for (pass in KnowledgeLocalPass.ordered()) {
-            val existing = cached[pass.index]
-            val existingDraft = existing?.rawOutput?.let { raw ->
-                KnowledgeChunkExtractor.parseStoredLocalPass(raw, chapter, pass)
-                    .takeUnless { it.failed }
-                    ?.draft
-                    ?.chapters
-                    ?.firstOrNull { it.chapterIndex == chapter.index }
-            }
+            val plan = com.booknext.app.ai.KnowledgeChapterSegmenter.plan(chapter, generator)
+            val dependency = ChapterIdentityPlanner.sha256(com.booknext.app.ai.MiniJson.write(listOf(
+                "structured-v1", chapter.index, chapter.title, title, author, generator.cacheTag,
+                KnowledgeChunkPrompts.SCHEMA_VERSION, KnowledgeChunkPrompts.PROMPT_VERSION,
+                plan.segmentStarts, plan.segments.map { ChapterIdentityPlanner.sha256(it.text) },
+                drafts.map { KnowledgePassCheckpoint.encode(it) },
+            )))
+            val checkpoints = KnowledgePassCheckpoint(localPassDao, cached, KnowledgeLocalPassEntity(
+                bookId, chapterIdentity.stableChapterId, chapter.index, pass.index, contentHash,
+                "", generator.label, KnowledgeLocalPass.PROMPT_VERSION,
+            ), dependency)
+            val existingDraft = checkpoints.read(-1, chapter)
             val draft = if (existingDraft != null) {
                 existingDraft
             } else {
@@ -451,6 +463,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     identity = chapterIdentity,
                     pass = pass,
                     knownCharacters = knownCharacters,
+                    checkpoints = checkpoints,
                 )
                 val extracted = result.draft?.chapters?.firstOrNull { it.chapterIndex == chapter.index }
                 if (result.failed || extracted == null) {
@@ -464,23 +477,12 @@ class KnowledgeV2IngestionService @Inject constructor(
                         ),
                     )
                 }
-                localPassDao.upsert(
-                    KnowledgeLocalPassEntity(
-                        bookId = bookId,
-                        stableChapterId = chapterIdentity.stableChapterId,
-                        chapterIndex = chapter.index,
-                        passIndex = pass.index,
-                        contentHash = contentHash,
-                        rawOutput = result.raw,
-                        model = generator.label,
-                        promptVersion = KnowledgeLocalPass.PROMPT_VERSION,
-                    ),
-                )
+                checkpoints.save(-1, extracted, result.raw)
                 extracted
             }
             drafts += draft
-            if (pass == KnowledgeLocalPass.SUMMARY_AND_CHARACTERS) {
-                knownCharacters = (draft.characters.flatMap { listOf(it.name) + it.aliases })
+            if (pass != KnowledgeLocalPass.EVENTS) {
+                knownCharacters = drafts.flatMap { it.characters }.flatMap { listOf(it.name) + it.aliases }
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
                     .distinct()
@@ -507,8 +509,36 @@ class KnowledgeV2IngestionService @Inject constructor(
         if (!written.ok) {
             return BlockResult(emptySet(), setOf(chapter.index), written.message)
         }
-        localPassDao.clearForChapter(bookId, chapterIdentity.stableChapterId)
         return BlockResult(setOf(chapter.index), emptySet())
+    }
+
+    private suspend fun segmentCheckpoints(
+        bookId: String,
+        chapters: List<BookChapter>,
+        identities: Map<Int, com.booknext.app.data.local.db.ChapterIdentityEntity>,
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        forceEvents: Boolean,
+    ): Map<Int, KnowledgePassCheckpoint> {
+        val output = mutableMapOf<Int, KnowledgePassCheckpoint>()
+        for (chapter in chapters) {
+            val identity = identities[chapter.index] ?: continue
+            val plan = com.booknext.app.ai.KnowledgeChapterSegmenter.plan(chapter, generator)
+            if (!plan.requiresSplit) continue
+            val hash = ChapterIdentityPlanner.sha256(chapter.text)
+            val key = ChapterIdentityPlanner.sha256(com.booknext.app.ai.MiniJson.write(listOf(
+                "direct-v1", hash, title, author, chapter.title, generator.cacheTag, generator.isLocal, forceEvents,
+                KnowledgeChunkPrompts.PROMPT_VERSION, KnowledgeChunkPrompts.SCHEMA_VERSION, plan.segmentStarts,
+            )))
+            val rows = localPassDao.passesFor(bookId, identity.stableChapterId, hash)
+                .associateBy { it.passIndex }.toMutableMap()
+            output[chapter.index] = KnowledgePassCheckpoint(localPassDao, rows, KnowledgeLocalPassEntity(
+                bookId, identity.stableChapterId, chapter.index, 4, hash, "", generator.label,
+                KnowledgeChunkPrompts.PROMPT_VERSION,
+            ), key)
+        }
+        return output
     }
 
     private suspend fun extractLocalPassWithRetry(
@@ -520,6 +550,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         identity: com.booknext.app.data.local.db.ChapterIdentityEntity,
         pass: KnowledgeLocalPass,
         knownCharacters: List<String>,
+        checkpoints: KnowledgePassCheckpoint,
     ): KnowledgeChunkExtractor.Result {
         var attempt = 1
         while (true) {
@@ -535,6 +566,7 @@ class KnowledgeV2IngestionService @Inject constructor(
                     forceEvents = true,
                     localPass = pass,
                     knownCharacters = knownCharacters,
+                    checkpoints = checkpoints,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -603,6 +635,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         val sourceByIndex = block.chapters.associateBy { it.index }
         val flaggedChapterIds = draft.chapters.mapNotNull { chapter ->
             val source = sourceByIndex[chapter.chapterIndex] ?: return@mapNotNull null
+            if (result.chapterStates[chapter.chapterIndex]?.status == com.booknext.app.ai.KnowledgeExtractionCompletion.INVALID) return@mapNotNull null
             val density = KnowledgeEventDensityPolicy.evaluate(
                 source.text.length,
                 chapter.events.size,
@@ -878,6 +911,7 @@ class KnowledgeV2IngestionService @Inject constructor(
         val startedAt = System.currentTimeMillis()
         val extracted = try {
             KnowledgeChunkExtractor.extract(
+                perChapter = segmentCheckpoints(bookId, listOf(chapter), identities, generator, title, author, true),
                 generator = generator,
                 title = title,
                 author = author,
@@ -914,6 +948,7 @@ class KnowledgeV2IngestionService @Inject constructor(
             startedAt = startedAt,
             result = extracted,
         )
+        if (extracted.failed) return extracted.errorMessage ?: "事件补齐未完成"
         val draft = extracted.draft ?: return extracted.errorMessage ?: "事件补齐失败"
         val valid = draft.chapters.firstOrNull { it.chapterIndex == chapter.index }
             ?: return extracted.errorMessage ?: "事件补齐结果缺少目标章节"

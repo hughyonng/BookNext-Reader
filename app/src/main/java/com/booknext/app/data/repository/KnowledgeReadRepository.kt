@@ -46,23 +46,46 @@ class KnowledgeReadRepository @Inject constructor(
     private val eventDao: KnowledgeEventGraphDao,
     private val dependencyDao: KnowledgeDependencyDao,
     private val entityAttributeDao: EntityAttributeDao,
+    private val sourceDao: com.booknext.app.data.local.db.ChapterSourceMetaDao,
+    private val stateDao: com.booknext.app.data.local.db.KnowledgeBuildStateDao,
 ) {
     suspend fun snapshot(scope: KnowledgeAccessScope): KnowledgeSnapshot {
         val maxChapter = if (scope.guardEnabled) scope.maxVisibleChapterIndex else Int.MAX_VALUE
+        val identities = stateDao.identitiesFor(scope.bookId)
+        val allowed = bodyIdentities(identities, sourceDao.forBook(scope.bookId))
+        val visibleFacts = eventDao.factsVisibleAt(scope.bookId, maxChapter)
+        val outdated = visibleFacts.filter { it.factType == "SUMMARY" && it.state.startsWith("source:") &&
+            it.stableChapterId == allowed[it.chapterIndex]?.stableChapterId &&
+            it.state != "source:" + allowed[it.chapterIndex]?.normalizedContentHash }.mapTo(hashSetOf()) { it.chapterIndex }
+        fun valid(index: Int, stable: String) = index <= maxChapter && index !in outdated &&
+            (identities.isEmpty() || allowed[index]?.stableChapterId == stable)
         val includeLowTrust = scope.includeLowTrust
         fun visible(entityId: String?) =
             includeLowTrust || (entityId != null && !entityId.startsWith("legacy_"))
         val rawEntities = entityDao.entitiesVisibleAt(scope.bookId, maxChapter)
             .filter { visible(it.entityId) }
+        val evidence = entityDao.evidenceVisibleAt(scope.bookId, maxChapter)
+            .filter { valid(it.chapterIndex, it.stableChapterId) && it.charStart >= 0 && it.quoteText.isNotBlank() &&
+                it.charEnd - it.charStart == it.quoteText.length.toLong() }
+        val evidenceById = evidence.associateBy { it.evidenceId }
+        val evidenceIds = evidenceById.keys
+        fun matches(id: String?, chapter: Int, stable: String): Boolean =
+            id == null || evidenceById[id]?.let { it.chapterIndex == chapter && it.stableChapterId == stable } == true
+        val blocked = entityDao.blockedAliases(scope.bookId).toHashSet()
         val aliases = entityDao.aliasesVisibleAt(scope.bookId, maxChapter)
-            .filter { visible(it.entityId) }
+            .groupBy { it.normalizedAlias }.values.filter { rows -> includeLowTrust || rows.distinctBy { it.entityId }.size == 1 }
+            .flatten().filter { (includeLowTrust || it.confidence == "MANUAL" || it.normalizedAlias !in blocked) &&
+                (it.evidenceId == null || it.evidenceId in evidenceIds) }
+            .filter { visible(it.entityId) && (identities.isEmpty() || it.firstSeenChapterIndex in allowed) && it.firstSeenChapterIndex !in outdated }
         val mentions = entityDao.mentionsVisibleAt(scope.bookId, maxChapter)
-            .filter { visible(it.entityId) }
+            .filter { visible(it.entityId) && valid(it.chapterIndex, it.stableChapterId) &&
+                matches(it.evidenceId, it.chapterIndex, it.stableChapterId) }
         val aliasesByEntity = aliases.groupBy { it.entityId }
         val mentionsByEntity = mentions.groupBy { it.entityId }
-        val entities = rawEntities.map { entity ->
+        val entities = rawEntities.mapNotNull { entity ->
             val visibleAliases = aliasesByEntity[entity.entityId].orEmpty()
             val visibleMentions = mentionsByEntity[entity.entityId].orEmpty()
+            if (scope.guardEnabled && visibleMentions.isEmpty() && visibleAliases.isEmpty()) return@mapNotNull null
             val first = listOfNotNull(
                 visibleAliases.minOfOrNull { it.firstSeenChapterIndex },
                 visibleMentions.minOfOrNull { it.chapterIndex },
@@ -75,15 +98,21 @@ class KnowledgeReadRepository @Inject constructor(
                 lastSeenChapterIndex = last,
             )
         }
-        val evidence = entityDao.evidenceVisibleAt(scope.bookId, maxChapter)
-        val facts = eventDao.factsVisibleAt(scope.bookId, maxChapter)
+        val facts = visibleFacts
             .filter { scope.includeLowTrust || it.knowledgeType !in hiddenKnowledgeTypes }
+            .filter { valid(it.chapterIndex, it.stableChapterId) && matches(it.evidenceId, it.chapterIndex, it.stableChapterId) }
         val events = eventDao.eventsVisibleAt(scope.bookId, maxChapter)
             .filter { scope.includeLowTrust || it.knowledgeType !in hiddenKnowledgeTypes }
         val eventIds = events.map { it.eventId }
-        val participants = if (eventIds.isEmpty()) emptyList() else eventDao.participantsFor(eventIds)
-        val sources = if (eventIds.isEmpty()) emptyList() else eventDao.sourcesFor(eventIds)
+        val groupedSources = eventIds.chunked(500).flatMap { eventDao.sourcesFor(it) }.groupBy { it.eventId }
+            .filterValues { group -> group.all { it.bookId == scope.bookId && valid(it.chapterIndex, it.stableChapterId) &&
+                matches(it.evidenceId, it.chapterIndex, it.stableChapterId) } }
+        val sources = groupedSources.values.flatten()
+        val entityIds = entities.mapTo(hashSetOf()) { it.entityId }
+        val participants = groupedSources.keys.chunked(500).flatMap { eventDao.participantsFor(it) }
+            .filter { p -> p.entityId in entityIds && groupedSources[p.eventId].orEmpty().any { it.evidenceId == p.evidenceId } }
         val suspected = entityDao.suspectedVisibleAt(scope.bookId, maxChapter)
+            .filter { !scope.guardEnabled || it.evidenceId in evidenceIds }
         val blocks = dependencyDao.blocksVisibleAt(scope.bookId, maxChapter)
         val filteredItems = entityAttributeDao.countByValue(
             scope.bookId,
@@ -97,11 +126,13 @@ class KnowledgeReadRepository @Inject constructor(
             mentions = mentions,
             evidence = evidence,
             facts = facts,
-            events = events,
+            events = events.filter { it.eventId in groupedSources },
             eventParticipants = participants,
             eventSources = sources,
             suspectedLinks = suspected,
-            blocks = blocks,
+            blocks = blocks.filter { block -> block.status != "STALE" && identities.none {
+                it.chapterIndex in block.startChapter..block.endChapter && (it.chapterIndex !in allowed || it.chapterIndex in outdated)
+            } },
             filteredItems = filteredItems,
         )
     }
@@ -129,14 +160,11 @@ class KnowledgeReadRepository @Inject constructor(
         entities.forEach { entity ->
             val ownAliases = aliasesByEntity[entity.entityId].orEmpty()
             val ownMentions = mentionsByEntity[entity.entityId].orEmpty()
-            add(
-                entity.canonicalName,
-                minOf(
-                    entity.firstSeenChapterIndex,
-                    ownAliases.minOfOrNull { it.firstSeenChapterIndex } ?: Int.MAX_VALUE,
-                    ownMentions.minOfOrNull { it.chapterIndex } ?: Int.MAX_VALUE,
-                ),
-            )
+            val first = listOfNotNull(
+                ownAliases.filter { it.aliasText == entity.canonicalName }.minOfOrNull { it.firstSeenChapterIndex },
+                ownMentions.filter { it.rawNameInChapter == entity.canonicalName }.minOfOrNull { it.chapterIndex },
+            ).minOrNull()
+            add(entity.canonicalName, first ?: entity.lastSeenChapterIndex)
         }
         aliases.forEach { add(it.aliasText, it.firstSeenChapterIndex) }
         mentions.forEach { add(it.rawNameInChapter, it.chapterIndex) }

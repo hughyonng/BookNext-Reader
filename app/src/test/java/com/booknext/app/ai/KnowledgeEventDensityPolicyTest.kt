@@ -23,4 +23,10 @@ class KnowledgeEventDensityPolicyTest {
         assertFalse(KnowledgeEventDensityPolicy.evaluate(30_000, 48).overdense)
         assertTrue(KnowledgeEventDensityPolicy.evaluate(30_000, 49).overdense)
     }
+
+    @Test
+    fun longRichChapterUsesLengthScaledHardLimit() {
+        assertFalse(KnowledgeEventDensityPolicy.evaluate(12_535, 37).overdense)
+        assertTrue(KnowledgeEventDensityPolicy.evaluate(12_535, 42).overdense)
+    }
 }

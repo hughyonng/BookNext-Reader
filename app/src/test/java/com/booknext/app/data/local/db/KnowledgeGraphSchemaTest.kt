@@ -40,4 +40,13 @@ class KnowledgeGraphSchemaTest {
         assertTrue(query!!.contains(" OR "))
         assertTrue(KnowledgeSearchSchema.pretokenize("林风拜入青云宗").isNotBlank())
     }
+
+    @Test
+    fun passageIndexWritesBm25Statistics() {
+        assertTrue(KnowledgeSearchSchema.CREATE_PASSAGES.contains("fts5"))
+        assertTrue(KnowledgeSearchSchema.CREATE_PASSAGES.contains("tokenize='unicode61'"))
+        assertFalse(KnowledgeSearchSchema.CREATE_PASSAGES.contains("detail=none"))
+        assertFalse(KnowledgeSearchSchema.CREATE_PASSAGES.contains("columnsize=0"))
+        assertTrue(KnowledgeSearchSchema.PASSAGE_SCHEMA_VERSION >= 4)
+    }
 }

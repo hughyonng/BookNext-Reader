@@ -64,6 +64,13 @@ class KnowledgeReviewCoordinator @Inject constructor(
         }
     }
 
+    fun repair(key: String, chapters: List<com.booknext.app.ai.BookChapter>) = mutate {
+        check(key == bookId && chapters.isNotEmpty()) { "无法核对当前书籍" }
+        corrections.repairHistory(key, chapters)
+    }
+
+    fun undo() = mutate { corrections.undoLast(bookId) }
+
     fun merge(sourceEntityId: String, targetEntityId: String) = mutate {
         corrections.mergeEntities(bookId, sourceEntityId, targetEntityId)
     }
@@ -74,6 +81,10 @@ class KnowledgeReviewCoordinator @Inject constructor(
 
     fun split(entityId: String, aliasText: String, newName: String) = mutate {
         corrections.splitEntity(bookId, entityId, aliasText, newName)
+    }
+
+    fun confirmParticipant(link: Long, person: String) = mutate {
+        corrections.confirmParticipant(bookId, link, person)
     }
 
     fun rejectSuspected(linkId: Long) = mutate {

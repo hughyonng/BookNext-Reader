@@ -368,6 +368,49 @@ class KnowledgeDatabaseMigrationTest {
         db.close()
     }
 
+    @Test
+    fun migrate24To25AddsAliasResolutionTableWithoutTouchingOtherData() {
+        helper.createDatabase(TEST_DB_24_25, 24).close()
+        val db = helper.runMigrationsAndValidate(
+            TEST_DB_24_25,
+            25,
+            true,
+            AppDatabase.MIGRATION_24_25,
+        )
+        val exists = db.query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='knowledge_alias_resolutions'",
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getInt(0)
+        }
+        assertEquals(1, exists)
+        db.execSQL(
+            "INSERT INTO knowledge_alias_resolutions " +
+                "(bookId, normalizedAlias, firstEntityId, secondEntityId, resolution, reason, resolver, evidenceId, resolvedAt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any?>(
+                "book-1",
+                "少林派",
+                "entity-a",
+                "entity-b",
+                KnowledgeAliasResolutionValues.CONFIRMED_DISTINCT,
+                "同名异义",
+                KnowledgeAliasResolutionValues.MANUAL,
+                null,
+                1L,
+            ),
+        )
+        val count = db.query(
+            "SELECT COUNT(*) FROM knowledge_alias_resolutions WHERE bookId=? AND normalizedAlias=?",
+            arrayOf("book-1", "少林派"),
+        ).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getInt(0)
+        }
+        assertEquals(1, count)
+        db.close()
+    }
+
     private data class EvidenceOffsetSnapshot(
         val start: Long,
         val end: Long,
@@ -386,5 +429,6 @@ class KnowledgeDatabaseMigrationTest {
         const val TEST_DB_21_22 = "knowledge-migration-test-21-22"
         const val TEST_DB_22_23 = "knowledge-migration-test-22-23"
         const val TEST_DB_23_24 = "knowledge-migration-test-23-24"
+        const val TEST_DB_24_25 = "knowledge-migration-test-24-25"
     }
 }

@@ -74,6 +74,8 @@ object KnowledgeChunkExtractor {
         forceEvents: Boolean = false,
         localPass: KnowledgeLocalPass? = null,
         knownCharacters: List<String> = emptyList(),
+        checkpoints: SegmentCheckpoints? = null,
+        perChapter: Map<Int, SegmentCheckpoints> = emptyMap(),
     ): Result {
         val plans = chapters.map { KnowledgeChapterSegmenter.plan(it, generator) }
         if (plans.any { it.requiresSplit }) {
@@ -83,6 +85,7 @@ object KnowledgeChunkExtractor {
                     title = title,
                     author = author,
                     plan = plans.single(),
+                    checkpoints = checkpoints ?: perChapter[plans.single().original.index],
                     attempt = attempt,
                     forceEvents = forceEvents,
                     localPass = localPass,
@@ -95,6 +98,7 @@ object KnowledgeChunkExtractor {
                 title = title,
                 author = author,
                 plans = plans,
+                perChapter = perChapter,
                 includeBlockSummary = includeBlockSummary,
                 attempt = attempt,
                 forceEvents = forceEvents,
@@ -112,6 +116,7 @@ object KnowledgeChunkExtractor {
         title: String,
         author: String,
         plans: List<KnowledgeChapterSegmentPlan>,
+        perChapter: Map<Int, SegmentCheckpoints>,
         includeBlockSummary: Boolean,
         attempt: Int,
         forceEvents: Boolean,
@@ -124,6 +129,7 @@ object KnowledgeChunkExtractor {
                     title = title,
                     author = author,
                     plan = plan,
+                    checkpoints = perChapter[plan.original.index],
                     attempt = attempt,
                     forceEvents = forceEvents,
                     localPass = null,
@@ -601,7 +607,13 @@ object KnowledgeChunkExtractor {
         return start to source.substring(start)
     }
 
+    interface SegmentCheckpoints {
+        fun read(index: Int, chapter: BookChapter): KnowledgeChapterDraft?
+        suspend fun save(index: Int, draft: KnowledgeChapterDraft, raw: String)
+    }
+
     private suspend fun extractSplit(
+        checkpoints: SegmentCheckpoints? = null,
         generator: TextGenerator,
         title: String,
         author: String,
@@ -612,7 +624,10 @@ object KnowledgeChunkExtractor {
         knownCharacters: List<String>,
         includeBlockSummary: Boolean,
     ): Result {
-        val segmentResults = plan.segments.map { segment ->
+        val segmentResults = plan.segments.mapIndexed { index, segment ->
+            checkpoints?.read(index, segment)?.let {
+                return@mapIndexed Result(KnowledgeChunkDraft(null, listOf(it)), failed = false)
+            }
             val extracted = extractOnce(
                 generator = generator,
                 title = title,
@@ -625,14 +640,28 @@ object KnowledgeChunkExtractor {
                 knownCharacters = knownCharacters,
                 auditEventCoverage = false,
             )
-            repairSegmentEventAspect(
+            val summaryRepaired = repairMissingSplitSegmentSummary(
+                generator = generator,
+                title = title,
+                author = author,
+                segment = segment,
+                attempt = attempt,
+                forceEvents = forceEvents,
+                localPass = localPass,
+                result = extracted,
+            )
+            val repaired = repairSegmentEventAspect(
                 generator = generator,
                 title = title,
                 author = author,
                 chapter = segment,
                 attempt = attempt,
-                result = extracted,
+                result = summaryRepaired,
             )
+            if (!repaired.failed) repaired.draft?.chapters?.singleOrNull()?.let {
+                checkpoints?.save(index, it, repaired.raw)
+            }
+            repaired
         }
         val drafts = segmentResults.mapIndexedNotNull { index, result ->
             result.draft?.chapters
@@ -640,7 +669,9 @@ object KnowledgeChunkExtractor {
                 ?.let { plan.rebaseDraft(it, index) }
         }
         var merged = KnowledgeChapterSegmentMerger.merge(plan, drafts)
-        var failedResult = segmentResults.firstOrNull { it.failed }
+        var failedResult = segmentResults.firstOrNull { it.failed && it.failureType != KnowledgeCallFailure.EVENT_OVERDENSE }
+            ?: segmentResults.firstOrNull { it.failed }
+        if (drafts.size != plan.segments.size) merged = null
         val issues = buildList {
             addAll(segmentResults.flatMap { it.draft?.issues.orEmpty() })
             segmentResults.mapIndexedNotNull { index, result ->
@@ -651,7 +682,8 @@ object KnowledgeChunkExtractor {
             (localPass == null && !(generator.isLocal && !forceEvents))
         var refinementFailure: KnowledgeCallFailure? = null
         var refinementCategory: String? = null
-        if (eventsRequired && merged != null) {
+        var refinementIssue: String? = null
+        if (eventsRequired && merged != null && (failedResult == null || failedResult.failureType == KnowledgeCallFailure.EVENT_OVERDENSE)) {
             val density = KnowledgeEventDensityPolicy.evaluate(
                 plan.original.text.length,
                 merged.events.size,
@@ -671,6 +703,9 @@ object KnowledgeChunkExtractor {
                 if (refined.failed) {
                     refinementFailure = refined.failureType
                     refinementCategory = KnowledgeRetryPolicy.category(refined.failureType)
+                    refinementIssue = refined.errorMessage
+                        ?.takeIf(String::isNotBlank)
+                        ?: "章节 ${plan.original.index} 事件精炼失败"
                 } else {
                     merged = merged.copy(
                         events = if (refined.confirmedEmpty) emptyList() else refined.events,
@@ -700,7 +735,12 @@ object KnowledgeChunkExtractor {
         } else {
             emptyList()
         }
-        val stillOverdense = if (eventsRequired && merged != null) {
+        val stillOverdense = if (
+            eventsRequired &&
+            merged != null &&
+            refinementFailure == null &&
+            (failedResult == null || failedResult.failureType == KnowledgeCallFailure.EVENT_OVERDENSE)
+        ) {
             KnowledgeEventDensityPolicy.evaluate(
                 plan.original.text.length,
                 merged.events.size,
@@ -711,6 +751,7 @@ object KnowledgeChunkExtractor {
         if (stillOverdense) {
             refinementFailure = KnowledgeCallFailure.EVENT_OVERDENSE
             refinementCategory = "event_overdense"
+            refinementIssue = "章节 ${plan.original.index} 事件精炼后仍超过密度上限"
         } else if (failedResult?.failureType == KnowledgeCallFailure.EVENT_OVERDENSE) {
             failedResult = null
         }
@@ -727,7 +768,7 @@ object KnowledgeChunkExtractor {
                     eventState == KnowledgeExtractionCompletion.COMPLETE ||
                     eventState == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
                 )
-        val allIssues = (issues + coverageIssues).distinct()
+        val allIssues = (issues + coverageIssues + listOfNotNull(refinementIssue)).distinct()
         return Result(
             draft = merged?.let {
                 KnowledgeChunkDraft(
@@ -765,6 +806,8 @@ object KnowledgeChunkExtractor {
                 plan.original.index to KnowledgeChapterExtractionState(
                     status = if (completed) {
                         KnowledgeExtractionCompletion.COMPLETE
+                    } else if (failedResult != null || drafts.size != plan.segments.size || refinementFailure != null) {
+                        KnowledgeExtractionCompletion.INVALID
                     } else {
                         KnowledgeExtractionCompletion.PARTIAL
                     },
@@ -775,6 +818,93 @@ object KnowledgeChunkExtractor {
                 mapOf(plan.original.index to eventState)
             } else {
                 emptyMap()
+            },
+        )
+    }
+
+    private suspend fun repairMissingSplitSegmentSummary(
+        generator: TextGenerator,
+        title: String,
+        author: String,
+        segment: BookChapter,
+        attempt: Int,
+        forceEvents: Boolean,
+        localPass: KnowledgeLocalPass?,
+        result: Result,
+    ): Result {
+        if (!result.failed || result.formatMismatch || result.finishReason.equals("length", ignoreCase = true)) {
+            return result
+        }
+        if (localPass != null && localPass != KnowledgeLocalPass.SUMMARY_AND_CHARACTERS) return result
+        val partial = result.draft?.chapters?.singleOrNull { it.chapterIndex == segment.index } ?: return result
+        if (partial.summary.isNotBlank()) return result
+        val summaryOnly = runCatching {
+            extractOnce(
+                generator = generator,
+                title = title,
+                author = author,
+                chapters = listOf(segment),
+                includeBlockSummary = false,
+                attempt = attempt,
+                forceEvents = true,
+                localPass = KnowledgeLocalPass.SUMMARY_AND_CHARACTERS,
+                knownCharacters = emptyList(),
+                auditEventCoverage = false,
+            )
+        }.getOrNull() ?: return result
+        val summary = summaryOnly.draft
+            ?.chapters
+            ?.singleOrNull { it.chapterIndex == segment.index }
+            ?.summary
+            ?.trim()
+            .orEmpty()
+        if (summaryOnly.failed || summary.isBlank()) return result
+
+        val eventsRequired = localPass == KnowledgeLocalPass.EVENTS ||
+            (localPass == null && !(generator.isLocal && !forceEvents))
+        val eventState = when {
+            !eventsRequired -> null
+            partial.events.isNotEmpty() -> KnowledgeExtractionCompletion.COMPLETE
+            partial.eventsConfirmedEmpty -> KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+            else -> KnowledgeExtractionCompletion.PARTIAL
+        }
+        val eventsReady = eventState == null ||
+            eventState == KnowledgeExtractionCompletion.COMPLETE ||
+            eventState == KnowledgeExtractionCompletion.EMPTY_CONFIRMED
+        val remainingIssues = result.draft.issues.filterNot {
+            it.contains("SUMMARY 为空") || it.contains("缺少 SUMMARY")
+        }.distinct()
+        val remainingFailed = result.failedChapterIds - segment.index
+        val stillFailed = !eventsReady || remainingFailed.isNotEmpty()
+        val repairedDraft = result.draft.copy(
+            chapters = listOf(partial.copy(summary = summary, summaryEvidence = "")),
+            issues = remainingIssues,
+        )
+        return result.copy(
+            draft = repairedDraft,
+            failed = stillFailed,
+            errorMessage = remainingIssues.takeIf { it.isNotEmpty() }?.joinToString("；"),
+            raw = listOf(result.raw, "<!-- SUMMARY_REPAIR -->", summaryOnly.raw)
+                .filter(String::isNotBlank)
+                .joinToString("\n"),
+            resultCategory = if (stillFailed) result.resultCategory else "success_with_summary_repair",
+            failureType = if (stillFailed) result.failureType else KnowledgeCallFailure.NONE,
+            failedChapterIds = if (stillFailed) result.failedChapterIds else remainingFailed,
+            finishReason = result.finishReason ?: summaryOnly.finishReason,
+            chapterStates = result.chapterStates + (
+                segment.index to KnowledgeChapterExtractionState(
+                    status = if (stillFailed) {
+                        KnowledgeExtractionCompletion.PARTIAL
+                    } else {
+                        KnowledgeExtractionCompletion.COMPLETE
+                    },
+                    issues = remainingIssues,
+                )
+                ),
+            eventStates = if (eventState == null) {
+                result.eventStates
+            } else {
+                result.eventStates + (segment.index to eventState)
             },
         )
     }
@@ -1209,7 +1339,7 @@ object KnowledgeChunkExtractor {
                         null
                     } else {
                         it.copy(
-                            name = canonicalName,
+                            name = if (canonicalName in source) canonicalName else hit.originalQuote,
                             evidence = hit.originalQuote,
                             knowledgeType = if (localFallback) {
                                 com.booknext.app.data.local.db.KnowledgeType.LOCAL_FALLBACK.name
@@ -1242,6 +1372,18 @@ object KnowledgeChunkExtractor {
                 ?.let(invalidChapterIds::add)
         }
         val blockingIssues = ArrayList<String>()
+        if (localPass == KnowledgeLocalPass.WORLD_ENTITIES) {
+            val emptyMarker = Regex("""(?is)<CH\b[^>]*>\s*<NO_ENTITIES\s*/>\s*</CH>""").containsMatchIn(raw)
+            val anyMarker = Regex("""(?i)<NO_ENTITIES\s*/>""").containsMatchIn(raw)
+            val hasEntities = sanitizedChapters.any {
+                it.characters.isNotEmpty() || it.places.isNotEmpty() || it.factions.isNotEmpty() || it.items.isNotEmpty()
+            }
+            if ((!hasEntities && !emptyMarker) || (hasEntities && anyMarker)) {
+                invalidChapterIds += chapters.map { it.index }
+                blockingIssues += "第二轮没有有效实体或明确的空结果，或空标记与实体冲突"
+            }
+        }
+        if (truncated) invalidChapterIds += chapters.map { it.index }
         if (formatMismatch) blockingIssues += "模型没有返回 V2 分章格式"
         val missingIds = chapters.map { it.index }.toSet() - parsedIds
         if (missingIds.isNotEmpty()) blockingIssues += "缺少章节：${KnowledgeProgressFormat.formatRanges(missingIds)}"
@@ -1298,7 +1440,7 @@ object KnowledgeChunkExtractor {
             truncated -> "output_truncated"
             formatMismatch -> "no_ch"
             missingIds.isNotEmpty() -> "chapter_set_mismatch"
-            summaryFailures.isNotEmpty() -> "parse_error"
+            invalidChapterIds.isNotEmpty() -> "parse_error"
             chaptersWithAllEventEvidenceDropped.isNotEmpty() -> "evidence_mismatch"
             eventPendingChapterIds.isNotEmpty() -> "parse_error"
             overdenseChapterIds.isNotEmpty() -> "event_overdense"

@@ -489,6 +489,8 @@ class BookKnowledgeScheduler @Inject constructor(
             ingestion?.coveredChapterIndices(bookId, coverageTarget)
                 ?: repository.completedChapterIndices(bookId)
             ).filterTo(mutableSetOf()) { it in knowledgeChapterIndices }
+        val orderedBody = (knowledgeChapterIndices + sourceMissingIndices).sorted()
+        fun continuousEnd() = orderedBody.takeWhile { it in alreadyDone }.lastOrNull() ?: -1
         val zeroEventPending = if (coverageTarget == KnowledgeCoverageTarget.FULL_V2) {
             repository.zeroEventChaptersNeedingConfirmation(bookId)
                 .filterTo(mutableSetOf()) { it in knowledgeChapterIndices }
@@ -501,7 +503,7 @@ class BookKnowledgeScheduler @Inject constructor(
         updateProgress(bookId) {
             it.copy(
                 doneChapters = alreadyDone.size,
-                continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
+                continuousCoverageEnd = continuousEnd(),
                 currentChapterIndex = currentChapter,
             )
         }
@@ -671,7 +673,7 @@ class BookKnowledgeScheduler @Inject constructor(
                         doneChapters = alreadyDone.size,
                         failedChapters = failedCount,
                         sourceMissingChapters = sourceMissingCount,
-                        continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
+                        continuousCoverageEnd = continuousEnd(),
                         currentChapterIndex = pending.last().index,
                         errorMessage = lastErrorMessage,
                         l1DoneBlocks = completedBlocksAfterBatch,
@@ -724,7 +726,7 @@ class BookKnowledgeScheduler @Inject constructor(
                 it.copy(
                     doneChapters = alreadyDone.size,
                     sourceMissingChapters = sourceMissingCount,
-                    continuousCoverageEnd = KnowledgeCoverage.continuousCoverage(alreadyDone),
+                    continuousCoverageEnd = continuousEnd(),
                     currentChapterIndex = chapter.index,
                 )
             }
@@ -780,7 +782,13 @@ class BookKnowledgeScheduler @Inject constructor(
             var updated: KnowledgeBuildProgress? = null
             _progress.update { map ->
                 val current = map[bookId] ?: return@update map
-                val next = f(current)
+                val proposed = f(current)
+                val next = if (proposed.phase == KnowledgeBuildPhase.DONE &&
+                    (proposed.totalChapters <= 0 || proposed.doneChapters != proposed.totalChapters ||
+                        proposed.failedChapters > 0 || proposed.sourceMissingChapters > 0)) {
+                    proposed.copy(phase = KnowledgeBuildPhase.FAILED,
+                        errorMessage = proposed.errorMessage?.takeIf { it.isNotBlank() } ?: "仍有未覆盖或缺失的正文章节")
+                } else proposed
                 updated = next
                 map + (bookId to next)
             }
@@ -949,11 +957,8 @@ class BookKnowledgeScheduler @Inject constructor(
                 ),
             )
             if (completed && previous?.status != KnowledgeBuildStatus.COMPLETED) {
-                val eventMessage = if (progress.failedChapters > 0) {
-                    "部分完成：章节 ${completedChapters}/${progress.totalChapters}，${progress.failedChapters} 章待重试"
-                } else {
-                    "章节 ${completedChapters}/${progress.totalChapters}"
-                }
+                val audit = ingestion?.integritySummary(bookId) ?: "关联和证据未检查"
+                val eventMessage = "章节 $completedChapters/${progress.totalChapters} · $audit"
                 dao.insertEvent(
                     KnowledgeRunEventEntity(
                         bookId = bookId,

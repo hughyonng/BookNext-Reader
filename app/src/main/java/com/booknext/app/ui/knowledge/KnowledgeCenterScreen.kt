@@ -30,22 +30,25 @@ import com.booknext.app.data.local.db.KnowledgeBuildStateDao
 import com.booknext.app.data.local.db.KnowledgeBuildStateEntity
 import com.booknext.app.data.local.db.KnowledgeBuildStatus
 import com.booknext.app.data.repository.ChapterRepository
+import com.booknext.app.data.repository.KnowledgeP0Reconciler
 import com.booknext.app.ui.common.AppUi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 data class KnowledgeCenterBook(
     val book: BookEntity,
     val state: KnowledgeBuildStateEntity?,
     val chapterCount: Int,
 ) {
-    val total: Int get() = maxOf(state?.totalChapters ?: 0, chapterCount)
+    val total: Int get() = knowledgeBodyChapterTotal(state?.totalChapters, chapterCount)
     val done: Int get() = state?.doneChapters ?: 0
     val fraction: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
     val hasIssue: Boolean get() =
@@ -53,7 +56,7 @@ data class KnowledgeCenterBook(
             state?.lastError?.isNotBlank() == true ||
             (state?.failedChapters ?: 0) > 0
     val isActive: Boolean get() = state?.status == KnowledgeBuildStatus.RUNNING || state?.status == KnowledgeBuildStatus.RETRY_WAIT
-    val isComplete: Boolean get() = state?.status == KnowledgeBuildStatus.COMPLETED && done >= total && total > 0
+    val isComplete: Boolean get() = state?.status == KnowledgeBuildStatus.COMPLETED && done == total && total > 0 && !hasIssue && state.sourceMissingChapters == 0
 }
 
 data class KnowledgeCenterUi(
@@ -73,7 +76,15 @@ class KnowledgeCenterViewModel @Inject constructor(
     stateDao: KnowledgeBuildStateDao,
     chapterRepository: ChapterRepository,
     private val scheduler: BookKnowledgeScheduler,
+    private val p0Reconciler: KnowledgeP0Reconciler,
 ) : ViewModel() {
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { p0Reconciler.reconcileAllPersisted() }
+                .onFailure { android.util.Log.w("BookNext", "知识库 P0 批量对账失败", it) }
+        }
+    }
+
     val state: StateFlow<KnowledgeCenterUi> = combine(
         bookDao.observeAll(),
         stateDao.observeAllStates(),
@@ -294,7 +305,7 @@ private fun statusText(item: KnowledgeCenterBook): String = when {
     item.state == null -> "未建立"
     item.isActive -> "正在整理"
     item.hasIssue -> "需要处理"
-    item.isComplete -> "已完成"
+    item.isComplete -> "章节抽取完成"
     item.state.status == KnowledgeBuildStatus.PAUSED -> "已暂停"
     else -> "待继续"
 }

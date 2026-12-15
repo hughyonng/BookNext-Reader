@@ -56,20 +56,12 @@ class KnowledgeSearchService @Inject constructor(
         limit: Int = 8,
         chapters: List<BookChapter>? = null,
         expandAliases: Boolean = false,
-    ): KnowledgePassageSearchResult = passageSearch?.search(
-        bookId = snapshot.scope.bookId,
-        query = if (expandAliases) {
-            KnowledgeQueryAliasExpander.expand(snapshot, query).text
-        } else {
-            query
-        },
-        maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
-            snapshot.scope.maxVisibleChapterIndex
-        } else {
-            Int.MAX_VALUE
-        },
+    ): KnowledgePassageSearchResult = passageSearch?.searchForSnapshot(
+        snapshot = snapshot,
+        query = query,
         limit = limit,
         chapters = chapters,
+        expandAliases = expandAliases,
     ) ?: KnowledgePassageSearchResult(
         hits = emptyList(),
         trace = com.booknext.app.ai.KnowledgeRetrievalTrace(
@@ -94,13 +86,6 @@ class KnowledgeSearchService @Inject constructor(
         limit: Int = 8,
     ): List<KnowledgeSearchHit> = withContext(Dispatchers.Default) {
         if (query.isBlank()) return@withContext emptyList()
-        try {
-            indexer.ensureSnapshotIndexed(snapshot)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            return@withContext emptyList()
-        }
         val maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
             snapshot.scope.maxVisibleChapterIndex
         } else {
@@ -132,7 +117,9 @@ class KnowledgeSearchService @Inject constructor(
             .filter { it.entityId in queryEntityIds }
             .map { it.chapterIndex }
             .toSet()
-        val aliasesByEntity = snapshot.aliases.groupBy { it.entityId }
+        val aliasesByEntity = snapshot.aliases.filter { it.evidenceId != null && it.confidence == "HIGH" }
+            .groupBy { it.normalizedAlias }.values.filter { group -> group.map { it.entityId }.distinct().size == 1 }
+            .flatten().groupBy { it.entityId }
         val entityText = snapshot.entities.associate { entity ->
             val aliases = aliasesByEntity[entity.entityId].orEmpty().map { it.aliasText }
             entity.entityId to (listOf(entity.canonicalName) + aliases).distinct().joinToString(" ")
@@ -224,18 +211,13 @@ class KnowledgeSearchService @Inject constructor(
         snapshot: KnowledgeSnapshot,
         query: String,
         limit: Int = 8,
+        chapterRange: IntRange = 0..Int.MAX_VALUE,
     ): List<KnowledgeSearchHit> = withContext(Dispatchers.Default) {
         if (query.isBlank()) return@withContext emptyList()
-        val expandedQuery = KnowledgeQueryAliasExpander.expand(snapshot, query)
-        val qTokens = KnowledgeTokenizer.tokens(expandedQuery.text).distinct()
+        val conditions = KnowledgeConditions.parts(query)
+        val expanded = if (KnowledgeConditions.aliasQuestion(query)) KnowledgeQueryAliasExpander.expand(snapshot, query).text else query
+        val qTokens = KnowledgeTokenizer.tokens(expanded).distinct()
         if (qTokens.isEmpty()) return@withContext emptyList()
-        try {
-            indexer.ensureSnapshotIndexed(snapshot)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // 内存快照检索仍可使用。
-        }
         val ftsIds = try {
             indexer.searchIds(
                 bookId = snapshot.scope.bookId,
@@ -244,7 +226,7 @@ class KnowledgeSearchService @Inject constructor(
                 } else {
                     Int.MAX_VALUE
                 },
-                query = expandedQuery.text,
+                query = expanded,
                 limit = limit * 4,
             )
         } catch (e: CancellationException) {
@@ -253,9 +235,10 @@ class KnowledgeSearchService @Inject constructor(
             emptyList()
         }
         val ftsOrder = ftsIds.withIndex().associate { it.value to it.index }
-        val recall = ftsOrder.keys
         val hits = ArrayList<KnowledgeSearchHit>()
-        val aliasesByEntity = snapshot.aliases.groupBy { it.entityId }
+        val aliasesByEntity = snapshot.aliases.filter { it.evidenceId != null && it.confidence == "HIGH" }
+            .groupBy { it.normalizedAlias }.values.filter { group -> group.map { it.entityId }.distinct().size == 1 }
+            .flatten().groupBy { it.entityId }
         val evidenceById = snapshot.evidence.associateBy { it.evidenceId }
         val participantsByEvent = snapshot.eventParticipants.groupBy { it.eventId }
         val sourcesByEvent = snapshot.eventSources.groupBy { it.eventId }
@@ -266,7 +249,6 @@ class KnowledgeSearchService @Inject constructor(
 
         snapshot.facts
             .filter { it.knowledgeType != KnowledgeType.CONTRADICTED.name }
-            .filter { recall.isEmpty() || it.factId in recall }
             .forEach { fact ->
                 val searchable = buildString {
                     append(fact.predicate).append(' ').append(fact.objectText)
@@ -285,7 +267,7 @@ class KnowledgeSearchService @Inject constructor(
                     score = score,
                 )
             }
-        snapshot.events.filter { recall.isEmpty() || it.eventId in recall }.forEach { event ->
+        snapshot.events.forEach { event ->
             val participants = participantsByEvent[event.eventId].orEmpty()
                 .mapNotNull { entityText[it.entityId] }
                 .joinToString(" ")
@@ -308,7 +290,7 @@ class KnowledgeSearchService @Inject constructor(
                 )
             }
         }
-        snapshot.blocks.filter { recall.isEmpty() || it.blockId in recall }.forEach { block: KnowledgeBlockEntity ->
+        snapshot.blocks.forEach { block: KnowledgeBlockEntity ->
             val score = score(qTokens, block.summary)
             if (score > 0) hits += KnowledgeSearchHit(
                 kind = "block",
@@ -325,11 +307,12 @@ class KnowledgeSearchService @Inject constructor(
                 score = score,
             )
         }
-        hits.sortedWith(
-            compareBy<KnowledgeSearchHit> { ftsOrder[it.id] ?: Int.MAX_VALUE }
-                .thenByDescending { it.score }
+        val ordered = hits.filter { it.startChapter in chapterRange && it.endChapter in chapterRange }.sortedWith(
+            compareByDescending<KnowledgeSearchHit> { it.score }
+                .thenBy { ftsOrder[it.id] ?: Int.MAX_VALUE }
                 .thenBy { it.chapterIndex },
-        ).take(limit)
+        )
+        KnowledgeConditions.select(conditions, ordered, limit) { it.text + " " + it.quote }
     }
 
     private fun score(queryTokens: List<String>, text: String): Double {

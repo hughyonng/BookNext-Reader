@@ -196,29 +196,21 @@ object ReadPrompts {
         val sys = buildString {
             append(SYS)
             append("\n你会收到从书里检索出来的【原文摘录】，每段前面有编号。")
-            if (!allowModelSupplement) append("请只根据摘录和对话回答问题；")
+            if (!allowModelSupplement || spoilerGuard) append("只用本次摘录支持书内事实，对话仅用于理解指代。")
+            append("每条结论必须有对应原文支持，只能使用实际给出的编号。无法证明时说明材料不足。")
             append("引用某段时在句末用方括号标出编号，例如 [2]，可以标多个 [1][3]；")
-            if (allowModelSupplement) {
+            if (allowModelSupplement && !spoilerGuard) {
                 append("当前知识库不完整，或本次没有检索到足够的书内材料。能由知识库材料支撑的内容必须优先使用并保留引用；")
                 append("缺失部分允许使用当前模型已有的通用知识补充，但这不代表已经实时联网搜索。")
                 append("回答必须明确分为两段：先用「【来自知识库】」写有材料支持的内容；")
                 append("再用「【来自通用模型补充（非知识库）】」写模型补充。没有对应内容时直接说明，不要硬凑。")
                 append("不得把模型补充说成来自知识库，也不得声称已经搜索网页或获得联网结果。")
-                if (spoilerGuard) {
-                    append("模型补充若可能包含用户尚未读到的情节，必须在补充段开头提醒“可能涉及未读内容”；")
-                    append("用户明确要求了解整本书时，可以概括模型已知的公开作品信息，但仍不能冒充书内证据。")
-                }
+                append("通用模型补充段不得标注任何原文编号。")
             } else if (spoilerGuard) {
-                // 2026-12-05 第三轮复核修复（漏项二）：防剧透开启时绝对禁止自动用书外常识/预训练印象
-                // 补答案——这正是南宫婉、厉飞雨被模型凭错误常识编造身份和结局的入口，旧版"再给出一般性
-                // 说明，并标明那是书外的常识"这句话不分防剧透开没开都生效，没有守住这个边界。
-                append("摘录里找不到答案时直接说「书里（你已读的部分）没有提到」，禁止用书外知识、预训练常识")
-                append("或你自己对这本书的既有印象去补充或猜测——这是小说类内容，防剧透开着时任何补充都可能")
-                append("提前泄露后续情节。只有用户明确要求「用书外知识回答」时才可以回答书外内容，并且要清楚")
-                append("标明那是书外内容，不能和书里的内容混在一段里。用户只读到摘录所在的位置，绝对不要提")
-                append("后面的情节或结论。")
+                append("防剧透开启。摘录里找不到答案时说「已读材料不足，无法确认」，禁止用书外知识、预训练常识")
+                append("或历史回答补充未读内容。即使用户要求全书结局也不能透露后文、身份和关系。")
             } else {
-                append("摘录里找不到答案时直接说「书里没有提到」，再给出一般性的说明，并标明那是书外的常识。")
+                append("摘录里找不到答案时说明材料不足，不能根据猜测断言书里没有提到。")
             }
             if (overviewInsufficientCoverage) {
                 append("\n这个问题看起来需要通览全书才能回答，但知识库目前覆盖范围不够（见下面的覆盖范围说明，")
@@ -228,7 +220,7 @@ object ReadPrompts {
         }
         val msgs = ArrayList<ChatMessage>()
         msgs.add(ChatMessage("system", sys))
-        for ((q, a) in history.takeLast(4)) {
+        for ((q, a) in history.takeLast(if (spoilerGuard) 0 else 4)) {
             msgs.add(ChatMessage("user", q.trim()))
             msgs.add(ChatMessage("assistant", a.trim().take(1500)))
         }

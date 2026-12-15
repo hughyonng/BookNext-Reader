@@ -19,7 +19,7 @@ enum class KnowledgeLocalPass(
 
     companion object {
         /** 第 9 版要求第一人称章节输出叙述者，并让事件遍使用已知别名归一“我/俺/咱”。 */
-        const val PROMPT_VERSION = 9
+        const val PROMPT_VERSION = 10
 
         fun ordered(): List<KnowledgeLocalPass> = entries.sortedBy { it.index }
     }
@@ -52,7 +52,8 @@ object KnowledgeLocalPassMerger {
     private fun mergeEvents(values: List<KnowledgeEvidenceCandidate>): List<KnowledgeEvidenceCandidate> {
         val seen = LinkedHashMap<String, KnowledgeEvidenceCandidate>()
         values.forEach { value ->
-            val key = ChapterIdentityPlanner.normalizeForIdentity(value.quote)
+            val key = listOf(ChapterIdentityPlanner.normalizeForIdentity(value.quote), value.charStart, value.charEnd,
+                value.actorMention, value.patientMention, value.eventType).joinToString("\u0000")
             val previous = seen[key]
             seen[key] = if (previous == null) value else previous.copy(
                 text = previous.text.takeIf { it.length >= value.text.length } ?: value.text,
@@ -88,16 +89,8 @@ object KnowledgeLocalPassMerger {
                 value.name.trim()
             }
             if (canonical.isBlank()) return@forEach
-            val keys = (value.aliases + value.name + canonical)
-                .map(ChapterIdentityPlanner::normalizeForIdentity)
-                .filter { it.isNotBlank() }
-                .toSet()
             val matchIndex = merged.indexOfFirst { existing ->
-                val existingKeys = (existing.aliases + existing.name)
-                    .map(ChapterIdentityPlanner::normalizeForIdentity)
-                    .filter { it.isNotBlank() }
-                    .toSet()
-                keys.any { it in existingKeys }
+                ChapterIdentityPlanner.normalizeForIdentity(existing.name) == ChapterIdentityPlanner.normalizeForIdentity(canonical)
             }
             if (matchIndex < 0) {
                 merged += value.copy(name = canonical)
@@ -114,8 +107,8 @@ object KnowledgeLocalPassMerger {
                     aliases = aliases,
                     note = existing.note.ifBlank { value.note },
                     evidence = existing.evidence.ifBlank { value.evidence },
-                    charStart = existing.charStart.takeIf { it > 0 } ?: value.charStart,
-                    charEnd = existing.charEnd.takeIf { it > 0 } ?: value.charEnd,
+                    charStart = existing.charStart.takeIf { existing.charEnd > it } ?: value.charStart,
+                    charEnd = existing.charEnd.takeIf { it > existing.charStart } ?: value.charEnd,
                     knowledgeType = if (
                         existing.knowledgeType == KnowledgeType.EXPLICIT.name ||
                         value.knowledgeType == KnowledgeType.EXPLICIT.name

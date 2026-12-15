@@ -1,13 +1,13 @@
 package com.booknext.app.domain.bookqa
 
 import com.booknext.app.ai.MiniJson
+import com.booknext.app.ai.ReadPos
 import com.booknext.app.data.local.db.ChapterIdentityEntity
-import kotlin.math.floor
+
 
 /**
  * Resolves the largest chapter the background assistant may read.
- * Exact Readium href matches win; a coarse reading percentage is only a
- * conservative fallback when the identity map cannot resolve the locator.
+ * Only fully visible chapters are eligible for whole-chapter knowledge.
  */
 object BackgroundReadingScope {
     fun maxVisibleChapterIndex(
@@ -18,23 +18,24 @@ object BackgroundReadingScope {
         identities: List<ChapterIdentityEntity>,
         guardEnabled: Boolean,
     ): Int {
-        if (totalChapters <= 0) return -1
-        val last = totalChapters - 1
-        if (!guardEnabled || isFinished) return last
+        if (!guardEnabled || isFinished) return identities.maxOfOrNull { it.chapterIndex } ?: (totalChapters - 1)
+        return position(progressJson, identities)?.chapter ?: -1
+    }
 
-        val href = MiniJson.str(
-            MiniJson.path(MiniJson.parseOrNull(progressJson), "href"),
-        ).orEmpty()
-        if (href.isNotBlank()) {
-            val normalizedHref = normalizeHref(href)
-            identities.firstOrNull {
-                normalizeHref(it.sourceHref) == normalizedHref
-            }?.let { return it.chapterIndex.coerceIn(0, last) }
+    fun position(progressJson: String, identities: List<ChapterIdentityEntity>): ReadPos? {
+        val ordered = identities.sortedBy { it.chapterIndex }
+        val locator = MiniJson.parseOrNull(progressJson)
+        val href = MiniJson.str(MiniJson.path(locator, "href")).orEmpty()
+        val key = normalizeHref(href)
+        if (key.isBlank()) return null
+        // With repeated hrefs only the chapters before the earliest match are safe.
+        val matches = ordered.filter { normalizeHref(it.sourceHref) == key }
+        val current = matches.firstOrNull() ?: return null
+        val fraction = (MiniJson.path(locator, "locations", "progression") as? Number)?.toDouble()
+        if (matches.size == 1 && fraction != null && fraction > 0 && fraction <= 1) {
+            return ReadPos(current.chapterIndex, fraction)
         }
-        if (readingPercent <= 0f) return -1
-        return floor(readingPercent.coerceIn(0f, 1f) * totalChapters)
-            .toInt()
-            .coerceIn(0, last)
+        return ordered.lastOrNull { it.chapterIndex < current.chapterIndex }?.let { ReadPos(it.chapterIndex, 1.0) }
     }
 
     private fun normalizeHref(value: String): String =

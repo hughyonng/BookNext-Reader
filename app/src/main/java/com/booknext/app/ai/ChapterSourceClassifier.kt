@@ -56,8 +56,10 @@ object ChapterSourceClassifier {
                 result(KnowledgeChapterSourceKind.ACKNOWLEDGMENT, "high", "致谢")
             normalized in setOf("参考文献", "引用文献", "索引", "references", "bibliography", "index") ->
                 result(KnowledgeChapterSourceKind.REFERENCE, "high", "参考文献或索引")
-            normalized in setOf("出版说明", "publishernotes") ->
-                result(KnowledgeChapterSourceKind.FRONT_MATTER, "high", "出版说明")
+            normalized in setOf("简介", "作者简介", "作者介绍", "关于作者", "著者简介", "内容简介", "作品简介", "本书简介", "故事梗概", "剧情简介", "书评", "出版说明", "publishernotes") ||
+                (chapter.index < 4 && Regex("""^(?:bookcover\s*)?(?:.{0,36}\s+)?(?:作者简介|作者介绍|著者简介|内容简介|作品简介|简介|故事梗概)(?:[：:\s]|$)""")
+                    .containsMatchIn(chapter.text.take(96).trim())) ->
+                result(KnowledgeChapterSourceKind.FRONT_MATTER, "high", "简介或出版说明")
             normalized.startsWith("附录") || normalized in setOf("后记", "附录") ->
                 result(KnowledgeChapterSourceKind.EXTRA, "high", "附录或后记")
             href in setOf("cover", "titlepage") ->

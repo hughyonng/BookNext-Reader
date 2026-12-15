@@ -31,14 +31,27 @@ class LegacyKnowledgeBackfillService @Inject constructor(
 ) {
     suspend fun ensure(bookId: String) {
         if (bookId.isBlank()) return
-        if (stateDao.eventCount(bookId, KnowledgeRunEventType.LEGACY_BACKFILLED) > 0) return
 
         val identities = stateDao.identitiesFor(bookId).associateBy { it.chapterIndex }
-        val v2CoveredChapters = eventDao.factsVisibleAt(bookId, Int.MAX_VALUE)
-            .asSequence()
-            .filter { it.factType == "SUMMARY" && it.knowledgeType != KnowledgeType.LEGACY_UNVERIFIED.name }
-            .map { it.chapterIndex }
-            .toSet()
+        val v2Facts = eventDao.factsVisibleAt(bookId, Int.MAX_VALUE)
+            .filter { it.knowledgeType != KnowledgeType.LEGACY_UNVERIFIED.name }
+        val v2CoveredChapters = v2Facts.filter { it.factType == "SUMMARY" }
+            .mapTo(mutableSetOf()) { it.chapterIndex }
+        val v2PersonChapters = v2Facts.filter { it.factType == "PERSON" }
+            .mapTo(mutableSetOf()) { it.chapterIndex }
+        // 旧代码把“V2 中没有 CHAR 标签”误写成人物失败；这些章节已经由事件空集合确认，
+        // 这里做幂等修正，避免后续诊断继续显示伪失败。
+        legacy.statusesFor(bookId)
+            .filter {
+                it.chapterIndex in v2CoveredChapters &&
+                    it.chapterIndex !in v2PersonChapters &&
+                    it.summaryStatus == com.booknext.app.data.local.db.ChapterKnowledgeStatus.DONE &&
+                    it.eventStatus == com.booknext.app.data.local.db.ChapterKnowledgeStatus.EMPTY_CONFIRMED &&
+                    it.characterStatus == com.booknext.app.data.local.db.ChapterKnowledgeStatus.FAILED
+            }
+            .forEach { legacy.confirmEmptyCharacters(bookId, it.chapterIndex) }
+
+        if (stateDao.eventCount(bookId, KnowledgeRunEventType.LEGACY_BACKFILLED) > 0) return
         val summaries = legacy.summariesFor(bookId)
             .filter { legacyChapterAllowed(it.chapterIndex, v2CoveredChapters) }
         val characters = legacy.rawCharactersFor(bookId)

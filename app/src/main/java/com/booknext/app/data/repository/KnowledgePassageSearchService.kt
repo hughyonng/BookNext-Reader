@@ -11,6 +11,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 
+data class KnowledgePassageSearchOutcome(
+    val result: KnowledgePassageSearchResult,
+    val ranked: KnowledgeFtsRankedResult?,
+)
+
 @Singleton
 class KnowledgePassageSearchService @Inject constructor(
     private val store: KnowledgePassageStore,
@@ -19,24 +24,117 @@ class KnowledgePassageSearchService @Inject constructor(
     private val embedding: LocalVectorEmbeddingService,
     private val vectorSettings: VectorSettings,
 ) {
-    /**
-     * Background/knowledge-only retrieval. It never loads the book file: hits use
-     * the FTS preview plus saved offsets and must be treated as locator metadata,
-     * not as a reconstructed verbatim quote.
-     */
+    // 旧索引只有分词预览，保留定位，禁止把分词结果当引文。
     suspend fun searchKnowledgeOnly(
         bookId: String,
         query: String,
         maxVisibleChapterIndex: Int,
-        limit: Int = 6,
-    ): KnowledgePassageSearchResult {
+        limit: Int = 8,
+        minChapter: Int = 0,
+        progress: Double = 1.0,
+        mode: KnowledgeFtsMode = KnowledgeFtsMode.PURE,
+        aliasSnapshot: KnowledgeSnapshot? = null,
+        includeBranchCandidates: Boolean = false,
+        chapterNumberIndex: Map<Int, Int> = emptyMap(),
+        knowledgeSnapshot: KnowledgeSnapshot? = null,
+    ): KnowledgePassageSearchResult = searchKnowledgeOnlyDetailed(
+        bookId = bookId,
+        query = query,
+        maxVisibleChapterIndex = maxVisibleChapterIndex,
+        limit = limit,
+        minChapter = minChapter,
+        progress = progress,
+        mode = mode,
+        aliasSnapshot = aliasSnapshot,
+        includeBranchCandidates = includeBranchCandidates,
+        chapterNumberIndex = chapterNumberIndex,
+        knowledgeSnapshot = knowledgeSnapshot,
+    ).result
+
+    /**
+     * 纯 FTS 生产入口的详细版本。
+     *
+     * 计时从接收原始 query 开始，包含查询计划、别名计划、分支检索、合并和结果映射；
+     * 验收测试直接调用该入口，保证测试与生产走同一条代码路径。
+     */
+    suspend fun searchKnowledgeOnlyDetailed(
+        bookId: String,
+        query: String,
+        maxVisibleChapterIndex: Int,
+        limit: Int = 8,
+        minChapter: Int = 0,
+        progress: Double = 1.0,
+        mode: KnowledgeFtsMode = KnowledgeFtsMode.PURE,
+        aliasSnapshot: KnowledgeSnapshot? = null,
+        includeBranchCandidates: Boolean = false,
+        chapterNumberIndex: Map<Int, Int> = emptyMap(),
+        knowledgeSnapshot: KnowledgeSnapshot? = null,
+    ): KnowledgePassageSearchOutcome {
         val started = System.nanoTime()
-        val stored = try {
-            store.search(bookId, query, maxVisibleChapterIndex, limit)
+        if (query.isBlank()) {
+            val empty = result(
+                hits = emptyList(),
+                started = started,
+                candidates = 0,
+                maxVisibleChapterIndex = maxVisibleChapterIndex,
+                limit = limit,
+            )
+            return KnowledgePassageSearchOutcome(empty, null)
+        }
+        val aliasPlan = if (mode == KnowledgeFtsMode.ALIAS && aliasSnapshot != null) {
+            KnowledgeQueryAliasExpander.plan(aliasSnapshot, query)
+        } else {
+            null
+        }
+        val ranked = try {
+            val plan = KnowledgeFtsQueryPlanner.plan(
+                query = query,
+                depth = KnowledgeRetrievalProfiles.PRODUCTION.ftsCandidateDepth(limit),
+                resultLimit = KnowledgeRetrievalProfiles.PRODUCTION.resultLimit,
+                mode = mode,
+                aliasPlan = aliasPlan,
+                chapterNumberIndex = chapterNumberIndex,
+            )
+            val supplemental = if (knowledgeSnapshot != null) {
+                try {
+                    KnowledgeEventCandidateRetriever.branches(knowledgeSnapshot, plan)
+                        .mapNotNull { request ->
+                            val hits = store.passagesCoveringEvidence(
+                                bookId = bookId,
+                                spans = request.evidence,
+                                maxVisibleChapterIndex = maxVisibleChapterIndex,
+                                minChapter = minChapter,
+                                progress = progress,
+                            )
+                            if (hits.isEmpty()) null
+                            else KnowledgeFtsBranchHit(request.branch, hits)
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            store.rankedWithDiagnostics(
+                bookId = bookId,
+                query = query,
+                maxChapter = maxVisibleChapterIndex,
+                depth = KnowledgeRetrievalProfiles.PRODUCTION.ftsCandidateDepth(limit),
+                minChapter = minChapter,
+                progress = progress,
+                mode = mode,
+                aliasPlan = aliasPlan,
+                includeBranchCandidates = includeBranchCandidates,
+                chapterNumberIndex = chapterNumberIndex,
+                planOverride = plan,
+                supplementalBranchHits = supplemental,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            return KnowledgePassageSearchResult(
+            val failed = KnowledgePassageSearchResult(
                 emptyList(),
                 trace(
                     started = started,
@@ -49,8 +147,9 @@ class KnowledgePassageSearchService @Inject constructor(
                     reason = e.message,
                 ),
             )
+            return KnowledgePassageSearchOutcome(failed, null)
         }
-        val hits = stored.mapIndexed { index, hit ->
+        val hits = ranked.hits.take(limit.coerceAtLeast(0)).mapIndexed { index, hit ->
             KnowledgePassageHit(
                 passageId = hit.passageId,
                 bookId = hit.bookId,
@@ -61,18 +160,65 @@ class KnowledgePassageSearchService @Inject constructor(
                 sourceHref = hit.sourceHref,
                 charStart = hit.charStart,
                 charEnd = hit.charEnd,
-                quote = hit.quotePreview,
+                quote = hit.original,
+                chapterLength = hit.chapterLength,
+                chapterHash = hit.chapterHash,
                 score = hit.score,
                 rank = index + 1,
             )
         }
-        return result(
+        val mapped = result(
             hits = hits,
             started = started,
-            candidates = stored.size,
+            candidates = ranked.hits.size,
             maxVisibleChapterIndex = maxVisibleChapterIndex,
             limit = limit,
         )
+        return KnowledgePassageSearchOutcome(mapped, ranked)
+    }
+
+    /**
+     * 生产段落检索入口：向量关闭时走纯 FTS + 事件/摘要候选层；
+     * 向量开启时仍保留原有混合路径，不让 B 路线绕过向量策略。
+     */
+    suspend fun searchForSnapshot(
+        snapshot: KnowledgeSnapshot,
+        query: String,
+        limit: Int = KnowledgeRetrievalProfiles.PRODUCTION.resultLimit,
+        chapters: List<BookChapter>? = null,
+        expandAliases: Boolean = false,
+    ): KnowledgePassageSearchResult {
+        if (vectorSettings.enabled.value) {
+            return search(
+                bookId = snapshot.scope.bookId,
+                query = query,
+                maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
+                    snapshot.scope.maxVisibleChapterIndex
+                } else {
+                    Int.MAX_VALUE
+                },
+                limit = limit,
+                chapters = chapters,
+                expanded = if (expandAliases) {
+                    KnowledgeQueryAliasExpander.expand(snapshot, query).text
+                } else {
+                    query
+                },
+            )
+        }
+        return searchKnowledgeOnlyDetailed(
+            bookId = snapshot.scope.bookId,
+            query = query,
+            maxVisibleChapterIndex = if (snapshot.scope.guardEnabled) {
+                snapshot.scope.maxVisibleChapterIndex
+            } else {
+                Int.MAX_VALUE
+            },
+            limit = limit,
+            mode = if (expandAliases) KnowledgeFtsMode.ALIAS else KnowledgeFtsMode.PURE,
+            aliasSnapshot = if (expandAliases) snapshot else null,
+            knowledgeSnapshot = snapshot,
+        ).result
     }
 
     suspend fun search(
@@ -82,6 +228,7 @@ class KnowledgePassageSearchService @Inject constructor(
         limit: Int = KnowledgeRetrievalProfiles.PRODUCTION.resultLimit,
         profile: KnowledgeRetrievalProfile = KnowledgeRetrievalProfiles.PRODUCTION,
         chapters: List<BookChapter>? = null,
+        expanded: String = query,
     ): KnowledgePassageSearchResult {
         val started = System.nanoTime()
         if (query.isBlank()) {
@@ -109,7 +256,7 @@ class KnowledgePassageSearchService @Inject constructor(
             emptyList()
         }
         val stored = try {
-            store.search(bookId, query, maxVisibleChapterIndex, profile.ftsCandidateDepth(limit))
+            store.ranked(bookId, query, maxVisibleChapterIndex, profile.ftsCandidateDepth(limit), expanded = expanded)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -166,12 +313,24 @@ class KnowledgePassageSearchService @Inject constructor(
                 ),
             )
         }
-        val hits = fused.mapIndexedNotNull { index, passage ->
+        val hashes = mutableMapOf<Int, String>()
+        var dropped = 0
+        val hits = (fused + stored).distinctBy { it.passageId }.asSequence().mapIndexedNotNull { index, passage ->
+            dropped++
             val chapter = chapterMap[passage.chapterIndex] ?: return@mapIndexedNotNull null
             if (passage.charStart < 0 || passage.charEnd > chapter.text.length || passage.charEnd <= passage.charStart) {
                 return@mapIndexedNotNull null
             }
+            val raw = chapter.text.substring(passage.charStart, passage.charEnd)
+            val hash = hashes.getOrPut(chapter.index) {
+                com.booknext.app.ai.ChapterIdentityPlanner.run { sha256(normalizeForIdentity(chapter.text)) }
+            }
+            if (passage.bookId != bookId || chapter.index > maxVisibleChapterIndex ||
+                !passage.matchesSource(hash, raw)) return@mapIndexedNotNull null
+            dropped--
             KnowledgePassageHit(
+                chapterHash = hash,
+                chapterLength = chapter.text.length,
                 passageId = passage.passageId,
                 bookId = passage.bookId,
                 stableChapterId = passage.stableChapterId,
@@ -181,12 +340,11 @@ class KnowledgePassageSearchService @Inject constructor(
                 sourceHref = passage.sourceHref,
                 charStart = passage.charStart,
                 charEnd = passage.charEnd,
-                quote = chapter.text.substring(passage.charStart, passage.charEnd),
+                quote = raw,
                 score = passage.score,
                 rank = index + 1,
             )
-        }
-        val dropped = fused.size - hits.size
+        }.take(limit.coerceAtLeast(0)).mapIndexed { i, hit -> hit.copy(rank = i + 1) }.toList()
         return result(
             hits = hits,
             started = started,
@@ -268,7 +426,7 @@ class KnowledgePassageSearchService @Inject constructor(
         maxVisibleChapterIndex = maxVisibleChapterIndex,
         degraded = degraded,
         degradedReason = reason,
-        candidateDepth = limit,
+        candidateDepth = KnowledgeRetrievalProfiles.PRODUCTION.ftsCandidateDepth(),
         itemsTruncated = candidates >= limit,
     )
 }

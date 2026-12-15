@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-15",
+  "suites": 154,
+  "tests": 1082,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 1,
+  "task": ":app:testDebugUnitTest",
+  "buildResult": "SUCCESS",
+  "source": "app/build/test-results/testDebugUnitTest/TEST-*.xml"
+}

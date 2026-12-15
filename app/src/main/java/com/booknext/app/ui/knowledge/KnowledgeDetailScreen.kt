@@ -126,7 +126,8 @@ fun KnowledgeDetailScreen(
                     }
                 }
                 val memory = progressMap[bookId]
-                val total = maxOf(buildState?.totalChapters ?: 0, chapters.size)
+                val total = if (chapters.isEmpty()) knowledgeBodyChapterTotal(buildState?.totalChapters, chapters.size)
+                    else remember(chapters) { com.booknext.app.ai.ChapterSourcePolicy.select(chapters).indexableChapters.size }
                 val done = covered.size
                 val fraction = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
                 val running = buildState?.status == KnowledgeBuildStatus.RUNNING ||
@@ -194,7 +195,7 @@ fun KnowledgeDetailScreen(
     }
 
     if (reviewOpen) {
-        KnowledgeReviewDialog(vm = vm, onDismiss = { reviewOpen = false })
+        KnowledgeReviewDialog(vm = vm, onDismiss = { reviewOpen = false; vm.refreshQuality() })
     }
     if (startConfirm) {
         val total = buildState?.totalChapters?.takeIf { it > 0 } ?: chapters.size
@@ -501,6 +502,13 @@ private fun CorrectionTab(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text(when (val issues = quality.integrityIssues) {
+            null -> "关联和证据检查中"
+            0 -> "未发现悬空关联或空引文"
+            else -> "发现 $issues 项关联或证据异常，可在人物纠错中修复历史关联"
+        }, style = MaterialTheme.typography.bodyMedium)
+        Text("隔离歧义别名 ${quality.ambiguousAliases} 组 · 检索质量需另行验收",
+            style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QualityStat("人物", quality.people, Modifier.weight(1f))
             QualityStat("地点", quality.places, Modifier.weight(1f))
@@ -586,7 +594,7 @@ private fun statusText(status: String?, done: Int, total: Int, failedChapters: I
     status == KnowledgeBuildStatus.PAUSED -> "已暂停"
     status == KnowledgeBuildStatus.FAILED -> "整理失败"
     failedChapters > 0 -> "已整理，仍有章节未完成"
-    total > 0 && done >= total -> "已整理完成"
+    total > 0 && done >= total -> "章节抽取完成"
     status == null -> "未建立"
     else -> "待继续"
 }

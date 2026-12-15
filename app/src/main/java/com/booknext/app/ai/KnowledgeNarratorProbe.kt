@@ -174,6 +174,9 @@ object KnowledgeNarratorProbe {
             val located = KnowledgeEvidenceMatcher.verifyEventEvidence(chapter.text, quote)
             if (!located.found) return@firstNotNullOfOrNull null
             val evidence = located.originalQuote
+            // 作者小传不构成叙述者身份的证据。
+            if (Regex("""(?:作者简介|作者介绍|著者简介|\d{4}年.{0,12}(?:生于|出生)|(?:出生于|生于).{0,8}\d{4}年)""")
+                    .containsMatchIn(evidence)) return@firstNotNullOfOrNull null
             val evidenceNormalized = ChapterIdentityPlanner.normalizeForIdentity(evidence)
             val nameNormalized = ChapterIdentityPlanner.normalizeForIdentity(name)
             val shortName = nameNormalized.takeLast(2)

@@ -71,6 +71,7 @@ data class AskMaterial(
     val scope: String = "",
     val knowledgeComplete: Boolean = true,
     val allowModelSupplement: Boolean = false,
+    val lastWholeChapter: Int? = null,
 )
 
 data class ToolMaterial(

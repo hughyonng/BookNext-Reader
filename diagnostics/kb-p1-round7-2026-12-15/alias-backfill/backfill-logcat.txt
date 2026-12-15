@@ -1,0 +1,7 @@
+--------- beginning of main
+12-15 10:03:26.647 31684 31699 I BookNextAliasBackfill: ALIAS_BACKFILL book=百年孤独 chapters=26 candidates=1 evidence=1 inserted=1 conflicts=0 links=0 missingIdentity=0
+12-15 10:03:33.835 31684 31699 I BookNextAliasBackfill: ALIAS_BACKFILL book=天龙八部 chapters=54 candidates=9 evidence=5 inserted=5 conflicts=4 links=0 missingIdentity=0
+12-15 10:03:36.275 31684 31699 I BookNextAliasBackfill: ALIAS_BACKFILL book=白夜行 chapters=21 candidates=1 evidence=0 inserted=0 conflicts=1 links=0 missingIdentity=0
+12-15 10:03:36.997 31684 31699 I BookNextAliasBackfill: ALIAS_BACKFILL book=活着 chapters=14 candidates=0 evidence=0 inserted=0 conflicts=0 links=0 missingIdentity=0
+12-15 10:03:39.245 31684 31699 I BookNextAliasBackfill: ALIAS_BACKFILL book=白鹿原 chapters=35 candidates=2 evidence=1 inserted=1 conflicts=1 links=0 missingIdentity=0
+12-15 10:03:39.246 31684 31699 I BookNextAliasBackfill: ALIAS_BACKFILL_TOTAL books=5 chapters=150 candidates=13 inserted=7 conflicts=6

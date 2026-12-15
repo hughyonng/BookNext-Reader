@@ -234,6 +234,35 @@ class ChapterKnowledgeRepositoryTest {
         assertEquals(ChapterKnowledgeStatus.DONE, statusDao.forChapter("book1", 0)!!.summaryStatus)
     }
 
+    @Test fun confirmEmptyCharactersRepairsOnlyLegacyCharacterFailure() = runBlocking {
+        val (repo, _, statusDao) = newRepo()
+        statusDao.upsertAll(
+            listOf(
+                ChapterKnowledgeStatusEntity(
+                    bookId = "book1",
+                    chapterIndex = 2,
+                    promptVersion = 1,
+                    schemaVersion = 2,
+                    model = "m",
+                    summaryStatus = ChapterKnowledgeStatus.DONE,
+                    characterStatus = ChapterKnowledgeStatus.FAILED,
+                    attemptCount = 2,
+                    lastError = null,
+                    updatedAt = 10L,
+                    eventStatus = ChapterKnowledgeStatus.EMPTY_CONFIRMED,
+                ),
+            ),
+        )
+
+        repo.confirmEmptyCharacters("book1", 2)
+
+        val repaired = statusDao.forChapter("book1", 2)!!
+        assertEquals(ChapterKnowledgeStatus.EMPTY_CONFIRMED, repaired.characterStatus)
+        assertEquals(ChapterKnowledgeStatus.DONE, repaired.summaryStatus)
+        assertEquals(ChapterKnowledgeStatus.EMPTY_CONFIRMED, repaired.eventStatus)
+        assertEquals(2, repaired.attemptCount)
+    }
+
     @Test fun isChapterCompleteRequiresBothSummaryAndCharacterDone() = runBlocking {
         val (repo, _, _) = newRepo()
         assertFalse(repo.isChapterComplete("book1", 0)) // 还没抽取过

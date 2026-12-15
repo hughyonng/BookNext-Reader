@@ -37,8 +37,9 @@ import androidx.room.RoomDatabase
         KnowledgeExtractionAttemptEntity::class,
         ChapterSourceMetaEntity::class,
         EntityAttributeEntity::class,
+        KnowledgeAliasResolutionEntity::class,
     ],
-    version = 24,
+    version = 25,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -63,6 +64,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeExtractionAttemptDao(): KnowledgeExtractionAttemptDao
     abstract fun chapterSourceMetaDao(): ChapterSourceMetaDao
     abstract fun entityAttributeDao(): EntityAttributeDao
+    abstract fun knowledgeAliasResolutionDao(): KnowledgeAliasResolutionDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -330,6 +332,14 @@ abstract class AppDatabase : RoomDatabase() {
                     "ALTER TABLE `knowledge_evidence` " +
                         "ADD COLUMN `offsetSource` TEXT NOT NULL DEFAULT 'legacy_missing'",
                 )
+            }
+        }
+
+        /** v25：记录已处理的高置信别名冲突，区分“同名异义”与仍待人工处理。 */
+        val MIGRATION_24_25 = object : androidx.room.migration.Migration(24, 25) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(KnowledgeAliasResolutionSchema.CREATE_TABLE)
+                KnowledgeAliasResolutionSchema.CREATE_INDICES.forEach { db.execSQL(it) }
             }
         }
     }

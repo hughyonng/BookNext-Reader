@@ -23,7 +23,7 @@ object KnowledgeEventDensityPolicy {
             textLength <= 8_000 -> (textLength / 700).coerceIn(3, 12)
             else -> (textLength / 700).coerceIn(12, 36)
         }
-        val hardMax = hardMaxFor(softMax, textLength > 8_000)
+        val hardMax = hardMaxFor(softMax, textLength > 8_000, textLength)
         return Decision(
             textLength = textLength,
             softMax = softMax,
@@ -33,10 +33,16 @@ object KnowledgeEventDensityPolicy {
         )
     }
 
-    fun hardMaxFor(softMax: Int, longChapter: Boolean = softMax > 8): Int =
-        if (!longChapter) {
-            16
-        } else {
-            (softMax + maxOf(8, softMax / 2)).coerceIn(24, 48)
-        }
+    fun hardMaxFor(
+        softMax: Int,
+        longChapter: Boolean = softMax > 8,
+        textLength: Int = 0,
+    ): Int {
+        if (!longChapter) return 16
+        val softDerived = softMax + maxOf(8, softMax / 2)
+        // 长章可能同时推进多条人物线。软上限仍用于触发精炼，硬上限至少允许约每千字三条，
+        // 防止《百年孤独》这类多线密集章节因 25 条固定门槛反复失败。
+        val lengthDerived = if (textLength > 0) textLength / 300 else softDerived
+        return maxOf(softDerived, lengthDerived).coerceIn(24, 48)
+    }
 }

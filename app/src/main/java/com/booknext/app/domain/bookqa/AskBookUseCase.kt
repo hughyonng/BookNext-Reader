@@ -32,6 +32,7 @@ class AskBookUseCase @Inject constructor(
     private val backgroundMaterials: BackgroundBookMaterialSource,
     private val cache: AiCache,
     private val accessGate: AiAccessGate,
+    private val knowledgeRead: com.booknext.app.data.repository.KnowledgeReadRepository? = null,
 ) {
     fun execute(request: AskBookRequest): Flow<AskBookEvent> = flow {
         if (
@@ -118,7 +119,7 @@ class AskBookUseCase @Inject constructor(
                 willGenerate = true,
             ),
         )
-        val generated = collectAnswer(request, material.messages) ?: return
+        val generated = collectAnswer(request, material.messages, material) ?: return
         val answer = ensureProvenance(generated, material, request.source)
         emit(AskBookEvent.Completed(askResult(request, material, answer)))
     }
@@ -146,7 +147,7 @@ class AskBookUseCase @Inject constructor(
             return
         }
         emit(AskBookEvent.ContextReady(willGenerate = true))
-        val generated = collectAnswer(request, material.messages)
+        val generated = collectAnswer(request, material.messages, material)
             ?: return
         val answer = ensureProvenance(generated, material, request.source)
         emit(AskBookEvent.Completed(askResult(request, material, answer)))
@@ -226,14 +227,25 @@ class AskBookUseCase @Inject constructor(
     private suspend fun kotlinx.coroutines.flow.FlowCollector<AskBookEvent>.collectAnswer(
         request: AskBookRequest,
         messages: List<com.booknext.app.ai.ChatMessage>,
+        material: AskMaterial? = null,
     ): String? {
+        val checkGuard = request.guardEnabled && material != null && knowledgeRead != null
         val answer = StringBuilder()
         var failure: AiChunk.Failed? = null
+        if (material != null && com.booknext.app.BuildConfig.DEBUG && knowledgeRead != null) {
+            val traceId = com.booknext.app.ai.KnowledgePassageChunker.sha256(request.bookId + "\u0000" + request.question).take(16)
+            val sent = material.excerpts.mapIndexed { index, p ->
+                val id = p.sourceId.ifBlank { com.booknext.app.ai.KnowledgePassageChunker.sha256(p.text) }
+                "${index + 1}=${id.take(16)}@${p.chapter}[${p.start},${p.start + p.text.length})"
+            }
+            android.util.Log.d("BookNextEvidence", "request=$traceId mode=${request.mode} guard=${request.guardEnabled} " +
+                "lastWhole=${material.lastWholeChapter} sent=" + sent.joinToString(" "))
+        }
         request.generator.stream(messages).collect { chunk ->
             when (chunk) {
                 is AiChunk.Text -> {
                     answer.append(chunk.text)
-                    emit(AskBookEvent.TextDelta(chunk.text))
+                    if (!checkGuard) emit(AskBookEvent.TextDelta(chunk.text))
                 }
                 is AiChunk.Failed -> failure = chunk
                 is AiChunk.Stalled -> Unit
@@ -245,6 +257,16 @@ class AskBookUseCase @Inject constructor(
             emit(AskBookEvent.Failed(failed.message))
             return null
         }
+        if (checkGuard) {
+            val known = knowledgeRead.knownEntities(request.bookId)
+            val unread = com.booknext.app.ai.SpoilerGuard.unreadMentions(answer.toString(), known,
+                material.lastWholeChapter ?: request.maxVisibleChapterIndex)
+            if (unread.any { name -> material.excerpts.none { name in it.text } } ||
+                answer.contains("【来自通用模型补充")) {
+                emit(AskBookEvent.Failed("回答可能包含未读内容，已拦截。请缩小提问范围。"))
+                return null
+            }
+        }
         return answer.toString()
     }
 
@@ -254,16 +276,22 @@ class AskBookUseCase @Inject constructor(
             material: AskMaterial,
             answer: String,
         ): AskBookResult {
-            val cited = ReadPrompts.citations(answer, material.excerpts.size)
-            val citations = if (cited.isNotEmpty()) {
-                cited.map { citeOf(it, material.excerpts[it - 1]) }
-            } else {
-                material.excerpts.take(3).mapIndexed { index, passage ->
-                    citeOf(index + 1, passage)
-                }
+            val supported = if (!material.allowModelSupplement) answer else {
+                val labeled = answer.substringAfter("【来自知识库】", "")
+                labeled.substringBefore("【来自通用模型补充").takeIf { !answer.startsWith("【来源说明】") }.orEmpty()
+            }
+            val cited = ReadPrompts.citations(supported, material.excerpts.size)
+                .filter { n -> material.excerpts[n - 1].let { p ->
+                    p.start >= 0 && p.text.isNotBlank() && p.start.toLong() + p.text.length <= p.chapterLength &&
+                        material.messages.lastOrNull()?.content?.contains(ReadPrompts.excerptLine(n, p)) == true
+                } }
+            val citations = cited.map { citeOf(it, material.excerpts[it - 1]) }
+            val clean = Regex("""[\[【]\s*\d{1,2}(?:\s*[,，、]\s*\d{1,2})*\s*[\]】]""").replace(answer) { marker ->
+                val valid = ReadPrompts.citations(marker.value, material.excerpts.size).filter { it in cited }
+                valid.joinToString("") { "[$it]" }
             }
             return AskBookResult(
-                answer = answer,
+                answer = clean,
                 excerpts = material.excerpts,
                 citations = citations,
                 citesAreRefs = cited.isEmpty(),
@@ -318,9 +346,12 @@ class AskBookUseCase @Inject constructor(
             source: AiSource,
         ): String {
             if (!material.allowModelSupplement) return answer
-            val hasKnowledgeSection = answer.contains("来自知识库")
-            val hasSupplementSection = answer.contains("通用模型补充")
-            if (hasKnowledgeSection && hasSupplementSection) return answer
+            val knowledge = answer.indexOf("【来自知识库】")
+            val supplement = answer.indexOf("【来自通用模型补充（非知识库）】")
+            if (knowledge >= 0 && supplement > knowledge && answer.take(knowledge).isBlank()) {
+                return answer.take(supplement) + answer.drop(supplement).replace(
+                    Regex("""[\[【]\s*\d+(?:\s*[,，、]\s*\d+)*\s*[\]】]"""), "")
+            }
             val modelLabel = if (source == AiSource.CLOUD) "在线模型" else "本地模型"
             return buildString {
                 append("【来源说明】当前知识库未完整覆盖本书，或本次没有检索到足够材料。")

@@ -1,0 +1,14 @@
+--------- beginning of main
+12-15 10:37:19.859 15028 15126 I BookNextP0: P0_RECONCILE book=百年孤独(根据马尔克斯指定版本翻译,未做任何增删) body=26 done=26 stateTotal=26 stateDone=26 status=completed ambiguities=0 resolved=0 quarantined=0 summary=26/26 ready=true
+12-15 10:37:24.517 15028 15126 I BookNextP0: P0_RECONCILE book=天龙八部 body=51 done=51 stateTotal=51 stateDone=51 status=completed ambiguities=0 resolved=0 quarantined=0 summary=51/51 ready=true
+12-15 10:37:26.644 15028 15126 I BookNextP0: P0_RECONCILE book=白夜行 body=20 done=20 stateTotal=20 stateDone=20 status=completed ambiguities=0 resolved=0 quarantined=0 summary=20/20 ready=true
+12-15 10:37:27.268 15028 15126 I BookNextP0: P0_RECONCILE book=活着 body=12 done=12 stateTotal=12 stateDone=12 status=completed ambiguities=0 resolved=0 quarantined=0 summary=12/12 ready=true
+12-15 10:37:28.758 15028 15126 I BookNextP0: P0_RECONCILE book=白鹿原 body=34 done=34 stateTotal=34 stateDone=34 status=completed ambiguities=0 resolved=0 quarantined=0 summary=34/34 ready=true
+12-15 10:37:28.758 15028 15126 I BookNextP0: P0_RECONCILE_TOTAL books=5 violations=0 quarantinedAliases=0
+12-15 10:37:36.308 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT book=百年孤独(根据马尔克斯指定版本翻译,未做任何增删) total=1155 mismatches=0
+12-15 10:37:40.594 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT book=天龙八部 total=4007 mismatches=0
+12-15 10:37:42.680 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT book=白夜行 total=958 mismatches=0
+12-15 10:37:43.425 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT book=活着 total=367 mismatches=0
+12-15 10:37:45.095 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT book=白鹿原 total=2290 mismatches=0
+12-15 10:38:03.083 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT book=诡秘之主 total=0 mismatches=0
+12-15 10:38:03.083 15210 15225 I BookNextAcceptance: EVIDENCE_AUDIT_TOTAL total=8777 mismatches=0

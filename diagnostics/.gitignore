@@ -6,3 +6,14 @@ device-backups/
 offline-test/
 qwen-tts-optimized/
 technical-validation/
+gradle-home/
+kb-test-copy/
+kb-round4-*/
+kb-acceptance-*/
+kb-internal-l2-*/
+kb-internal-l2-v2-*/
+kb-p0-fix-*/
+kb-p1-round*/
+*.jsonl
+*.db
+*.zip

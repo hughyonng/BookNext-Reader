@@ -30,6 +30,7 @@ import com.booknext.app.data.local.db.KnowledgeRunEventEntity
 import com.booknext.app.data.repository.BookRepository
 import com.booknext.app.data.repository.KnowledgeAccessScope
 import com.booknext.app.data.repository.KnowledgeBookContentLoader
+import com.booknext.app.data.repository.KnowledgeP0Reconciler
 import com.booknext.app.data.repository.KnowledgeReadRepository
 import com.booknext.app.ui.reader.AiBookKnowledgeCoordinator
 import com.booknext.app.ui.reader.KnowledgeReviewActions
@@ -47,6 +48,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class KnowledgeQualityCounts(
+    val integrityIssues: Int? = null,
+    val ambiguousAliases: Int = 0,
     val people: Int = 0,
     val places: Int = 0,
     val factions: Int = 0,
@@ -72,6 +75,7 @@ class KnowledgeDetailViewModel @Inject constructor(
     private val stateDao: KnowledgeBuildStateDao,
     private val chapterStatusDao: ChapterKnowledgeStatusDao,
     private val chapterSourceMetaDao: ChapterSourceMetaDao,
+    private val p0Reconciler: KnowledgeP0Reconciler,
     private val attemptDao: KnowledgeExtractionAttemptDao,
     private val dependencyDao: KnowledgeDependencyDao,
     private val eventDao: KnowledgeEventGraphDao,
@@ -176,7 +180,14 @@ class KnowledgeDetailViewModel @Inject constructor(
             observe(id, generation)
             refreshQuality(id, generation)
             runCatching { content.load(id) }
-                .onSuccess { if (isCurrentSession(id, generation)) _chapters.value = it }
+                .onSuccess { loaded ->
+                    runCatching { p0Reconciler.reconcile(id, loaded) }
+                        .onFailure { android.util.Log.w("BookNext", "知识库 P0 对账失败，保留已有数据", it) }
+                    if (isCurrentSession(id, generation)) {
+                        _chapters.value = loaded
+                        refreshQuality(id, generation)
+                    }
+                }
                 .onFailure {
                     if (isCurrentSession(id, generation)) {
                         _error.value = it.message ?: "读取正文失败，暂时只能查看已有进度"
@@ -199,7 +210,9 @@ class KnowledgeDetailViewModel @Inject constructor(
         }
         jobs += viewModelScope.launch {
             eventDao.observeV2SummaryChapterIndices(id).collect {
-                if (isCurrentSession(id, generation)) _covered.value = it.toSet()
+                val body = com.booknext.app.data.repository.bodyIdentities(
+                    stateDao.identitiesFor(id), chapterSourceMetaDao.forBook(id))
+                if (isCurrentSession(id, generation)) _covered.value = it.filterTo(hashSetOf()) { index -> index in body }
             }
         }
         jobs += viewModelScope.launch {
@@ -236,6 +249,8 @@ class KnowledgeDetailViewModel @Inject constructor(
             val participantEventIds = snapshot.eventParticipants.map { it.eventId }.toSet()
             if (!isCurrentSession(id, generation)) return@launch
             _quality.value = KnowledgeQualityCounts(
+                integrityIssues = eventDao.integrityIssues(id),
+                ambiguousAliases = eventDao.ambiguousAliases(id),
                 people = snapshot.entities.count { it.entityType == "PERSON" },
                 places = snapshot.entities.count { it.entityType == "PLACE" },
                 factions = snapshot.entities.count { it.entityType == "FACTION" },
@@ -339,10 +354,14 @@ class KnowledgeDetailViewModel @Inject constructor(
     fun onlineOptions() = settings.onlineModelOptions()
     fun localOptions() = settings.localModelOptions()
 
+    override fun undoKnowledgeEdit() = knowledgeReview.undo()
+
+    override fun repairKnowledgeHistory() = knowledgeReview.repair(bookId, _chapters.value)
+
     override fun openKnowledgeReview() {
         val id = bookId
         if (id.isBlank()) return
-        knowledgeReview.open(id, _chapters.value.lastIndex.coerceAtLeast(0), guardEnabled = false)
+        knowledgeReview.open(id, _chapters.value.maxOfOrNull { it.index } ?: 0, guardEnabled = false)
     }
 
     override fun mergeKnowledgeEntities(sourceEntityId: String, targetEntityId: String) =
@@ -353,6 +372,9 @@ class KnowledgeDetailViewModel @Inject constructor(
 
     override fun splitKnowledgeEntity(entityId: String, aliasText: String, newName: String) =
         knowledgeReview.split(entityId, aliasText, newName)
+
+    override fun confirmKnowledgeParticipant(link: Long, person: String) =
+        knowledgeReview.confirmParticipant(link, person)
 
     override fun rejectKnowledgeSuspected(linkId: Long) = knowledgeReview.rejectSuspected(linkId)
 

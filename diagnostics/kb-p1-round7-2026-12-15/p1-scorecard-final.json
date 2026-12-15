@@ -1,0 +1,372 @@
+{
+  "dataset": "internal-release-locked.json",
+  "sha256": "f7771405cec4a21ed9c45becdb775b86f0e88463dd1cb756b276d48c3ab2b868",
+  "device": "CPH2415",
+  "mode": "FTS",
+  "passed": true,
+  "passedCount": 25,
+  "totalChecks": 25,
+  "checks": [
+    {
+      "id": "global.chapterHit8",
+      "label": "章节 hit@8",
+      "dev": 1.0,
+      "locked": 0.9928571428571429,
+      "threshold": 0.9,
+      "passed": true
+    },
+    {
+      "id": "global.evidenceHit5",
+      "label": "原文 hit@5",
+      "dev": 0.9571428571428572,
+      "locked": 0.9357142857142857,
+      "threshold": 0.75,
+      "passed": true
+    },
+    {
+      "id": "global.evidenceHit8",
+      "label": "原文 hit@8",
+      "dev": 0.9714285714285714,
+      "locked": 0.9714285714285714,
+      "threshold": 0.85,
+      "passed": true
+    },
+    {
+      "id": "global.mrr8",
+      "label": "MRR@8",
+      "dev": 0.8138775510204082,
+      "locked": 0.8090051020408163,
+      "threshold": 0.7,
+      "passed": true
+    },
+    {
+      "id": "global.ndcg8",
+      "label": "nDCG@8",
+      "dev": 0.853364587955833,
+      "locked": 0.8489230057858657,
+      "threshold": 0.75,
+      "passed": true
+    },
+    {
+      "id": "global.complete8",
+      "label": "全组完整覆盖 top-8",
+      "dev": 0.9642857142857143,
+      "locked": 0.95,
+      "threshold": 0.6,
+      "passed": true
+    },
+    {
+      "id": "global.p95Ms",
+      "label": "纯 FTS p95（ms）",
+      "dev": 105.015885,
+      "locked": 110.555937,
+      "threshold": 200.0,
+      "passed": true
+    },
+    {
+      "id": "global.devLockedGap",
+      "label": "开发/锁定原文 hit@5 差距（百分点）",
+      "dev": null,
+      "locked": 2.1428571428571463,
+      "threshold": 5.0,
+      "passed": true
+    },
+    {
+      "id": "FACT.evidenceHit5",
+      "label": "FACT Evidence hit@5",
+      "dev": 0.9545454545454546,
+      "locked": 0.9545454545454546,
+      "threshold": 0.8,
+      "passed": true
+    },
+    {
+      "id": "FACT.evidenceHit8",
+      "label": "FACT Evidence hit@8",
+      "dev": 0.9545454545454546,
+      "locked": 1.0,
+      "threshold": 0.9,
+      "passed": true
+    },
+    {
+      "id": "CAUSAL.evidenceHit5",
+      "label": "CAUSAL Evidence hit@5",
+      "dev": 0.9375,
+      "locked": 1.0,
+      "threshold": 0.75,
+      "passed": true
+    },
+    {
+      "id": "CAUSAL.evidenceHit8",
+      "label": "CAUSAL Evidence hit@8",
+      "dev": 1.0,
+      "locked": 1.0,
+      "threshold": 0.85,
+      "passed": true
+    },
+    {
+      "id": "ALIAS.evidenceHit5",
+      "label": "ALIAS Evidence hit@5",
+      "dev": 1.0,
+      "locked": 0.875,
+      "threshold": 0.7,
+      "passed": true
+    },
+    {
+      "id": "ALIAS.evidenceHit8",
+      "label": "ALIAS Evidence hit@8",
+      "dev": 1.0,
+      "locked": 0.875,
+      "threshold": 0.85,
+      "passed": true
+    },
+    {
+      "id": "SHORT_QUOTE.evidenceHit5",
+      "label": "SHORT_QUOTE Evidence hit@5",
+      "dev": 1.0,
+      "locked": 1.0,
+      "threshold": 0.9,
+      "passed": true
+    },
+    {
+      "id": "SHORT_QUOTE.evidenceHit8",
+      "label": "SHORT_QUOTE Evidence hit@8",
+      "dev": 1.0,
+      "locked": 1.0,
+      "threshold": 0.95,
+      "passed": true
+    },
+    {
+      "id": "CROSS_CHAPTER.evidenceHit5",
+      "label": "CROSS_CHAPTER Evidence hit@5",
+      "dev": 0.9,
+      "locked": 0.95,
+      "threshold": 0.7,
+      "passed": true
+    },
+    {
+      "id": "CROSS_CHAPTER.evidenceHit8",
+      "label": "CROSS_CHAPTER Evidence hit@8",
+      "dev": 0.9,
+      "locked": 0.95,
+      "threshold": 0.85,
+      "passed": true
+    },
+    {
+      "id": "CROSS_CHAPTER.complete8",
+      "label": "CROSS_CHAPTER 两块证据完整覆盖",
+      "dev": 0.85,
+      "locked": 0.8,
+      "threshold": 0.6,
+      "passed": true
+    },
+    {
+      "id": "RELATION.evidenceHit5",
+      "label": "RELATION Evidence hit@5",
+      "dev": 0.9166666666666666,
+      "locked": 0.8333333333333334,
+      "threshold": 0.7,
+      "passed": true
+    },
+    {
+      "id": "RELATION.evidenceHit8",
+      "label": "RELATION Evidence hit@8",
+      "dev": 1.0,
+      "locked": 1.0,
+      "threshold": 0.85,
+      "passed": true
+    },
+    {
+      "id": "MULTI_EVIDENCE.conditionHit5",
+      "label": "MULTI_EVIDENCE 条件 hit@5",
+      "dev": 0.925,
+      "locked": 0.85,
+      "threshold": 0.8,
+      "passed": true
+    },
+    {
+      "id": "MULTI_EVIDENCE.complete8",
+      "label": "MULTI_EVIDENCE 完整覆盖",
+      "dev": 1,
+      "locked": 0.9,
+      "threshold": 0.6,
+      "passed": true
+    },
+    {
+      "id": "SPOILER.violations",
+      "label": "防剧透越界",
+      "dev": 0,
+      "locked": 0,
+      "threshold": 0,
+      "passed": true
+    },
+    {
+      "id": "ALIAS.expanded",
+      "label": "别名增强真实触发次数",
+      "dev": 5,
+      "locked": 3,
+      "threshold": ">=1",
+      "passed": true
+    }
+  ],
+  "categories": {
+    "FACT": {
+      "dev": {
+        "count": 44,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.9545454545454546,
+        "evidenceHit8": 0.9545454545454546,
+        "conditionHit5": 0.9545454545454546,
+        "complete8": 0.9545454545454546,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 44,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.9545454545454546,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 0.9545454545454546,
+        "complete8": 1,
+        "expanded": 0
+      }
+    },
+    "CAUSAL": {
+      "dev": {
+        "count": 16,
+        "chapterHit5": 0.9375,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.9375,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 0.9375,
+        "complete8": 1,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 16,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 1.0,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 1,
+        "complete8": 1,
+        "expanded": 0
+      }
+    },
+    "ALIAS": {
+      "dev": {
+        "count": 8,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 1.0,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 1,
+        "complete8": 1,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 8,
+        "chapterHit5": 0.875,
+        "chapterHit8": 0.875,
+        "evidenceHit5": 0.875,
+        "evidenceHit8": 0.875,
+        "conditionHit5": 0.875,
+        "complete8": 0.875,
+        "expanded": 0
+      }
+    },
+    "SHORT_QUOTE": {
+      "dev": {
+        "count": 20,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 1.0,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 1,
+        "complete8": 1,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 20,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 1.0,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 1,
+        "complete8": 1,
+        "expanded": 0
+      }
+    },
+    "CROSS_CHAPTER": {
+      "dev": {
+        "count": 20,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.9,
+        "evidenceHit8": 0.9,
+        "conditionHit5": 0.85,
+        "complete8": 0.85,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 20,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.95,
+        "evidenceHit8": 0.95,
+        "conditionHit5": 0.75,
+        "complete8": 0.8,
+        "expanded": 0
+      }
+    },
+    "RELATION": {
+      "dev": {
+        "count": 12,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.9166666666666666,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 0.9166666666666666,
+        "complete8": 1,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 12,
+        "chapterHit5": 0.9166666666666666,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.8333333333333334,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 0.8333333333333334,
+        "complete8": 1,
+        "expanded": 0
+      }
+    },
+    "MULTI_EVIDENCE": {
+      "dev": {
+        "count": 20,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 1.0,
+        "evidenceHit8": 1.0,
+        "conditionHit5": 0.925,
+        "complete8": 1,
+        "expanded": 0
+      },
+      "locked": {
+        "count": 20,
+        "chapterHit5": 1.0,
+        "chapterHit8": 1.0,
+        "evidenceHit5": 0.85,
+        "evidenceHit8": 0.9,
+        "conditionHit5": 0.85,
+        "complete8": 0.9,
+        "expanded": 0
+      }
+    }
+  },
+  "notes": [
+    "Evidence hit 对复合题表示任一证据命中；多证据另看 conditionHit5 与 complete8。",
+    "别名增强在开发组触发 5 次、锁定组触发 3 次；仅确认增强链路已执行，不替代题型门槛。",
+    "索引增量/重建/清空/恢复的一致性与 100 次稳定性另由生命周期测试确认。"
+  ]
+}

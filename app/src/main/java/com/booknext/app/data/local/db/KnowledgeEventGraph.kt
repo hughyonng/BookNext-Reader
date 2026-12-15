@@ -166,8 +166,53 @@ object KnowledgeEventGraphSchema {
     )
 }
 
+private const val CURRENT_SUMMARY =
+    "EXISTS (SELECT 1 FROM chapter_identity_map i WHERE i.bookId=chapter_facts.bookId " +
+        "AND i.chapterIndex=chapter_facts.chapterIndex AND i.stableChapterId=chapter_facts.stableChapterId " +
+        "AND (chapter_facts.state NOT LIKE 'source:%' OR chapter_facts.state='source:'||i.normalizedContentHash))"
+
+private const val VERIFIED_CHAPTER = CURRENT_SUMMARY +
+    " AND trim(objectText) NOT LIKE '本章原文缺失%' AND EXISTS (" +
+    "SELECT 1 FROM chapter_knowledge_status z WHERE z.bookId=chapter_facts.bookId " +
+    "AND z.chapterIndex=chapter_facts.chapterIndex AND z.summaryStatus='done' " +
+    "AND COALESCE(z.lastError,'')='' AND (z.eventStatus='empty_confirmed' OR " +
+    "(z.eventStatus='done' AND EXISTS (SELECT 1 FROM event_sources es JOIN knowledge_events e " +
+    "ON e.eventId=es.eventId AND e.bookId=es.bookId JOIN knowledge_evidence k ON k.evidenceId=es.evidenceId " +
+    "AND k.bookId=es.bookId AND k.stableChapterId=es.stableChapterId AND k.chapterIndex=es.chapterIndex " +
+    "WHERE es.bookId=z.bookId AND es.chapterIndex=z.chapterIndex AND es.stableChapterId=chapter_facts.stableChapterId " +
+    "AND k.charStart>=0 AND k.charEnd>k.charStart))))"
+
 @Dao
 interface KnowledgeEventGraphDao {
+    @Query("""
+        SELECT
+        (SELECT COUNT(*) FROM event_participants p JOIN knowledge_events e ON p.eventId=e.eventId
+          LEFT JOIN canonical_entities c ON c.entityId=p.entityId AND c.bookId=e.bookId
+          WHERE e.bookId=:bookId AND c.entityId IS NULL) +
+        (SELECT COUNT(*) FROM knowledge_evidence k WHERE k.bookId=:bookId AND
+          (k.charStart<0 OR k.charEnd<=k.charStart OR trim(k.quoteText)='')) +
+        (SELECT COUNT(*) FROM event_sources s LEFT JOIN knowledge_evidence k ON k.evidenceId=s.evidenceId
+          AND k.bookId=s.bookId AND k.stableChapterId=s.stableChapterId AND k.chapterIndex=s.chapterIndex
+          LEFT JOIN knowledge_events e ON e.eventId=s.eventId AND e.bookId=s.bookId
+          WHERE s.bookId=:bookId AND (k.evidenceId IS NULL OR e.eventId IS NULL)) +
+        (SELECT COUNT(*) FROM chapter_facts f WHERE f.bookId=:bookId AND (
+          (f.subjectEntityId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM canonical_entities c WHERE c.bookId=f.bookId AND c.entityId=f.subjectEntityId))
+          OR (f.objectEntityId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM canonical_entities c WHERE c.bookId=f.bookId AND c.entityId=f.objectEntityId))))
+    """)
+    suspend fun integrityIssues(bookId: String): Int
+
+    @Query(
+        "SELECT COUNT(DISTINCT a.normalizedAlias) FROM entity_aliases a " +
+            "JOIN entity_aliases b ON b.bookId=a.bookId AND b.normalizedAlias=a.normalizedAlias " +
+            "AND a.entityId<b.entityId " +
+            "WHERE a.bookId=:bookId AND a.confidence='HIGH' AND b.confidence='HIGH' " +
+            "AND NOT EXISTS (SELECT 1 FROM knowledge_alias_resolutions r " +
+            "WHERE r.bookId=a.bookId AND r.normalizedAlias=a.normalizedAlias " +
+            "AND r.firstEntityId=a.entityId AND r.secondEntityId=b.entityId " +
+            "AND r.resolution='CONFIRMED_DISTINCT')",
+    )
+    suspend fun ambiguousAliases(bookId: String): Int
+
     @Upsert
     suspend fun upsertFact(fact: KnowledgeFactEntity)
 
@@ -192,7 +237,7 @@ interface KnowledgeEventGraphDao {
     @Query(
         "SELECT DISTINCT chapterIndex FROM chapter_facts " +
             "WHERE bookId=:bookId AND factType='SUMMARY' " +
-            "AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK') " +
+            "AND knowledgeType='EXPLICIT' AND trim(objectText)!='' AND " + VERIFIED_CHAPTER + " " +
             "ORDER BY chapterIndex",
     )
     fun observeV2SummaryChapterIndices(bookId: String): Flow<List<Int>>
@@ -200,7 +245,7 @@ interface KnowledgeEventGraphDao {
     @Query(
         "SELECT DISTINCT chapterIndex FROM chapter_facts " +
             "WHERE bookId=:bookId AND (" +
-            "(factType='SUMMARY' AND knowledgeType!='LEGACY_UNVERIFIED') OR " +
+            "(factType='SUMMARY' AND knowledgeType IN ('EXPLICIT','LOCAL_FALLBACK') AND trim(objectText)!='' AND " + CURRENT_SUMMARY + ") OR " +
             "factType='LEGACY_SUMMARY'" +
             ") ORDER BY chapterIndex",
     )
@@ -209,7 +254,7 @@ interface KnowledgeEventGraphDao {
     @Query(
         "SELECT DISTINCT chapterIndex FROM chapter_facts " +
             "WHERE bookId=:bookId AND factType='SUMMARY' " +
-            "AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK') " +
+            "AND knowledgeType='EXPLICIT' AND trim(objectText)!='' AND " + VERIFIED_CHAPTER + " " +
             "ORDER BY chapterIndex",
     )
     suspend fun fullV2SummaryChapterIndices(bookId: String): List<Int>
@@ -217,16 +262,20 @@ interface KnowledgeEventGraphDao {
     @Query(
         "SELECT COUNT(DISTINCT chapterIndex) FROM chapter_facts " +
             "WHERE bookId=:bookId AND factType='SUMMARY' " +
-            "AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK')",
+            "AND knowledgeType='EXPLICIT' AND trim(objectText)!='' AND " + VERIFIED_CHAPTER,
     )
     suspend fun v2SummaryChapterCount(bookId: String): Int
 
     @Query(
         "SELECT * FROM chapter_facts WHERE bookId=:bookId AND chapterIndex BETWEEN :startChapter AND :endChapter " +
-            "AND factType='SUMMARY' AND knowledgeType NOT IN ('LEGACY_UNVERIFIED','LOCAL_FALLBACK') " +
+            "AND factType='SUMMARY' AND knowledgeType='EXPLICIT' AND trim(objectText)!='' AND " + VERIFIED_CHAPTER + " " +
             "ORDER BY chapterIndex",
     )
     suspend fun v2SummaryFactsInRange(bookId: String, startChapter: Int, endChapter: Int): List<KnowledgeFactEntity>
+
+    @Query("SELECT DISTINCT chapterIndex FROM chapter_facts WHERE bookId=:bookId AND factType='SUMMARY' " +
+        "AND knowledgeType IN ('EXPLICIT','LOCAL_FALLBACK') AND trim(objectText)!='' AND " + CURRENT_SUMMARY)
+    suspend fun basicSummaryChapterIndices(bookId: String): List<Int>
 
     @Query("SELECT * FROM chapter_facts WHERE bookId=:bookId AND factId=:factId LIMIT 1")
     suspend fun fact(bookId: String, factId: String): KnowledgeFactEntity?

@@ -388,7 +388,6 @@ class ReaderViewModel @Inject constructor(
     val swipeUpAction: StateFlow<String> = readerPrefs.swipeUpAction.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "none")
     val swipeDownAction: StateFlow<String> = readerPrefs.swipeDownAction.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "none")
     val keepScreenOn: StateFlow<Boolean> = readerPrefs.keepScreenOn.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
-    val edgeSwipeBrightness: StateFlow<Boolean> = readerPrefs.edgeSwipeBrightness.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val edgeSwipeFontSize: StateFlow<Boolean> = readerPrefs.edgeSwipeFontSize.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val smartIndent: StateFlow<Boolean> = readerPrefs.smartIndent.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val removeExtraBlank: StateFlow<Boolean> = readerPrefs.removeExtraBlank.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -423,9 +422,9 @@ class ReaderViewModel @Inject constructor(
         ControlOptions(tapLeftAction = arr[0] as String, tapRightAction = arr[1] as String, tapCenterAction = arr[2] as String, longPressAction = arr[3] as String, volumeUpAction = arr[4] as String, volumeDownAction = arr[5] as String, tapZone = arr[6] as String, nineZoneConfig = arr[7] as String, swipeLeftAction = arr[8] as String, swipeRightAction = arr[9] as String, swipeUpAction = arr[10] as String, swipeDownAction = arr[11] as String)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ControlOptions())
     val otherOptions: StateFlow<OtherOptions> = combine(
-        listOf<Flow<*>>(showStatusBar, showNavBar, showProgressBar, keepScreenOn, edgeSwipeBrightness, edgeSwipeFontSize, keepLastLine, smartIndent, removeExtraBlank, blueLight, blueLightAmount, readingReminder, readingReminderMins, ttsSplitMode, allowTiltFlip, allowPinchFont, allowSwipeFlip, epubUseBookFont, epubDisableCss, epubShowAnnotations)
+        listOf<Flow<*>>(showStatusBar, showNavBar, showProgressBar, keepScreenOn, edgeSwipeFontSize, keepLastLine, smartIndent, removeExtraBlank, blueLight, blueLightAmount, readingReminder, readingReminderMins, ttsSplitMode, allowTiltFlip, allowPinchFont, allowSwipeFlip, epubUseBookFont, epubDisableCss, epubShowAnnotations)
     ) { arr ->
-        OtherOptions(showStatusBar = arr[0] as Boolean, showNavBar = arr[1] as Boolean, showProgressBar = arr[2] as Boolean, keepScreenOn = arr[3] as Boolean, edgeSwipeBrightness = arr[4] as Boolean, edgeSwipeFontSize = arr[5] as Boolean, keepLastLine = arr[6] as Boolean, smartIndent = arr[7] as Boolean, removeExtraBlank = arr[8] as Boolean, blueLight = arr[9] as Boolean, blueLightAmount = arr[10] as Float, readingReminder = arr[11] as Boolean, readingReminderMins = arr[12] as Int, ttsSplitMode = arr[13] as String, allowTiltFlip = arr[14] as Boolean, allowPinchFont = arr[15] as Boolean, allowSwipeFlip = arr[16] as Boolean, epubUseBookFont = arr[17] as Boolean, epubDisableCss = arr[18] as Boolean, epubShowAnnotations = arr[19] as Boolean)
+        OtherOptions(showStatusBar = arr[0] as Boolean, showNavBar = arr[1] as Boolean, showProgressBar = arr[2] as Boolean, keepScreenOn = arr[3] as Boolean, edgeSwipeFontSize = arr[4] as Boolean, keepLastLine = arr[5] as Boolean, smartIndent = arr[6] as Boolean, removeExtraBlank = arr[7] as Boolean, blueLight = arr[8] as Boolean, blueLightAmount = arr[9] as Float, readingReminder = arr[10] as Boolean, readingReminderMins = arr[11] as Int, ttsSplitMode = arr[12] as String, allowTiltFlip = arr[13] as Boolean, allowPinchFont = arr[14] as Boolean, allowSwipeFlip = arr[15] as Boolean, epubUseBookFont = arr[16] as Boolean, epubDisableCss = arr[17] as Boolean, epubShowAnnotations = arr[18] as Boolean)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), OtherOptions())
 
     // ── TTS 委托 ──────────────────────────────────────
@@ -439,6 +438,7 @@ class ReaderViewModel @Inject constructor(
     val ttsSelectedModel get() = ttsController.selectedNeuralModel
     val ttsSpeakers get() = ttsController.neuralSpeakers
     val ttsSentencePauseMs get() = ttsController.sentencePauseMs
+    val ttsQwenPrepared get() = ttsController.qwenPrepared
     fun setTtsState(s: TtsState) = ttsController.applyTtsState(s)
     fun setTtsUseNeural(on: Boolean) = ttsController.setUseNeural(on)
     fun previewTtsVoice(model: com.booknext.app.voice.OfflineTtsModel, speakerId: Int) =
@@ -446,12 +446,15 @@ class ReaderViewModel @Inject constructor(
     fun downloadTtsVoice() = ttsController.downloadNeuralVoice()
     fun deleteTtsVoice() = ttsController.deleteNeuralVoice()
     fun openTtsSettings() = ttsController.openTtsSettings()
-    fun startTts(text: String) = ttsController.start(text)
+    suspend fun warmListeningPanel(proactive: Boolean = false, weightsOnly: Boolean = false) = ttsController.warmListeningPanel(proactive, weightsOnly)
+    fun startTts(text: String) = ttsController.start(text, _book.value?.bookId)
     fun stopTts() = ttsController.stop()
     val ttsPaused: StateFlow<Boolean> get() = ttsController.paused
     val ttsFromHere: StateFlow<Boolean> get() = ttsController.fromHere
     /** 长按菜单「从这里朗读」 */
-    fun startTtsFromHere(text: String) = ttsController.startFromHere(text)
+    fun startTtsFromHere(text: String) = ttsController.startFromHere(text, _book.value?.bookId)
+    /** 查词弹层里的"朗读"：只读一个词/几个字，和听书互不干扰 */
+    fun speakWordOnce(text: String, chineseHint: Boolean) = ttsController.speakOnce(text, chineseHint)
     /** 听书：正在读的句子、自然读完的信号、进度与预计时间、高亮 / 跟随开关 */
     val ttsCurrent: StateFlow<TtsCurrent?> get() = ttsController.current
     val ttsFinished: StateFlow<TtsFinished?> get() = ttsController.finished
@@ -460,8 +463,10 @@ class ReaderViewModel @Inject constructor(
     val ttsFollow: StateFlow<Boolean> get() = ttsController.follow
     fun setTtsHighlight(on: Boolean) = ttsController.setHighlight(on)
     fun setTtsFollow(on: Boolean) = ttsController.setFollow(on)
-    fun startTtsSession(text: String, fromHere: Boolean, scope: TtsScope?, tag: String) =
-        ttsController.startSession(text, fromHere, scope, tag)
+    fun prepareTtsOpening(text: String, tag: String) = ttsController.prepareVisibleOpening(text, tag, _book.value?.bookId)
+    fun cancelTtsOpening() = ttsController.cancelSpeculativeOpening()
+    fun startTtsSession(text: String, fromHere: Boolean, scope: TtsScope?, tag: String, next: (suspend () -> TtsNextChapter?)?) =
+        ttsController.startSession(text, fromHere, scope, tag, _book.value?.bookId, next)
     fun pauseOrResumeTts() { if (ttsController.paused.value) ttsController.resume() else ttsController.pause() }
     fun setActivity(activity: android.app.Activity) = ttsController.setActivity(activity)
 
@@ -624,7 +629,7 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch { readerPrefs.saveControlOptions(tapLeftAction = opt.tapLeftAction, tapRightAction = opt.tapRightAction, tapCenterAction = opt.tapCenterAction, longPressAction = opt.longPressAction, volumeUpAction = opt.volumeUpAction, volumeDownAction = opt.volumeDownAction, tapZone = opt.tapZone, nineZoneConfig = opt.nineZoneConfig, swipeLeftAction = opt.swipeLeftAction, swipeRightAction = opt.swipeRightAction, swipeUpAction = opt.swipeUpAction, swipeDownAction = opt.swipeDownAction) }
     }
     fun saveOtherOptions(opt: OtherOptions) {
-        viewModelScope.launch { readerPrefs.saveOtherOptions(showStatusBar = opt.showStatusBar, showNavBar = opt.showNavBar, showProgressBar = opt.showProgressBar, keepScreenOn = opt.keepScreenOn, edgeSwipeBrightness = opt.edgeSwipeBrightness, edgeSwipeFontSize = opt.edgeSwipeFontSize, keepLastLine = opt.keepLastLine, smartIndent = opt.smartIndent, removeExtraBlank = opt.removeExtraBlank, blueLight = opt.blueLight, blueLightAmount = opt.blueLightAmount, readingReminder = opt.readingReminder, readingReminderMins = opt.readingReminderMins, ttsSplitMode = opt.ttsSplitMode, allowTiltFlip = opt.allowTiltFlip, allowPinchFont = opt.allowPinchFont, allowSwipeFlip = opt.allowSwipeFlip, epubUseBookFont = opt.epubUseBookFont, epubDisableCss = opt.epubDisableCss, epubShowAnnotations = opt.epubShowAnnotations) }
+        viewModelScope.launch { readerPrefs.saveOtherOptions(showStatusBar = opt.showStatusBar, showNavBar = opt.showNavBar, showProgressBar = opt.showProgressBar, keepScreenOn = opt.keepScreenOn, edgeSwipeFontSize = opt.edgeSwipeFontSize, keepLastLine = opt.keepLastLine, smartIndent = opt.smartIndent, removeExtraBlank = opt.removeExtraBlank, blueLight = opt.blueLight, blueLightAmount = opt.blueLightAmount, readingReminder = opt.readingReminder, readingReminderMins = opt.readingReminderMins, ttsSplitMode = opt.ttsSplitMode, allowTiltFlip = opt.allowTiltFlip, allowPinchFont = opt.allowPinchFont, allowSwipeFlip = opt.allowSwipeFlip, epubUseBookFont = opt.epubUseBookFont, epubDisableCss = opt.epubDisableCss, epubShowAnnotations = opt.epubShowAnnotations) }
     }
     fun setCoverFromScreenshot(bookId: String, filePath: String) {
         viewModelScope.launch(Dispatchers.IO) {

@@ -62,6 +62,7 @@ fun ReaderScreen(
     val ttsSelectedModel by viewModel.ttsSelectedModel.collectAsState()
     val ttsSpeakers by viewModel.ttsSpeakers.collectAsState()
     val ttsSentencePauseMs by viewModel.ttsSentencePauseMs.collectAsState()
+    val ttsQwenPrepared by viewModel.ttsQwenPrepared.collectAsState()
     val ttsState = remember(
         ttsRate,
         ttsPitch,
@@ -69,6 +70,7 @@ fun ReaderScreen(
         ttsSelectedModel,
         ttsSpeakers,
         ttsSentencePauseMs,
+        ttsQwenPrepared,
     ) {
         TtsState(
             ttsRate,
@@ -80,6 +82,7 @@ fun ReaderScreen(
             previewVoice = { speakerId ->
                 viewModel.previewTtsVoice(ttsSelectedModel, speakerId)
             },
+            qwenPrepared = ttsQwenPrepared,
         )
     }
     val ttsPaused by viewModel.ttsPaused.collectAsState()
@@ -91,6 +94,18 @@ fun ReaderScreen(
     val ttsFollow by viewModel.ttsFollow.collectAsState()
     // 工具栏开着的面板放在这里：繁简转换完成换文件、阅读页重建后面板不会自己收起
     val panelState = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(panelState.value, ttsUseNeural, ttsSelectedModel) {
+        if (panelState.value == "tts") viewModel.warmListeningPanel()
+    }
+    // Let the reader settle before a bounded, memory-gated warmup. Opening the
+    // listening panel still requests it immediately; the engine lock deduplicates.
+    val readerReady = state is ReaderState.Ready
+    LaunchedEffect(bookId, readerReady, ttsUseNeural, ttsSelectedModel, ttsQwenPrepared) {
+        if (readerReady && ttsUseNeural && !ttsQwenPrepared && ttsSelectedModel == com.booknext.app.voice.OfflineTtsModel.QWEN3_06B_Q4) {
+            delay(900)
+            viewModel.warmListeningPanel(proactive = true)
+        }
+    }
 
     val look by viewModel.look.collectAsState()
     val bookLook by viewModel.bookLook.collectAsState()
@@ -108,6 +123,16 @@ fun ReaderScreen(
 
     val context = LocalContext.current
     val activity = context as? android.app.Activity
+    // Load the weights while the reader opens. The actual inference warmup
+    // still waits for layout to settle and both share the engine lock.
+    LaunchedEffect(bookId, activity, ttsUseNeural, ttsSelectedModel, ttsQwenPrepared) {
+        if (activity != null && ttsUseNeural && !ttsQwenPrepared &&
+            ttsSelectedModel == com.booknext.app.voice.OfflineTtsModel.QWEN3_06B_Q4) {
+            viewModel.setActivity(activity)
+            delay(200)
+            viewModel.warmListeningPanel(proactive = true, weightsOnly = true)
+        }
+    }
     val sysDark = isSystemInDarkTheme()
     val night = look.isNight(sysDark)
 
@@ -119,6 +144,8 @@ fun ReaderScreen(
     var thoughtFor by remember { mutableStateOf<SelectionPayload?>(null) }
     var assistantOpen by remember { mutableStateOf(false) }
     var quoteFor by remember { mutableStateOf<SelectionPayload?>(null) }
+    // 长按菜单「词典」打开的查词卡片
+    var dictFor by remember { mutableStateOf<SelectionPayload?>(null) }
     // 从 AI 解读「做金句卡片」进来时卡片上预填的想法（一句话结论）
     var quoteThought by remember { mutableStateOf("") }
     // AI 读书面板（问这本书 / 本章要点 / 前情提要 / 人物关系）
@@ -254,6 +281,7 @@ fun ReaderScreen(
                 selectedText = pl.text; selectedLocator = pl.locatorJson
                 when (a) {
                     MenuAction.NOTE -> thoughtFor = pl
+                    MenuAction.DICT -> dictFor = pl
                     MenuAction.TRANSLATE, MenuAction.AI -> {
                         assistant.open(pl, if (a == MenuAction.AI) "explain" else "translate", bookId, book?.title ?: "", book?.author ?: "")
                         assistantOpen = true
@@ -268,7 +296,9 @@ fun ReaderScreen(
             current = ttsCurrent, finished = ttsFinished, stats = ttsStats,
             highlight = ttsHighlight, follow = ttsFollow,
             setHighlight = { viewModel.setTtsHighlight(it) }, setFollow = { viewModel.setTtsFollow(it) },
-            start = { text, fromHere, scope, tag -> viewModel.startTtsSession(text, fromHere, scope, tag) },
+            start = { text, fromHere, scope, tag, next -> viewModel.startTtsSession(text, fromHere, scope, tag, next) },
+            prepareOpening = viewModel::prepareTtsOpening,
+            cancelOpening = viewModel::cancelTtsOpening,
         ),
         panel = panelState,
         pdfStarts = p?.starts ?: emptyList(),
@@ -332,7 +362,6 @@ fun ReaderScreen(
                                     onDarkModeChange = onDarkModeChange,
                                     onFontSizeChange = { v -> viewModel.updateLook { it.copy(fontSize = v) } },
                                     onOrientationChange = { viewModel.setScreenOrientation(it) },
-                                    onBrightnessChange = { viewModel.setBrightness(it) },
                                     book = book,
                                     sessions = sessions,
                                     coverUrl = viewModel.coverUrl,
@@ -373,7 +402,6 @@ fun ReaderScreen(
                             onProgressChange = { viewModel.savePageProgress(it) },
                             onDarkModeChange = onDarkModeChange,
                             onOrientationChange = { viewModel.setScreenOrientation(it) },
-                            onBrightnessChange = { viewModel.setBrightness(it) },
                             book = book,
                             sessions = sessions,
                             coverUrl = viewModel.coverUrl,
@@ -395,7 +423,6 @@ fun ReaderScreen(
                             onDarkModeChange = onDarkModeChange,
                             onFontSizeChange = { v -> viewModel.updateLook { it.copy(fontSize = v.toInt()) } },
                             onOrientationChange = { viewModel.setScreenOrientation(it.toString()) },
-                            onBrightnessChange = { viewModel.setBrightness(it) },
                             totalPages = 0,
                             book = book,
                             sessions = sessions,
@@ -446,7 +473,6 @@ fun ReaderScreen(
                             fontFamily = Fonts.legacyName(look.effectiveFont(sysDark)),
                             lineSpacing = look.effectiveLineSpacing(sysDark),
                             onOrientationChange = { viewModel.setScreenOrientation(it) },
-                            onBrightnessChange = { viewModel.setBrightness(it) },
                             onTranslateText = onTranslateText,
                             onDictionaryLookup = onDictionaryLookup,
                             readerBgColor = bgHex,
@@ -562,6 +588,16 @@ fun ReaderScreen(
             ))
             thoughtFor = null
         }
+    }
+    dictFor?.let { pl ->
+        DictionaryPopupSheet(
+            rawSelection = pl.text,
+            bookId = bookId,
+            bookTitle = book?.title ?: "",
+            chapterIndex = -1,
+            onSpeak = { text, chineseHint -> viewModel.speakWordOnce(text, chineseHint) },
+            onDismiss = { dictFor = null },
+        )
     }
     quoteFor?.let { pl ->
         val b = book

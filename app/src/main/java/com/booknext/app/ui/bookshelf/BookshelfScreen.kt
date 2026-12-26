@@ -167,6 +167,7 @@ fun InfoRow(label: String, value: String) {
 fun BookshelfScreen(
     onBookClick: (BookEntity) -> Unit,
     onManageCategories: () -> Unit = {},
+    onOpenVocab: () -> Unit = {},
     wide: Boolean = false,
     viewModel: BookshelfViewModel = hiltViewModel(),
 ) {
@@ -339,7 +340,7 @@ fun BookshelfScreen(
         }
     ) { padding ->
         // ── 分类：全部 / 收藏 / 各分类 / 管理（竖屏是顶部标签，横屏 / 平板是左侧列表） ──
-        val tabLabels = remember(localFolders) { listOf("全部", "收藏") + localFolders + "管理" }
+        val tabLabels = remember(localFolders) { listOf("全部", "收藏") + localFolders + listOf("生词本", "管理") }
         val selectedTabIndex = remember(selectedFolder, tabLabels, showFavoritesOnly) {
             when {
                 showFavoritesOnly -> 1
@@ -352,6 +353,7 @@ fun BookshelfScreen(
                 0 -> { showFavoritesOnly = false; viewModel.selectFolder(null) }
                 1 -> { showFavoritesOnly = true; viewModel.selectFolder(null) }
                 tabLabels.size - 1 -> onManageCategories()
+                tabLabels.size - 2 -> onOpenVocab()
                 else -> { showFavoritesOnly = false; viewModel.selectFolder(label) }
             }
         }

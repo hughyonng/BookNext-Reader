@@ -73,6 +73,7 @@ sealed class Overlay {
     data object Categories : Overlay()
     data object Backup : Overlay()
     data object TapZones : Overlay()
+    data object Vocab : Overlay()
     data object Licenses : Overlay()
     data object Notes : Overlay()
     data object AiAssistant : Overlay()
@@ -344,6 +345,7 @@ fun MainShell(
         is Overlay.Settings -> { SettingsScreen(onBack = { pop() }, onOpen = { push(it) }); return }
         is Overlay.Stats -> { com.booknext.app.ui.stats.StatsScreen(onBack = { pop() }); return }
         is Overlay.Categories -> { CategoryScreen(onBookClick = { push(Overlay.Reader(it)) }, onMenuClick = { pop() }); return }
+        is Overlay.Vocab -> { com.booknext.app.ui.vocab.VocabListScreen(onBack = { pop() }); return }
         is Overlay.Backup -> { BackupScreen(onBack = { pop() }); return }
         is Overlay.TapZones -> { TapZonesScreen(onBack = { pop() }); return }
         is Overlay.Licenses -> { LicensesScreen(onBack = { pop() }); return }
@@ -386,6 +388,7 @@ fun MainShell(
                     else -> BookshelfScreen(
                         onBookClick = { push(Overlay.Reader(it.bookId)) },
                         onManageCategories = { push(Overlay.Categories) },
+                        onOpenVocab = { push(Overlay.Vocab) },
                         wide = wide,
                     )
                 }

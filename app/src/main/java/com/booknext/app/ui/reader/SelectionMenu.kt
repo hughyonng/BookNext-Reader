@@ -37,6 +37,7 @@ enum class MenuAction(val key: String, val label: String, val icon: ImageVector)
     COPY("copy", "复制", Icons.Default.ContentCopy),
     PARAGRAPH("para", "选中本段", Icons.Default.ViewHeadline),
     TRANSLATE("translate", "翻译", Icons.Default.Translate),
+    DICT("dict", "词典", Icons.Default.MenuBook),
     AI("ai", "AI解读", BookNextIcons.AiAssistant),
     TTS("tts", "朗读", Icons.Default.RecordVoiceOver),
     QUOTE("quote", "收藏", Icons.Default.Star),
@@ -44,7 +45,7 @@ enum class MenuAction(val key: String, val label: String, val icon: ImageVector)
     BILINGUAL_RETRANSLATE("retranslate", "换引擎重翻", Icons.Default.Refresh);
 
     companion object {
-        val defaultOrder = listOf(COPY, PARAGRAPH, TRANSLATE, AI, TTS, QUOTE, NOTE, BILINGUAL_RETRANSLATE)
+        val defaultOrder = listOf(COPY, PARAGRAPH, TRANSLATE, DICT, AI, TTS, QUOTE, NOTE, BILINGUAL_RETRANSLATE)
         val defaultHidden = setOf(BILINGUAL_RETRANSLATE)
         fun byKey(k: String): MenuAction? = entries.firstOrNull { it.key == k }
     }

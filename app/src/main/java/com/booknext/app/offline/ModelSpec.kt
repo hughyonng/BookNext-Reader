@@ -15,6 +15,7 @@ data class ModelPage(val name: String, val url: String)
 enum class ModelFormat(val ext: String, val label: String) {
     GGUF(".gguf", "GGUF（llama.cpp）"),
     LITERTLM(".litertlm", "LiteRT-LM"),
+    DICT(".db", "\u79bb\u7ebf\u8bcd\u5178\u6570\u636e\uff08SQLite\uff09"),
 }
 
 /**

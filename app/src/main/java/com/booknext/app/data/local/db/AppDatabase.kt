@@ -44,9 +44,8 @@ import com.booknext.app.ai.KnowledgeCapabilities
         KnowledgeRelationEdgeEntity::class,
         KnowledgeRelationEventEntity::class,
         KnowledgeEntityMergeProvenanceEntity::class,
-        VocabEntryEntity::class,
     ],
-    version = 31,
+    version = 30,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -74,7 +73,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun knowledgeAliasResolutionDao(): KnowledgeAliasResolutionDao
     abstract fun knowledgeRelationGraphDao(): KnowledgeRelationGraphDao
     abstract fun knowledgeMergeProvenanceDao(): KnowledgeMergeProvenanceDao
-    abstract fun vocabEntryDao(): VocabEntryDao
 
     companion object {
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {

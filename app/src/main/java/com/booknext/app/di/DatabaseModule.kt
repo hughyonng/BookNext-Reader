@@ -86,7 +86,6 @@ object DatabaseModule {
                 AppDatabase.MIGRATION_27_28,
                 AppDatabase.MIGRATION_28_29,
                 AppDatabase.MIGRATION_29_30,
-                AppDatabase.MIGRATION_30_31,
             )
             // 研究分支体验包专用：如果设备上留有版本号比当前代码更高的旧测试数据库
             // （比如之前某次研究分支的体验包升级到了更高版本号），Room 默认会直接崩溃退出。
@@ -126,10 +125,6 @@ object DatabaseModule {
     @Provides fun provideBookRelationAnswerSource(
         service: KnowledgeRelationQuestionService,
     ): BookRelationAnswerSource = service
-    @Provides fun provideVocabEntryDao(
-        db: AppDatabase,
-    ): com.booknext.app.data.local.db.VocabEntryDao =
-        db.vocabEntryDao()
 
     // ── Prefs ──────────────────────────────────────────
 

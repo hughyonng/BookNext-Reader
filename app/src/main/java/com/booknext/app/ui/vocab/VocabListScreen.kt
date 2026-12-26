@@ -57,7 +57,7 @@ class VocabListViewModel @Inject constructor(
         examples = emptyList(); examplesError = null; examplesLoading = true
         viewModelScope.launch {
             try {
-                val chapters = contentLoader.load(entry.bookId, persist = false)
+                val chapters = contentLoader.load(entry.bookId)
                 val pairs = chapters.map { it.index to it.text }
                 examples = VocabExampleSearch.findExamples(pairs, entry.word, max = 8, excludeSentence = null)
             } catch (e: Exception) {

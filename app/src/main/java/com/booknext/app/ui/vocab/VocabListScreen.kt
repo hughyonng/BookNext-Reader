@@ -1,5 +1,6 @@
 package com.booknext.app.ui.vocab
 
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -76,6 +77,7 @@ class VocabListViewModel @Inject constructor(
 }
 
 /** 书架顶部「生词本」标签页：全部收藏的生词，按书分组；点开看释义+这本书里的其他例句。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VocabListScreen(onBack: () -> Unit, vm: VocabListViewModel = hiltViewModel()) {
     val entries by vm.entries.collectAsState()
@@ -88,7 +90,7 @@ fun VocabListScreen(onBack: () -> Unit, vm: VocabListViewModel = hiltViewModel()
             TopAppBar(
                 title = { Text("生词本 (${entries.size})") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "返回") }
                 },
             )
         },
@@ -185,6 +187,7 @@ private fun VocabRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VocabDetailSheet(
     entry: VocabEntryEntity,

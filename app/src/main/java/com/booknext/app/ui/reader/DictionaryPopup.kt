@@ -1,5 +1,6 @@
 package com.booknext.app.ui.reader
 
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -107,6 +108,7 @@ class DictionaryPopupViewModel @Inject constructor(
  * 长按菜单"词典"弹出的查词卡片：音标/拼音 + 词性/部首 + 释义 + 分级标记 + 朗读 + 加生词本。
  * 词典数据没下载时提示去设置页下载，不报错。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DictionaryPopupSheet(
     rawSelection: String,
@@ -150,7 +152,7 @@ fun DictionaryPopupSheet(
                     phonetic = r.entry.phonetic.ifBlank { null },
                     posLine = r.entry.pos.ifBlank { null },
                     body = r.entry.translation,
-                    tags = r.entry.tags,
+                    tags = VocabTier.fromTags(r.entry.tags.joinToString(" ")),
                     speakText = r.entry.word,
                     chineseHint = false,
                     saved = vm.saved,

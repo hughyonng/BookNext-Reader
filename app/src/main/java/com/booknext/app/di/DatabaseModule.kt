@@ -126,6 +126,10 @@ object DatabaseModule {
     @Provides fun provideBookRelationAnswerSource(
         service: KnowledgeRelationQuestionService,
     ): BookRelationAnswerSource = service
+    @Provides fun provideVocabEntryDao(
+        db: AppDatabase,
+    ): com.booknext.app.data.local.db.VocabEntryDao =
+        db.vocabEntryDao()
 
     // ── Prefs ──────────────────────────────────────────
 

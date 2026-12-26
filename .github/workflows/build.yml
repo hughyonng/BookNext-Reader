@@ -99,7 +99,7 @@ jobs:
           echo "NDK: $(basename "$ANDROID_NDK_LATEST_HOME")"
 
       - name: 单元测试
-        run: gradle testDebugUnitTest -PversionCode=$VC --no-daemon --stacktrace
+        run: gradle testDebugUnitTest -PversionCode=$VC --no-daemon --stacktrace --rerun-tasks --no-build-cache
 
       - name: 打包测试版
         run: gradle assembleDebug -PversionCode=$VC --no-daemon --stacktrace

@@ -7,28 +7,29 @@
 
 数据来源（均为公开仓库自行下载，不含任何商业词典的受版权文本原样复制）：
 - ECDICT（skywind3000/ECDICT，MIT 许可）：英汉词典主体。v3 起不再按"考试标记/频率排名"
-  过滤，取全部有释义的词条（约 340 万条），覆盖面不再局限于中高考/四级/六级/雅思/托福/GRE。
-  exchange 字段记录了词形变换（过去式/过去分词/现在分词/第三人称单数/比较级/最高级/复数），
-  用来建一张"变形→原形"反查表（dict_en_forms），解决"hoped/hopes 查不到，只有 hope 查得到"
-  的问题——不用自己写规则猜后缀变化，数据本身就带这个信息。
+  过滤，取全部有释义的词条，覆盖面不再局限于中高考/四级/六级/雅思/托福/GRE。
+  exchange 字段记录了词形变换，用来建"变形→原形"反查表（dict_en_forms）。v4 新增导入
+  collins（柯林斯星级 1~5，常见词才有）、oxford（是否牛津 3000 核心词）、definition
+  （英文原版释义，部分词条有）——这三个字段 ECDICT 原始数据里一直都有，之前没接入。
+  detail/audio 两个字段 ECDICT 官方 README 标注"待添加"，目前实际是空的，不接入。
 - mahavivo/english-wordlists 的《英语专业四八级词汇表》：补充专八（TEM8）标记，
   ECDICT 本身没有这个标记。
 - pwxcoo/chinese-xinhua（中华新华字典数据库）：汉语单字 + 词语 + 成语。该仓库 README 注明
   数据系自行收集整理、非商业用途，如有侵权会删除——这里只做二次加工使用，
   不代表对原始版权状态做了法律判断，建议上线前再复核一次。
 
-生成结果：booknext_dict_v3.db（SQLite），表：
-  dict_en(word PK, phonetic, pos, translation, tag, frq, bnc)       -- 英汉词典（v3 起全量，不再按考试/频率过滤）
-  dict_en_forms(form PK, lemma)                                      -- 英文词形变换反查表（v3 新增）
+生成结果：booknext_dict_v4.db（SQLite），表：
+  dict_en(word PK, phonetic, pos, translation, definition, tag, collins, oxford, frq, bnc)
+                                                                      -- 英汉词典（v4 新增 definition/collins/oxford）
+  dict_en_forms(form PK, lemma)                                      -- 英文词形变换反查表
   dict_cn_char(word PK, pinyin, radicals, strokes, explanation)     -- 汉语单字
   dict_cn_ci(word PK, explanation)                                   -- 汉语词语
   dict_cn_idiom(word PK, pinyin, explanation, derivation, example)  -- 成语
   meta(key PK, value)                                                -- 版本号、各表条数、数据来源说明
 
 App 侧查英文单词时：先精确匹配 dict_en；查不到再查 dict_en_forms 把变形还原成原形，
-再查一次 dict_en，查到就返回原形的释义并标注"是 xxx 的变形"（见 DictionaryLookup.kt 的
-lookupEnglishWithForms + DictionaryPopup.kt）。分级显色批量查询（tiersFor/tiersForBlocking）
-同样要经过这层还原，变形词才能被正确上色。
+再查一次 dict_en（见 DictionaryLookup.kt 的 lookupEnglishWithForms）。查词弹窗用
+collins 显示星级、oxford 显示"牛津3000核心词"标记（见 DictionaryPopup.kt）。
 """
 import csv
 import hashlib
@@ -50,7 +51,7 @@ XINHUA_WORD_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/maste
 XINHUA_IDIOM_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/idiom.json"
 XINHUA_CI_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/ci.json"
 
-OUT_PATH = os.environ.get("DICT_OUT_PATH", "booknext_dict_v3.db")
+OUT_PATH = os.environ.get("DICT_OUT_PATH", "booknext_dict_v4.db")
 
 # exchange 字段里指向"变形"的类型（p/d/i/3/r/t/s）；0/1 是指向 lemma 本身的反向标注，
 # 只会出现在"变形词自己也单独成词条"那一行上，不需要我们处理（那种情况精确匹配本来就查得到）。
@@ -86,6 +87,13 @@ def parse_tem48(raw_text: str):
     return tem8
 
 
+def _intval(row: dict, key: str) -> int:
+    try:
+        return int(row.get(key) or "0")
+    except ValueError:
+        return 0
+
+
 def build():
     print("下载 ECDICT 主词典…", flush=True)
     ecdict_csv = fetch(ECDICT_URL).decode("utf-8")
@@ -107,8 +115,8 @@ def build():
     cur = conn.cursor()
     cur.execute(
         """CREATE TABLE dict_en (
-            word TEXT PRIMARY KEY, phonetic TEXT, pos TEXT, translation TEXT,
-            tag TEXT, frq INTEGER, bnc INTEGER
+            word TEXT PRIMARY KEY, phonetic TEXT, pos TEXT, translation TEXT, definition TEXT,
+            tag TEXT, collins INTEGER, oxford INTEGER, frq INTEGER, bnc INTEGER
         )"""
     )
     cur.execute("CREATE INDEX idx_dict_en_word_lower ON dict_en(word COLLATE NOCASE)")
@@ -127,8 +135,10 @@ def build():
         if not translation and not definition:
             continue
         tag = (row.get("tag") or "").strip()
-        frq = _frqval(row, "frq")
-        bnc = _frqval(row, "bnc")
+        collins = _intval(row, "collins")
+        oxford = _intval(row, "oxford")
+        frq = _intval(row, "frq")
+        bnc = _intval(row, "bnc")
         tags = set(tag.split()) if tag else set()
         if word.lower() in tem8_words:
             tags.add("tem8")
@@ -137,8 +147,11 @@ def build():
                 word,
                 (row.get("phonetic") or "").strip(),
                 (row.get("pos") or "").strip(),
-                translation or definition,
+                translation,
+                definition,
                 " ".join(sorted(tags)),
+                collins,
+                oxford,
                 frq,
                 bnc,
             )
@@ -153,7 +166,7 @@ def build():
                 if ftype in FORM_TYPES and fword and fword.lower() != word.lower():
                     forms.setdefault(fword.lower(), word)
     print(f"英汉词典条目数：{len(rows)}", flush=True)
-    cur.executemany("INSERT OR REPLACE INTO dict_en VALUES (?,?,?,?,?,?,?)", rows)
+    cur.executemany("INSERT OR REPLACE INTO dict_en VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
 
     cur.execute("CREATE TABLE dict_en_forms (form TEXT PRIMARY KEY, lemma TEXT)")
     form_rows = [(f, lemma) for f, lemma in forms.items()]
@@ -212,7 +225,7 @@ def build():
     cur.executemany(
         "INSERT INTO meta VALUES (?,?)",
         [
-            ("version", "3"),
+            ("version", "4"),
             ("en_words", str(len(rows))),
             ("en_forms", str(len(form_rows))),
             ("cn_chars", str(len(char_rows))),
@@ -220,7 +233,7 @@ def build():
             ("cn_ci", str(len(ci_rows))),
             (
                 "sources",
-                "ECDICT(skywind3000,MIT,full) + mahavivo/english-wordlists TEM4/8 + pwxcoo/chinese-xinhua(word+idiom+ci)",
+                "ECDICT(skywind3000,MIT,full+collins+oxford+definition) + mahavivo/english-wordlists TEM4/8 + pwxcoo/chinese-xinhua(word+idiom+ci)",
             ),
         ],
     )
@@ -238,13 +251,6 @@ def build():
         with open(gh_out, "a", encoding="utf-8") as f:
             f.write(f"size={size}\n")
             f.write(f"sha256={sha}\n")
-
-
-def _frqval(row: dict, key: str) -> int:
-    try:
-        return int(row.get(key) or "0")
-    except ValueError:
-        return 0
 
 
 if __name__ == "__main__":

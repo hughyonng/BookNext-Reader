@@ -1,7 +1,7 @@
 name: build-dictionary
 
 # 手动触发：生成离线词典数据（英汉词典 + 汉语单字 + 词语 + 成语 + 英文词形变换反查表），上传为
-# GitHub Release 附件（tag: dict-v3）。
+# GitHub Release 附件（tag: dict-v4）。
 # 这是数据整理流程，不是 App 代码构建，不影响 build.yml。
 
 on:
@@ -24,22 +24,22 @@ jobs:
         id: build
         run: python tools/build_dictionary.py
 
-      - name: 确保 Release 存在（dict-v3）
+      - name: 确保 Release 存在（dict-v4）
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view dict-v3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-          gh release create dict-v3 \
+          gh release view dict-v4 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+          gh release create dict-v4 \
             --repo "$GITHUB_REPOSITORY" \
-            --title "离线词典数据 v3" \
-            --notes "英汉词典（ECDICT 全量，不再按考试/频率过滤）+ 英文词形变换反查表 + 汉语单字字典 + 汉语词语词典 + 成语词典，SQLite 格式，供 App 内下载。非代码发布。" \
+            --title "离线词典数据 v4" \
+            --notes "英汉词典（ECDICT 全量，含柯林斯星级/牛津3000核心词/英文释义）+ 英文词形变换反查表 + 汉语单字字典 + 汉语词语词典 + 成语词典，SQLite 格式，供 App 内下载。非代码发布。" \
             --prerelease
 
       - name: 上传词典数据到 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload dict-v3 booknext_dict_v3.db --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload dict-v4 booknext_dict_v4.db --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: 输出结果
         run: |

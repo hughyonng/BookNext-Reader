@@ -10,15 +10,21 @@
   雅思/托福/GRE 标记（tag 字段）。
 - mahavivo/english-wordlists 的《英语专业四八级词汇表》：补充专八（TEM8）标记，
   ECDICT 本身没有这个标记。
-- pwxcoo/chinese-xinhua（中华新华字典数据库）：汉语单字 + 成语。该仓库 README 注明
+- pwxcoo/chinese-xinhua（中华新华字典数据库）：汉语单字 + 词语 + 成语。该仓库 README 注明
   数据系自行收集整理、非商业用途，如有侵权会删除——这里只做二次加工使用，
   不代表对原始版权状态做了法律判断，建议上线前再复核一次。
 
-生成结果：booknext_dict_v1.db（SQLite），表：
+生成结果：booknext_dict_v2.db（SQLite），表：
   dict_en(word PK, phonetic, pos, translation, tag, frq, bnc)
   dict_cn_char(word PK, pinyin, radicals, strokes, explanation)
+  dict_cn_ci(word PK, explanation)
   dict_cn_idiom(word PK, pinyin, explanation, derivation, example)
   meta(key PK, value)
+
+v2 相比 v1 新增了 dict_cn_ci（词语表，ci.json）——v1 只有单字表+成语表，遇到
+普通多字词语查不到整词，只能退化到按首字查字典。app 侧查词时按“先查词语表→
+查不到再查成语表→查不到再退化到首字查单字表”的最长匹配顺序（见
+DictionaryLookup.kt 的 lookupWord + DictionaryPopup.kt 的 lookupChineseLongestMatch）。
 """
 import csv
 import hashlib
@@ -38,9 +44,10 @@ TEM48_URL = (
 )
 XINHUA_WORD_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/word.json"
 XINHUA_IDIOM_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/idiom.json"
+XINHUA_CI_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/ci.json"
 
 FREQ_THRESHOLD = 50000  # ECDICT 的 frq/bnc 排名超过这个值的词基本都没有排名数据了
-OUT_PATH = os.environ.get("DICT_OUT_PATH", "booknext_dict_v1.db")
+OUT_PATH = os.environ.get("DICT_OUT_PATH", "booknext_dict_v2.db")
 
 
 def fetch(url: str) -> bytes:
@@ -88,6 +95,8 @@ def build():
     xinhua_word = json.loads(fetch(XINHUA_WORD_URL))
     print("下载新华字典（成语）…", flush=True)
     xinhua_idiom = json.loads(fetch(XINHUA_IDIOM_URL))
+    print("下载新华字典（词语）…", flush=True)
+    xinhua_ci = json.loads(fetch(XINHUA_CI_URL))
 
     tem8_words = parse_tem48(tem48_text)
     print(f"专八补充词数：{len(tem8_words)}", flush=True)
@@ -169,17 +178,30 @@ def build():
     print(f"成语条目数：{len(idiom_rows)}", flush=True)
     cur.executemany("INSERT OR REPLACE INTO dict_cn_idiom VALUES (?,?,?,?,?)", idiom_rows)
 
+    cur.execute("CREATE TABLE dict_cn_ci (word TEXT PRIMARY KEY, explanation TEXT)")
+    ci_rows = []
+    seen_ci = set()
+    for it in xinhua_ci:
+        word = (it.get("ci") or "").strip()
+        if not word or word in seen_ci:
+            continue
+        seen_ci.add(word)
+        ci_rows.append((word, (it.get("explanation") or "").strip()))
+    print(f"词语条目数：{len(ci_rows)}", flush=True)
+    cur.executemany("INSERT OR REPLACE INTO dict_cn_ci VALUES (?,?)", ci_rows)
+
     cur.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
     cur.executemany(
         "INSERT INTO meta VALUES (?,?)",
         [
-            ("version", "1"),
+            ("version", "2"),
             ("en_words", str(len(rows))),
             ("cn_chars", str(len(char_rows))),
             ("cn_idioms", str(len(idiom_rows))),
+            ("cn_ci", str(len(ci_rows))),
             (
                 "sources",
-                "ECDICT(skywind3000,MIT) + mahavivo/english-wordlists TEM4/8 + pwxcoo/chinese-xinhua",
+                "ECDICT(skywind3000,MIT) + mahavivo/english-wordlists TEM4/8 + pwxcoo/chinese-xinhua(word+idiom+ci)",
             ),
         ],
     )

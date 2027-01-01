@@ -6,25 +6,29 @@
 手动触发），不是 App 本身的一部分，纯数据整理脚本。
 
 数据来源（均为公开仓库自行下载，不含任何商业词典的受版权文本原样复制）：
-- ECDICT（skywind3000/ECDICT，MIT 许可）：英汉词典主体，自带四级/六级/中高考/
-  雅思/托福/GRE 标记（tag 字段）。
+- ECDICT（skywind3000/ECDICT，MIT 许可）：英汉词典主体。v3 起不再按"考试标记/频率排名"
+  过滤，取全部有释义的词条（约 340 万条），覆盖面不再局限于中高考/四级/六级/雅思/托福/GRE。
+  exchange 字段记录了词形变换（过去式/过去分词/现在分词/第三人称单数/比较级/最高级/复数），
+  用来建一张"变形→原形"反查表（dict_en_forms），解决"hoped/hopes 查不到，只有 hope 查得到"
+  的问题——不用自己写规则猜后缀变化，数据本身就带这个信息。
 - mahavivo/english-wordlists 的《英语专业四八级词汇表》：补充专八（TEM8）标记，
   ECDICT 本身没有这个标记。
 - pwxcoo/chinese-xinhua（中华新华字典数据库）：汉语单字 + 词语 + 成语。该仓库 README 注明
   数据系自行收集整理、非商业用途，如有侵权会删除——这里只做二次加工使用，
   不代表对原始版权状态做了法律判断，建议上线前再复核一次。
 
-生成结果：booknext_dict_v2.db（SQLite），表：
-  dict_en(word PK, phonetic, pos, translation, tag, frq, bnc)
-  dict_cn_char(word PK, pinyin, radicals, strokes, explanation)
-  dict_cn_ci(word PK, explanation)
-  dict_cn_idiom(word PK, pinyin, explanation, derivation, example)
-  meta(key PK, value)
+生成结果：booknext_dict_v3.db（SQLite），表：
+  dict_en(word PK, phonetic, pos, translation, tag, frq, bnc)       -- 英汉词典（v3 起全量，不再按考试/频率过滤）
+  dict_en_forms(form PK, lemma)                                      -- 英文词形变换反查表（v3 新增）
+  dict_cn_char(word PK, pinyin, radicals, strokes, explanation)     -- 汉语单字
+  dict_cn_ci(word PK, explanation)                                   -- 汉语词语
+  dict_cn_idiom(word PK, pinyin, explanation, derivation, example)  -- 成语
+  meta(key PK, value)                                                -- 版本号、各表条数、数据来源说明
 
-v2 相比 v1 新增了 dict_cn_ci（词语表，ci.json）——v1 只有单字表+成语表，遇到
-普通多字词语查不到整词，只能退化到按首字查字典。app 侧查词时按“先查词语表→
-查不到再查成语表→查不到再退化到首字查单字表”的最长匹配顺序（见
-DictionaryLookup.kt 的 lookupWord + DictionaryPopup.kt 的 lookupChineseLongestMatch）。
+App 侧查英文单词时：先精确匹配 dict_en；查不到再查 dict_en_forms 把变形还原成原形，
+再查一次 dict_en，查到就返回原形的释义并标注"是 xxx 的变形"（见 DictionaryLookup.kt 的
+lookupEnglishWithForms + DictionaryPopup.kt）。分级显色批量查询（tiersFor/tiersForBlocking）
+同样要经过这层还原，变形词才能被正确上色。
 """
 import csv
 import hashlib
@@ -46,13 +50,16 @@ XINHUA_WORD_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/maste
 XINHUA_IDIOM_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/idiom.json"
 XINHUA_CI_URL = "https://raw.githubusercontent.com/pwxcoo/chinese-xinhua/master/data/ci.json"
 
-FREQ_THRESHOLD = 50000  # ECDICT 的 frq/bnc 排名超过这个值的词基本都没有排名数据了
-OUT_PATH = os.environ.get("DICT_OUT_PATH", "booknext_dict_v2.db")
+OUT_PATH = os.environ.get("DICT_OUT_PATH", "booknext_dict_v3.db")
+
+# exchange 字段里指向"变形"的类型（p/d/i/3/r/t/s）；0/1 是指向 lemma 本身的反向标注，
+# 只会出现在"变形词自己也单独成词条"那一行上，不需要我们处理（那种情况精确匹配本来就查得到）。
+FORM_TYPES = {"p", "d", "i", "3", "r", "t", "s"}
 
 
 def fetch(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "BookNext-Reader-dict-builder"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with urllib.request.urlopen(req, timeout=180) as resp:
         return resp.read()
 
 
@@ -77,13 +84,6 @@ def parse_tem48(raw_text: str):
         if first_word and is_tem8:
             tem8.add(first_word)
     return tem8
-
-
-def frqval(row: dict, key: str) -> int:
-    try:
-        return int(row.get(key) or "0")
-    except ValueError:
-        return 0
 
 
 def build():
@@ -114,33 +114,51 @@ def build():
     cur.execute("CREATE INDEX idx_dict_en_word_lower ON dict_en(word COLLATE NOCASE)")
 
     rows = []
+    forms: dict[str, str] = {}
     reader = csv.DictReader(ecdict_csv.splitlines())
     for row in reader:
         word = (row.get("word") or "").strip()
         if not word:
             continue
-        tag = (row.get("tag") or "").strip()
-        frq = frqval(row, "frq")
-        bnc = frqval(row, "bnc")
-        is_tem8 = word.lower() in tem8_words
-        if not (tag or (frq and frq < FREQ_THRESHOLD) or (bnc and bnc < FREQ_THRESHOLD) or is_tem8):
+        translation = (row.get("translation") or "").strip()
+        definition = (row.get("definition") or "").strip()
+        # v3 起不再按考试标记/频率排名过滤——只要有中文或英文释义，就收进词典，
+        # 覆盖面不再局限于中高考/四级/六级/雅思/托福/GRE 范围内的词。
+        if not translation and not definition:
             continue
+        tag = (row.get("tag") or "").strip()
+        frq = _frqval(row, "frq")
+        bnc = _frqval(row, "bnc")
         tags = set(tag.split()) if tag else set()
-        if is_tem8:
+        if word.lower() in tem8_words:
             tags.add("tem8")
         rows.append(
             (
                 word,
                 (row.get("phonetic") or "").strip(),
                 (row.get("pos") or "").strip(),
-                (row.get("translation") or "").strip(),
+                translation or definition,
                 " ".join(sorted(tags)),
                 frq,
                 bnc,
             )
         )
+        exch = (row.get("exchange") or "").strip()
+        if exch:
+            for part in exch.split("/"):
+                if ":" not in part:
+                    continue
+                ftype, fword = part.split(":", 1)
+                fword = fword.strip()
+                if ftype in FORM_TYPES and fword and fword.lower() != word.lower():
+                    forms.setdefault(fword.lower(), word)
     print(f"英汉词典条目数：{len(rows)}", flush=True)
     cur.executemany("INSERT OR REPLACE INTO dict_en VALUES (?,?,?,?,?,?,?)", rows)
+
+    cur.execute("CREATE TABLE dict_en_forms (form TEXT PRIMARY KEY, lemma TEXT)")
+    form_rows = [(f, lemma) for f, lemma in forms.items()]
+    print(f"英文词形变换反查条目数：{len(form_rows)}", flush=True)
+    cur.executemany("INSERT OR REPLACE INTO dict_en_forms VALUES (?,?)", form_rows)
 
     cur.execute(
         """CREATE TABLE dict_cn_char (
@@ -194,14 +212,15 @@ def build():
     cur.executemany(
         "INSERT INTO meta VALUES (?,?)",
         [
-            ("version", "2"),
+            ("version", "3"),
             ("en_words", str(len(rows))),
+            ("en_forms", str(len(form_rows))),
             ("cn_chars", str(len(char_rows))),
             ("cn_idioms", str(len(idiom_rows))),
             ("cn_ci", str(len(ci_rows))),
             (
                 "sources",
-                "ECDICT(skywind3000,MIT) + mahavivo/english-wordlists TEM4/8 + pwxcoo/chinese-xinhua(word+idiom+ci)",
+                "ECDICT(skywind3000,MIT,full) + mahavivo/english-wordlists TEM4/8 + pwxcoo/chinese-xinhua(word+idiom+ci)",
             ),
         ],
     )
@@ -219,6 +238,13 @@ def build():
         with open(gh_out, "a", encoding="utf-8") as f:
             f.write(f"size={size}\n")
             f.write(f"sha256={sha}\n")
+
+
+def _frqval(row: dict, key: str) -> int:
+    try:
+        return int(row.get(key) or "0")
+    except ValueError:
+        return 0
 
 
 if __name__ == "__main__":
